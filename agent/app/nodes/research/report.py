@@ -1,0 +1,73 @@
+
+from app.graph.research.state import ResearchState
+
+
+def generate_report(state: ResearchState) -> dict:
+    evidence = state.get("evidence", [])
+    errors = state.get("errors", [])
+    limitations = list(state.get("limitations", []))
+    discarded = state.get("discarded", {})
+
+    areas = ("demand", "competitors", "problems")
+
+    missing_areas = [
+        area for area in areas
+        if not any(item.get("area") == area for item in evidence)
+    ]
+
+    if errors:
+        limitations.append(
+            f"Se produjeron {len(errors)} errores durante las búsquedas."
+        )
+
+    if len(evidence) < 5:
+        limitations.append(
+            "La cantidad de evidencias es insuficiente para "
+            "extraer conclusiones sólidas."
+        )
+
+    if missing_areas:
+        limitations.append(
+            f"Faltan evidencias para las áreas: {', '.join(missing_areas)}."
+        )
+
+    if not evidence:
+        status = "insufficient_evidence"
+        summary = (
+            "La investigación no obtuvo resultados suficientes "
+            "para evaluar la oportunidad."
+        )
+    elif errors or missing_areas or len(evidence) < 5:
+        status = "completed_with_warnings"
+        summary = (
+            f"Investigación preliminar con {len(evidence)} evidencias. "
+            "Existen limitaciones que requieren revisión."
+        )
+    else:
+        status = "completed"
+        summary = (
+            f"Investigación exploratoria completada con "
+            f"{len(evidence)} evidencias. "
+            "Los resultados requieren validación comercial."
+        )
+
+    report = {
+        "research_id": state["research_id"],
+        "market": state["market"],
+        "target_segment": state["target_segment"],
+        "objective": state["objective"],
+        "status": status,
+        "executive_summary": summary,
+        "evidence_count": len(evidence),
+        "discarded": discarded,
+        "discarded_count": sum(discarded.values()),
+        "scores": state.get("scores", []),
+        "findings": state.get("findings", []),
+        "limitations": list(dict.fromkeys(limitations)),
+        "evidence": evidence,
+    }
+
+    return {
+        "report": report,
+        "status": status,
+    }

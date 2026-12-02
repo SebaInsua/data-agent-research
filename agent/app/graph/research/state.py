@@ -1,0 +1,50 @@
+
+from datetime import datetime
+from typing import Annotated, Any, TypedDict
+import operator
+
+
+def merge_evidence(existing, incoming):
+    unique = {}
+
+    for item in (existing or []) + (incoming or []):
+        url = item.get("url", "")
+        key = url.split("#", 1)[0].rstrip("/").lower()
+
+        if not key:
+            key = repr(sorted(item.items()))
+
+        unique.setdefault(key, item)
+
+    return list(unique.values())
+
+
+def merge_counts(existing, incoming):
+    merged = dict(existing or {})
+
+    for key, value in (incoming or {}).items():
+        merged[key] = merged.get(key, 0) + value
+
+    return merged
+
+
+class ResearchState(TypedDict, total=False):
+    research_id: str
+    thread_id: str
+    market: str
+    target_segment: str
+    objective: str
+    geography: str | None
+    language: str
+    max_results_per_query: int
+    research_plan: list[dict[str, Any]]
+    current_task: dict[str, Any]
+    evidence: Annotated[list[dict[str, Any]], merge_evidence]
+    errors: Annotated[list[str], operator.add]
+    discarded: Annotated[dict[str, int], merge_counts]
+    scores: list[dict[str, Any]]
+    findings: list[str]
+    limitations: list[str]
+    report: dict[str, Any]
+    status: str
+    started_at: datetime

@@ -1,0 +1,12 @@
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+requests
+langchain-core
+langgraph
+httpx
+langgraph-checkpoint-postgres
+psycopg[binary,pool]
+ddgs
+tavily-python

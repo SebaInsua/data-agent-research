@@ -1,0 +1,228 @@
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react'
+import './App.css'
+
+const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
+
+type Role = 'user' | 'assistant'
+interface Message { id: string; role: Role; content: string }
+interface Conversation { id: string; title: string; created_at: string; updated_at: string }
+interface ConversationDetail { conversation: Conversation; messages: Array<{ id: string; role: string; content: string }> }
+interface UploadedFile { file_id: string; filename: string; extension: string; size: number }
+interface PlanOperation { operation: string; file_id: string; target: string; parameters: Record<string, unknown>; description: string }
+interface JobResult {
+  job_id: string; conversation_id: string; thread_id: string
+  status: 'processing' | 'needs_clarification' | 'plan_ready' | 'rejected'
+  plan: PlanOperation[]; expected_validations: string[]; questions: string[]; issues: string[]
+  intervention_id: string | null; intervention_type: string | null; intervention_status: string | null
+}
+interface AuthToken { access_token: string; token_type: string }
+
+function getErrorMessage(data: any, fallback: string): string {
+  if (typeof data?.detail === 'string') return data.detail
+  if (Array.isArray(data?.detail)) return data.detail.map((item: any) => item.msg).join(', ')
+  if (typeof data?.message === 'string') return data.message
+  return fallback
+}
+
+function App() {
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem('officeflow_token'))
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
+  const [authLoading, setAuthLoading] = useState(false)
+  const [messages, setMessages] = useState<Message[]>([])
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [input, setInput] = useState('')
+  const [selectedFiles, setSelectedFiles] = useState<UploadedFile[]>([])
+  const [uploading, setUploading] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [loadingHistory, setLoadingHistory] = useState(false)
+  const [pendingJob, setPendingJob] = useState<JobResult | null>(null)
+  const [latestJob, setLatestJob] = useState<JobResult | null>(null)
+  const [error, setError] = useState('')
+  const fileInput = useRef<HTMLInputElement>(null)
+
+  async function api(path: string, options: RequestInit = {}) {
+    const headers = new Headers(options.headers)
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json')
+    const response = await fetch(`${API_URL}${path}`, { ...options, headers })
+    if (response.status === 401) {
+      logout()
+      throw new Error('La sesión expiró. Iniciá sesión nuevamente.')
+    }
+    if (!response.ok) {
+      let data: any = {}
+      try { data = await response.json() } catch { /* respuesta sin JSON */ }
+      throw new Error(getErrorMessage(data, `Error en la solicitud (${response.status}).`))
+    }
+    return response
+  }
+
+  function logout() {
+    localStorage.removeItem('officeflow_token')
+    setToken(null); setMessages([]); setConversations([]); setConversationId(null); setPendingJob(null)
+  }
+
+  async function authenticate(event: FormEvent) {
+    event.preventDefault(); setAuthLoading(true); setError('')
+    try {
+      if (authMode === 'register') {
+        await fetch(`${API_URL}/auth/register`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        }).then(async response => {
+          if (!response.ok) { const data = await response.json(); throw new Error(getErrorMessage(data, 'No se pudo crear la cuenta.')) }
+        })
+      }
+      const response = await fetch(`${API_URL}/auth/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      })
+      const data: AuthToken = await response.json()
+      if (!response.ok) throw new Error(getErrorMessage(data, 'No se pudo iniciar sesión.'))
+      localStorage.setItem('officeflow_token', data.access_token); setToken(data.access_token)
+    } catch (err) { setError(err instanceof Error ? err.message : 'Error de autenticación.') }
+    finally { setAuthLoading(false) }
+  }
+
+  async function loadConversations() {
+    const response = await api('/conversations')
+    setConversations(await response.json())
+  }
+
+  async function selectConversation(id: string) {
+    if (loading || loadingHistory) return
+    setConversationId(id); setMessages([]); setInput(''); setSelectedFiles([]); setPendingJob(null); setLatestJob(null); setError(''); setLoadingHistory(true)
+    try {
+      const response = await api(`/conversations/${id}/messages`)
+      const data: ConversationDetail = await response.json()
+      setMessages(data.messages.map(message => ({ id: message.id, role: message.role === 'user' ? 'user' : 'assistant', content: message.content })))
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo recuperar el historial.') }
+    finally { setLoadingHistory(false) }
+  }
+
+  useEffect(() => { if (token) loadConversations().catch(err => setError(err.message)) }, [token])
+
+  async function uploadFiles(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    if (!files.length) return
+    setUploading(true); setError('')
+    try {
+      const uploaded: UploadedFile[] = []
+      for (const file of files) {
+        const form = new FormData(); form.append('file', file)
+        const response = await api('/files/upload', { method: 'POST', body: form })
+        const data = await response.json()
+        uploaded.push({ file_id: data.file_id, filename: data.filename, extension: data.extension, size: data.size })
+      }
+      setSelectedFiles(previous => [...previous, ...uploaded])
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudieron subir los archivos.') }
+    finally { setUploading(false); event.target.value = '' }
+  }
+
+  function renderJobResult(job: JobResult): string {
+    if (job.status === 'rejected') return `No pude preparar un plan para esta solicitud.\n\n${job.issues.join('\n')}`
+    if (job.status === 'needs_clarification') return `Necesito una aclaración:\n${job.questions.map(question => `• ${question}`).join('\n')}`
+    if (job.status === 'plan_ready') return `Preparé un plan con ${job.plan.length} operación(es). Revisá los detalles a continuación.`
+    return 'Estoy procesando tu solicitud.'
+  }
+
+  function addJobMessage(job: JobResult) {
+    setLatestJob(job)
+    setMessages(previous => [...previous, { id: crypto.randomUUID(), role: 'assistant', content: renderJobResult(job) }])
+    setPendingJob(job.status === 'needs_clarification' ? job : null)
+  }
+
+  async function sendMessage() {
+    const message = input.trim()
+    if (!message || loading || loadingHistory || uploading) return
+    if (!conversationId && selectedFiles.length === 0) { setError('Adjuntá al menos un archivo para iniciar una tarea.'); return }
+    setLoading(true); setError(''); setInput('')
+    setMessages(previous => [...previous, { id: crypto.randomUUID(), role: 'user', content: message }])
+    try {
+      const id = conversationId ?? crypto.randomUUID()
+      setConversationId(id)
+      const response = await api('/jobs', { method: 'POST', body: JSON.stringify({
+        conversation_id: id, instructions: message, file_ids: selectedFiles.map(file => file.file_id),
+      }) })
+      const job: JobResult = await response.json()
+      addJobMessage(job)
+      await loadConversations()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo crear el Job.')
+    } finally { setLoading(false) }
+  }
+
+  async function respondToClarification() {
+    const responseText = input.trim()
+    if (!pendingJob || !pendingJob.intervention_id || !responseText || loading) return
+    setLoading(true); setError(''); setInput('')
+    setMessages(previous => [...previous, { id: crypto.randomUUID(), role: 'user', content: responseText }])
+    try {
+      const response = await api(`/jobs/${pendingJob.job_id}/interventions/${pendingJob.intervention_id}/respond`, {
+        method: 'POST', body: JSON.stringify({ response: responseText }),
+      })
+      const job: JobResult = await response.json()
+      addJobMessage(job)
+      await loadConversations()
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo responder la aclaración.') }
+    finally { setLoading(false) }
+  }
+
+  function newConversation() {
+    if (loading || loadingHistory) return
+    setConversationId(null); setMessages([]); setInput(''); setSelectedFiles([]); setPendingJob(null); setLatestJob(null); setError('')
+  }
+
+  if (!token) return (
+    <main className="auth-screen"><form className="auth-card" onSubmit={authenticate}>
+      <h1>OfficeFlow AI</h1><p>{authMode === 'login' ? 'Ingresá a tu cuenta' : 'Creá tu cuenta'}</p>
+      <label>Email<input type="email" value={email} onChange={e => setEmail(e.target.value)} required /></label>
+      <label>Contraseña<input type="password" value={password} onChange={e => setPassword(e.target.value)} minLength={8} required /></label>
+      {error && <div className="error-message">{error}</div>}
+      <button type="submit" disabled={authLoading}>{authLoading ? 'Procesando...' : authMode === 'login' ? 'Iniciar sesión' : 'Registrarme'}</button>
+      <button type="button" className="text-button" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setError('') }}>
+        {authMode === 'login' ? '¿No tenés cuenta? Registrate' : 'Ya tengo cuenta. Iniciar sesión'}
+      </button>
+    </form></main>
+  )
+
+  return <div className="app">
+    <aside className="sidebar">
+      <div className="brand"><h2>OfficeFlow AI</h2><span>Asistente administrativo</span></div>
+      <button className="new-chat-button" onClick={newConversation} disabled={loading || loadingHistory}>+ Nueva conversación</button>
+      <div className="conversation-list"><h4>Conversaciones</h4>
+        {conversations.length === 0 ? <p className="empty-conversations">Todavía no hay conversaciones.</p> : conversations.map(conversation =>
+          <button key={conversation.id} className={`conversation-item ${conversationId === conversation.id ? 'active' : ''}`} onClick={() => selectConversation(conversation.id)} disabled={loading || loadingHistory} title={conversation.title}>{conversation.title}</button>
+        )}
+      </div>
+      <div className="sidebar-footer">OfficeFlow AI<span>Versión inicial</span><button className="text-button" onClick={logout}>Cerrar sesión</button></div>
+    </aside>
+    <main className="chat-container">
+      <header className="chat-header"><h3>Asistente</h3><span className="connection-status"><span className="status-dot" />Backend conectado</span></header>
+      <section className="messages">
+        {loadingHistory ? <div className="welcome"><h1>Recuperando conversación...</h1></div> : messages.length === 0 ? <div className="welcome"><h1>¿En qué puedo ayudarte?</h1><p>Adjuntá un CSV o XLSX y describí qué necesitás hacer.</p></div> : messages.map(message => <div key={message.id} className={`message ${message.role}`}>
+          <div className="message-role">{message.role === 'user' ? 'Vos' : 'OfficeFlow AI'}</div><div className="message-content">{message.content}</div>
+        </div>)}
+        {messages.length > 0 && latestJob?.status === 'plan_ready' && <div className="job-panel"><h4>Plan generado</h4>{latestJob.plan.map((operation, index) => <div className="operation" key={`${operation.operation}-${index}`}><strong>{index + 1}. {operation.operation}</strong><p>{operation.description}</p><small>Archivo: {operation.target}</small><pre>{JSON.stringify(operation.parameters, null, 2)}</pre></div>)}{latestJob.expected_validations.length > 0 && <p>Validaciones: {latestJob.expected_validations.join(', ')}</p>}</div>}
+        {loading && <div className="message assistant"><div className="message-role">OfficeFlow AI</div><div className="message-content loading-text">Procesando tu solicitud...</div></div>}
+        {error && <div className="error-message">{error}</div>}
+      </section>
+      <footer className="input-area">
+        {selectedFiles.length > 0 && <div className="selected-files">{selectedFiles.map(file => <span key={file.file_id}>{file.filename}<button onClick={() => setSelectedFiles(items => items.filter(item => item.file_id !== file.file_id))}>×</button></span>)}</div>}
+        <div className="input-wrapper">
+          <input ref={fileInput} type="file" accept=".csv,.xlsx" multiple hidden onChange={uploadFiles} />
+          <button type="button" className="attach-button" onClick={() => fileInput.current?.click()} disabled={loading || uploading || !!pendingJob}>＋</button>
+          <textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); pendingJob ? respondToClarification() : sendMessage() } }} placeholder={pendingJob ? 'Respondé la aclaración...' : 'Escribí tu instrucción...'} rows={1} disabled={loading || loadingHistory || uploading} />
+          <button onClick={pendingJob ? respondToClarification : sendMessage} disabled={!input.trim() || loading || loadingHistory || uploading}>{loading ? '...' : pendingJob ? 'Responder' : 'Enviar'}</button>
+        </div>
+        {uploading && <p>Subiendo archivos...</p>}
+        <p>{pendingJob ? 'Tu respuesta continuará el mismo trabajo.' : 'Formatos admitidos: CSV y XLSX. OfficeFlow AI puede cometer errores.'}</p>
+      </footer>
+    </main>
+  </div>
+}
+
+export default App

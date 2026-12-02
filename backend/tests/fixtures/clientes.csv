@@ -1,0 +1,11 @@
+nombre,email,telefono,ciudad,fecha_alta,estado
+Juan Perez,juan@gmail.com,2235551111,Mar del Plata,15/01/2025,Activo
+Maria Lopez,maria@gmail.com,2235552222,mar del plata,2025-02-10,Activo
+Pedro Gomez,pedro@gmail.com,2235553333,Buenos Aires,03/15/2025,Inactivo
+Ana Torres,ana@gmail.com,,MAR DEL PLATA,2025-04-20,Activo
+Juan Perez,juan@gmail.com,2235551111,Mar del Plata,15/01/2025,Activo
+Carlos Diaz,,2235554444,Bs As,25/05/2025,Activo
+Laura Fernandez,laura@gmail.com,2235555555,Buenos Aires,2025-06-12,Inactivo
+Martin Ruiz,martin@gmail.com,2235556666,Mar del Plata,,Activo
+Sofia Castro,sofia@gmail.com,2235557777,Bs. As.,2025-08-01,Activo
+Diego Silva,diego@gmail.com,2235558888,Mar del Plata,2025-09-15,Activo
