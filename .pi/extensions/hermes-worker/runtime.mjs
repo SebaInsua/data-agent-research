@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertFreshApproval, contentDigest, diffDigest, isInside, toDockerPath, validateRelativePath } from "./core.mjs";
+import { applyManifestDigest, assertFreshApproval, contentDigest, diffDigest, isInside, toDockerPath, validateRelativePath } from "./core.mjs";
 
 const HERMES_IMAGE = "nousresearch/hermes-agent:v1.0.4";
 const HERMES_IMAGE_ID = "sha256:f7049755acf1b90865c4f011ba640676e991a0bf5ff709b75327ac9ec362ee9d";
@@ -126,29 +126,57 @@ async function listWorkspaceFiles(root) {
   return results;
 }
 
+export function createSnapshotGitEnvironment(gitDir, workTree, hostEnv = process.env) {
+  const isolationDir = path.join(path.dirname(gitDir), "git-isolation");
+  const env = Object.fromEntries(Object.entries(hostEnv).filter(([name]) => !/^GIT_/i.test(name)));
+  return {
+    ...env,
+    GIT_DIR: gitDir,
+    GIT_WORK_TREE: workTree,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: path.join(isolationDir, "global.config"),
+    GIT_CONFIG_COUNT: "0",
+    GIT_TEMPLATE_DIR: path.join(isolationDir, "templates"),
+    GIT_ATTR_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+}
+
 function gitEnv(gitDir, workTree) {
-  return { ...process.env, GIT_DIR: gitDir, GIT_WORK_TREE: workTree, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+  return createSnapshotGitEnvironment(gitDir, workTree);
 }
 
 async function git(gitDir, workTree, args, signal) {
   return requireCommand("git", args, { cwd: workTree, env: gitEnv(gitDir, workTree), signal, timeoutMs: 30000 });
 }
 
-async function initializeSnapshot(gitDir, workspace, signal) {
-  await requireCommand("git", ["init", "--bare", gitDir], { signal, timeoutMs: 30000 });
-  await fs.mkdir(path.join(gitDir, "info"), { recursive: true });
-  await fs.writeFile(path.join(gitDir, "info", "exclude"), `/${TASK_FILE}\n`, "utf8");
+export async function initializeSnapshot(gitDir, workspace, signal) {
+  const env = gitEnv(gitDir, workspace);
+  const isolationDir = path.dirname(env.GIT_CONFIG_GLOBAL);
+  const hooksPath = path.join(isolationDir, "hooks");
+  await fs.mkdir(env.GIT_TEMPLATE_DIR, { recursive: true });
+  await fs.mkdir(hooksPath, { recursive: true });
+  await fs.writeFile(env.GIT_CONFIG_GLOBAL, "", "utf8");
+  const initEnv = { ...env };
+  delete initEnv.GIT_DIR;
+  delete initEnv.GIT_WORK_TREE;
+  await requireCommand("git", ["init", "--bare", `--template=${env.GIT_TEMPLATE_DIR}`, gitDir], { signal, timeoutMs: 30000, env: initEnv });
   await git(gitDir, workspace, ["config", "core.autocrlf", "false"], signal);
   await git(gitDir, workspace, ["config", "user.name", "Hermes Worker Snapshot"], signal);
   await git(gitDir, workspace, ["config", "user.email", "hermes-worker@localhost"], signal);
-  await git(gitDir, workspace, ["add", "--all"], signal);
+  await git(gitDir, workspace, ["config", "core.hooksPath", path.join(path.dirname(gitDir), "git-isolation", "hooks")], signal);
+  await git(gitDir, workspace, ["add", "--all", "--force"], signal);
   await git(gitDir, workspace, ["commit", "--allow-empty", "-m", "Disposable baseline"], signal);
 }
 
-async function collectDiff(gitDir, workspace, signal) {
-  await git(gitDir, workspace, ["add", "--all"], signal);
-  const result = await git(gitDir, workspace, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-color", "HEAD", "--"], signal);
-  return result.stdout;
+export async function collectSnapshotDiff(gitDir, workspace, signal) {
+  await git(gitDir, workspace, ["add", "--all", "--force"], signal);
+  const [diffResult, pathsResult] = await Promise.all([
+    git(gitDir, workspace, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-color", "--no-renames", "HEAD", "--"], signal),
+    git(gitDir, workspace, ["diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD", "--"], signal),
+  ]);
+  const changedPaths = pathsResult.stdout.split("\0").filter(Boolean).map(validateRelativePath).sort();
+  return { diff: diffResult.stdout, changedPaths };
 }
 
 async function dockerImageId(image, signal) {
@@ -176,6 +204,19 @@ export async function cleanupActiveResources(resources, cleanup = dockerCleanup)
   return problems;
 }
 
+function assertCandidateApplyManifest(candidate) {
+  if (!candidate || typeof candidate.applyManifestSha256 !== "string" || applyManifestDigest(candidate) !== candidate.applyManifestSha256) {
+    throw new Error("Hermes apply manifest changed after review; approval is invalidated.");
+  }
+}
+
+function assertReviewedApplyManifest(candidate, reviewedApplyManifestSha256) {
+  assertCandidateApplyManifest(candidate);
+  if (reviewedApplyManifestSha256 !== candidate.applyManifestSha256) {
+    throw new Error("Hermes apply manifest hash does not match the reviewed candidate; approval is invalidated.");
+  }
+}
+
 async function assertBaseUnchanged(candidate) {
   const root = await fs.realpath(candidate.projectRoot);
   if (root !== candidate.projectRoot) throw new Error("Project root changed since Hermes review; approval is stale.");
@@ -198,71 +239,139 @@ async function assertBaseUnchanged(candidate) {
   }
 }
 
-async function applyCandidateFiles(candidate) {
-  const root = candidate.projectRoot;
-  const changed = [...new Set(candidate.changedFiles)];
+export async function applyCandidateFiles(candidate, testHooks = {}) {
+  assertCandidateApplyManifest(candidate);
+  const root = await fs.realpath(candidate.projectRoot);
+  if (root !== candidate.projectRoot) throw new Error("Project root changed during apply; refusing to write.");
+  const changed = [...new Set(candidate.changedFiles)].sort();
   const prepared = [];
+  const backupDir = await fs.mkdtemp(path.join(root, `.hermes-backups-${candidate.runId}-`));
+  let preserveBackups = false;
   let committed = false;
+  const exists = async (target) => {
+    try { await fs.lstat(target); return true; }
+    catch (error) { if (error.code === "ENOENT") return false; throw error; }
+  };
   try {
     for (const relative of changed) {
+      if (validateRelativePath(relative) !== relative) throw new Error(`Invalid candidate path: ${relative}`);
       const target = path.resolve(root, ...relative.split("/"));
       if (!isInside(root, target) || await pathHasSymlink(root, relative)) throw new Error(`Candidate path escapes project or crosses a symlink: ${relative}`);
       const directory = path.dirname(target);
       await fs.mkdir(directory, { recursive: true });
-      let previous;
-      try { previous = await fs.readFile(target); } catch (error) { if (error.code !== "ENOENT") throw error; }
-      const temp = candidate.afterFiles.has(relative)
-        ? path.join(directory, `.hermes-apply-${candidate.runId}-${prepared.length}`)
-        : null;
-      const backup = previous === undefined ? null : path.join(directory, `.hermes-backup-${candidate.runId}-${prepared.length}`);
-      const item = { relative, target, temp, backup, moved: false, installed: false };
+      const expectedBase = candidate.baseFiles.get(relative);
+      let current;
+      try { current = await fs.readFile(target); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+      if (expectedBase === undefined ? current !== undefined : current === undefined || contentDigest(current) !== expectedBase) {
+        throw new Error(`Base file changed during apply (${relative}); refusing to replace it.`);
+      }
+      const after = candidate.afterFiles.get(relative);
+      const temp = after === undefined
+        ? null
+        : path.join(directory, `.hermes-apply-${candidate.runId}-${prepared.length}-${crypto.randomUUID()}`);
+      const backup = expectedBase === undefined ? null : path.join(backupDir, String(prepared.length));
+      const item = { relative, target, temp, backup, expectedBase, after, moved: false, installed: false };
       prepared.push(item);
-      if (temp) await fs.writeFile(temp, candidate.afterFiles.get(relative), { flag: "wx" });
+      if (temp) await fs.writeFile(temp, after, { flag: "wx" });
     }
+
     for (const item of prepared) {
       if (item.backup) {
+        await testHooks.beforeBackup?.(item.relative, item.target);
         await fs.rename(item.target, item.backup);
         item.moved = true;
+        const backupStat = await fs.lstat(item.backup);
+        if (!backupStat.isFile() || backupStat.isSymbolicLink()) throw new Error(`Base file became unsafe during apply (${item.relative}).`);
+        const movedBytes = await fs.readFile(item.backup);
+        if (contentDigest(movedBytes) !== item.expectedBase) {
+          throw new Error(`Base file changed during apply (${item.relative}); preserved moved file for rollback.`);
+        }
+        await testHooks.afterBackup?.(item.relative, item.target, item.backup);
+        if (item.temp) await fs.chmod(item.temp, backupStat.mode & 0o777);
+      } else if (await exists(item.target)) {
+        throw new Error(`New candidate path appeared during apply (${item.relative}); refusing to overwrite it.`);
       }
+
       if (item.temp) {
-        await fs.rename(item.temp, item.target);
+        await testHooks.beforeInstall?.(item.relative, item.target);
+        try { await fs.link(item.temp, item.target); }
+        catch (error) {
+          if (error.code === "EEXIST") throw new Error(`Candidate path appeared during apply (${item.relative}); refusing to overwrite it.`);
+          throw error;
+        }
         item.installed = true;
+        await fs.unlink(item.temp);
+        item.temp = null;
+      }
+    }
+
+    for (const item of prepared) {
+      if (item.moved) {
+        const backupBytes = await fs.readFile(item.backup);
+        if (contentDigest(backupBytes) !== item.expectedBase) throw new Error(`Backup changed during apply (${item.relative}); refusing to discard it.`);
+      }
+      if (item.installed) {
+        const installedBytes = await fs.readFile(item.target);
+        if (contentDigest(installedBytes) !== contentDigest(item.after)) throw new Error(`Candidate file changed during apply (${item.relative}); refusing to report success.`);
       }
     }
     committed = true;
     return changed;
   } catch (error) {
+    const rollbackErrors = [];
     for (const item of [...prepared].reverse()) {
-      try {
-        if (item.installed) await fs.rm(item.target, { force: true });
-        if (item.moved && item.backup) await fs.rename(item.backup, item.target);
-      } catch {}
+      if (item.installed) {
+        try {
+          const installedBytes = await fs.readFile(item.target);
+          if (contentDigest(installedBytes) === contentDigest(item.after)) await fs.unlink(item.target);
+          else rollbackErrors.push(`Concurrent content left intact at ${item.relative}`);
+        } catch (rollbackError) {
+          if (rollbackError.code !== "ENOENT") rollbackErrors.push(`Could not remove candidate file ${item.relative}: ${rollbackError.message}`);
+        }
+      }
+      if (item.moved) {
+        try {
+          if (await exists(item.target)) {
+            rollbackErrors.push(`Concurrent target preserved at ${item.relative}; original backup retained.`);
+          } else {
+            await fs.link(item.backup, item.target);
+            await fs.unlink(item.backup);
+            item.moved = false;
+          }
+        } catch (rollbackError) {
+          rollbackErrors.push(`Could not restore ${item.relative}: ${rollbackError.message}`);
+        }
+      }
     }
-    throw new Error(`Could not apply the reviewed diff; rollback attempted: ${error.message}`);
+    if (rollbackErrors.length) preserveBackups = true;
+    const recovery = rollbackErrors.length ? ` Backup preserved at ${backupDir}: ${rollbackErrors.join("; ")}` : " Original files were restored or concurrent edits preserved.";
+    throw new Error(`Could not apply the reviewed diff: ${error.message}.${recovery}`);
   } finally {
-    for (const item of prepared) {
-      if (item.temp) await fs.rm(item.temp, { force: true }).catch(() => {});
-      if (committed && item.backup) await fs.rm(item.backup, { force: true }).catch(() => {});
-    }
+    for (const item of prepared) if (item.temp) await fs.rm(item.temp, { force: true }).catch(() => {});
+    if (!preserveBackups) await fs.rm(backupDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+    if (!committed && preserveBackups) console.error(`[Hermes Worker] Recovery backups preserved at ${backupDir}`);
   }
 }
 
-export async function applyHermesCandidate({ candidate, runId, reviewedDiffSha256, ctx, signal }) {
+export async function applyHermesCandidate({ candidate, runId, reviewedDiffSha256, reviewedApplyManifestSha256, ctx, signal }) {
   assertFreshApproval(candidate, runId, reviewedDiffSha256);
+  assertReviewedApplyManifest(candidate, reviewedApplyManifestSha256);
   if (!ctx.hasUI) throw new Error("Applying Hermes changes requires an interactive human confirmation.");
   if (signal?.aborted) throw new Error("Human approval was cancelled; no project files were changed.");
   await assertBaseUnchanged(candidate);
   const accepted = await ctx.ui.confirm(
     "Apply reviewed Hermes diff?",
-    `Run ${runId}\nDiff SHA-256: ${candidate.diffSha256}\nFiles: ${candidate.changedFiles.join(", ") || "none"}\nThis writes into the current project.`,
+    `Run ${runId}\nDiff SHA-256: ${candidate.diffSha256}\nApply manifest SHA-256: ${candidate.applyManifestSha256}\nFiles: ${candidate.changedFiles.join(", ") || "none"}\nThis writes into the current project.`,
     { signal },
   );
   if (!accepted) throw new Error("Human declined applying the Hermes diff; no project files were changed.");
   assertFreshApproval(candidate, runId, reviewedDiffSha256);
+  assertReviewedApplyManifest(candidate, reviewedApplyManifestSha256);
   if (signal?.aborted) throw new Error("Human approval was cancelled; no project files were changed.");
   await assertBaseUnchanged(candidate);
   const changedFiles = await applyCandidateFiles(candidate);
-  return { changedFiles, diffSha256: candidate.diffSha256 };
+  return { changedFiles, diffSha256: candidate.diffSha256, applyManifestSha256: candidate.applyManifestSha256 };
 }
 
 export async function runHermesTask({ cwd, task, includePaths, signal, activeResources = new Set(), pendingRuns }) {
@@ -300,8 +409,8 @@ export async function runHermesTask({ cwd, task, includePaths, signal, activeRes
       "\nUser task:\n",
       task.trim(),
     ].join("\n");
-    await fs.writeFile(path.join(workspace, TASK_FILE), taskText, "utf8");
     await initializeSnapshot(gitDir, workspace, signal);
+    await fs.writeFile(path.join(workspace, TASK_FILE), taskText, "utf8");
 
     const foundImage = await dockerImageId(HERMES_IMAGE, signal);
     if (foundImage !== HERMES_IMAGE_ID) throw new Error(`Pinned Hermes image mismatch; expected ${HERMES_IMAGE_ID}, got ${foundImage}. Refusing to build or pull.`);
@@ -357,16 +466,23 @@ export async function runHermesTask({ cwd, task, includePaths, signal, activeRes
 
     await fs.rm(path.join(workspace, TASK_FILE), { force: true });
     const afterBytes = await listWorkspaceFiles(workspace);
-    result.diff = await collectDiff(gitDir, workspace, signal);
-    result.diffSha256 = diffDigest(result.diff);
-    result.changedFiles = [...new Set([...baseBytes.keys(), ...afterBytes.keys()])].filter((name) => {
+    const filesystemChangedFiles = [...new Set([...baseBytes.keys(), ...afterBytes.keys()])].filter((name) => {
       const before = baseBytes.get(name);
       const after = afterBytes.get(name);
       return before === undefined || after === undefined || !before.equals(after);
-    });
+    }).sort();
+    const snapshot = await collectSnapshotDiff(gitDir, workspace, signal);
+    result.diff = snapshot.diff;
+    result.diffSha256 = diffDigest(result.diff);
+    if (JSON.stringify(snapshot.changedPaths) !== JSON.stringify(filesystemChangedFiles)) {
+      throw new Error("Git snapshot paths do not exactly match the Hermes workspace changes; refusing to create an apply candidate.");
+    }
+    result.changedFiles = snapshot.changedPaths;
     if (execution.code === 0 && result.diff) {
       const baseFiles = new Map([...baseBytes].map(([name, bytes]) => [name, contentDigest(bytes)]));
-      const candidate = { runId, projectRoot, diff: result.diff, diffSha256: result.diffSha256, changedFiles: result.changedFiles, baseFiles, afterFiles: afterBytes };
+      const candidate = { runId, projectRoot, diff: result.diff, diffSha256: result.diffSha256, changedFiles: [...result.changedFiles], baseFiles, afterFiles: afterBytes };
+      candidate.applyManifestSha256 = applyManifestDigest(candidate);
+      result.applyManifestSha256 = candidate.applyManifestSha256;
       pendingRuns.set(runId, candidate);
     }
   } catch (error) {

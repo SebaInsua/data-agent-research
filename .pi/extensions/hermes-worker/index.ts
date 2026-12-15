@@ -13,6 +13,7 @@ function resultText(result: any): string {
     `Exit code: ${result.exitCode}`,
     `Applied: ${result.applied ? "yes" : "no (review and explicit approval required)"}`,
     `Diff SHA-256: ${result.diffSha256 ?? diffDigest(result.diff ?? "")}`,
+    result.applyManifestSha256 ? `Apply manifest SHA-256: ${result.applyManifestSha256}` : "Apply manifest SHA-256: unavailable",
     `Changed files: ${result.changedFiles?.join(", ") || "none"}`,
     `Cleanup: ${result.cleanupErrors?.length ? result.cleanupErrors.join("; ") : "worker, relay, network, and disposable workspace removed"}`,
     "\n--- stdout ---\n",
@@ -73,10 +74,11 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "hermes_apply",
     label: "Apply reviewed Hermes diff",
-    description: "Apply one exact hermes_run candidate only after Luna has reviewed its complete diff and the human has explicitly approved. Pass the runId and exact diff SHA-256 from the result. The tool rejects changed diffs, stale base files, and non-interactive sessions, then asks for an interactive confirmation. Never use before human approval.",
+    description: "Apply one exact hermes_run candidate only after Luna has reviewed its complete diff and the human has explicitly approved. Pass the runId, exact diff SHA-256, and apply manifest SHA-256 from the result. The tool rejects changed diffs, paths, file hashes, stale base files, and non-interactive sessions, then asks for an interactive confirmation displaying both hashes. Never use before human approval.",
     parameters: Type.Object({
       runId: Type.String({ description: "Run ID returned by hermes_run." }),
       reviewedDiffSha256: Type.String({ description: "Exact SHA-256 diff hash returned by hermes_run; mismatch invalidates approval.", pattern: "^[0-9a-f]{64}$" }),
+      reviewedApplyManifestSha256: Type.String({ description: "Exact SHA-256 apply manifest binding changed paths and before/after file hashes; mismatch invalidates approval.", pattern: "^[0-9a-f]{64}$" }),
     }),
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const candidate = pendingRuns.get(params.runId);
@@ -85,6 +87,7 @@ export default function (pi: ExtensionAPI) {
           candidate,
           runId: params.runId,
           reviewedDiffSha256: params.reviewedDiffSha256,
+          reviewedApplyManifestSha256: params.reviewedApplyManifestSha256,
           ctx,
           signal,
         });
