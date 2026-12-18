@@ -1,106 +1,36 @@
-
-from typing import Any
-
-from tavily import TavilyClient
-
-from app.core.config import get_settings
+"""Search provider configuration for Research Agent."""
+import os
+import sys
 
 
-class SearchProviderError(RuntimeError):
+class ProviderError(Exception):
+    """Error recuperable producido por un proveedor de búsqueda."""
     pass
 
-
-class TavilySearchProvider:
-    """Search adapter using Tavily API."""
-
-    def __init__(self, api_key: str):
-        self.client = TavilyClient(api_key=api_key)
-
-    def search(
-        self,
-        query: str,
-        max_results: int = 5
-    ) -> list[dict[str, Any]]:
-
-        try:
-            response = self.client.search(
-                query=query,
-                search_depth="basic",
-                max_results=max_results
-            )
-
-            normalized = []
-
-            for item in response.get("results", []):
-                url = item.get("url") or ""
-                title = item.get("title") or ""
-                body = item.get("content") or ""
-
-                if url and title:
-                    normalized.append({
-                        "url": url,
-                        "title": title,
-                        "body": body,
-                        "score": item.get("score"),
-                        "published_date": item.get("published_date"),
-                        "favicon": item.get("favicon"),
-                    })
-
-            return normalized
-
-        except Exception as exc:
-            raise SearchProviderError(
-                f"Falló Tavily para '{query}': {exc}"
-            ) from exc
-
-
-class DuckDuckGoSearchProvider:
-    """Alternative public-web search adapter."""
-
-    def search(
-        self,
-        query: str,
-        max_results: int = 5
-    ) -> list[dict[str, Any]]:
-
-        try:
-            from ddgs import DDGS
-
-            with DDGS() as client:
-                results = client.text(
-                    query,
-                    max_results=max_results
-                )
-
-                normalized = []
-
-                for item in results or []:
-                    url = item.get("href") or item.get("url") or ""
-                    title = item.get("title") or ""
-                    body = item.get("body") or item.get("snippet") or ""
-
-                    if url and title:
-                        normalized.append({
-                            "url": url,
-                            "title": title,
-                            "body": body,
-                            "score": None,
-                            "published_date": None,
-                            "favicon": None,
-                        })
-
-                return normalized
-
-        except Exception as exc:
-            raise SearchProviderError(
-                f"Falló DuckDuckGo para '{query}': {exc}"
-            ) from exc
-
+def get_settings():
+    """Obtener configuración de entorno con valores por defecto."""
+    return type('obj', (object,), {
+        'TAVILY_API_KEY': os.getenv('TAVILY_API_KEY', ''),
+        'TRAILSEARCH_SEARXNG_URL': os.getenv('TRAILSEARCH_SEARXNG_URL', 'http://localhost:8081'),
+    })()
 
 def get_search_provider():
-    settings = get_settings()
+    """Obtener el provider de búsqueda basado en preferencias y disponibilidad."""
+    
+    # Asegurar que app/services está en sys.path para importar trailsearch_adapter
+    services_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+    if services_dir not in sys.path:
+        sys.path.insert(0, services_dir)
+    
+    # Ahora import TrailSearchAdapter
+    from trailsearch_adapter import get_trailsearch_adapter
+    
+    try:
+        adapter = get_trailsearch_adapter(
+            searxng_url=get_settings().TRAILSEARCH_SEARXNG_URL
+        )
+        return adapter
+    except Exception as e:
+        print(f"ATTENTION Search provider initialization error: {type(e).__name__}: {str(e)[:100]}")
+        raise
 
-    if settings.TAVILY_API_KEY:
-        return TavilySearchProvider(settings.TAVILY_API_KEY)
-
-    return DuckDuckGoSearchProvider()

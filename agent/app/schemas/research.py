@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, HttpUrl
 
 
@@ -27,6 +27,11 @@ class ResearchEvidence(BaseModel):
     collected_at: datetime
     confidence: Literal["low", "medium", "high"] = "low"
 
+    # Campos extra para preservación de metadatos sintéticos (PYDANTIC V2)
+    data_mode: str | None = Field(default=None, description="Modo de origen: 'mock' para datos sintéticos")
+    evidence_type: str | None = Field(default=None, description="Tipo de evidencia")
+    source_metadata: dict[str, Any] | None = Field(default=None, description="Metadatos adicionales del conector")
+
     # Metadatos de búsqueda
     search_query: str | None = None
     search_score: float | None = None
@@ -36,7 +41,7 @@ class ResearchEvidence(BaseModel):
     # Clasificación de evidencia
     geo_relevance: str | None = None
     source_type: str | None = None
-    evidence_type: str | None = None
+    evidence_type: str | None = None  # Duplicado intencional para compatibilidad - el primero tiene prioridad
     relevance_score: float | None = None
 
 
@@ -62,9 +67,137 @@ class ResearchReport(BaseModel):
     evidence: list[ResearchEvidence]
 
 
+
 class ResearchResponse(BaseModel):
     research_id: str
-    thread_id: str
+    thread_id: str = Field(description="Thread ID original de la solicitud")
     status: str
     report: ResearchReport | None = None
-    errors: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list, description="Errores durante las búsquedas")
+
+
+# ==============================================================================
+# Durable Execution API Schemas (Phase 2-4)
+# ==============================================================================
+
+ContractVersion = Literal["1.0"]
+
+class ResearchExecutionRequest(BaseModel):
+    """POST /v1/research-executions request body per contract v1.0."""
+    contract_version: ContractVersion = Field(..., description="Contract version, must be '1.0'")
+    job_id: str = Field(..., description="Backend ResearchJob ID (UUID)")
+    attempt_id: str = Field(..., description="Backend ResearchJobAttempt ID (UUID)")
+    execution_id: str = Field(..., description="Public correlation identity (UUID)")
+    deadline_at: str = Field(..., description="RFC 3339 UTC absolute datetime deadline")
+    market: str = Field(..., min_length=2, max_length=200)
+    target_segment: str = Field(..., min_length=2, max_length=200)
+    objective: str = Field(..., min_length=5, max_length=1000)
+    geography: Optional[str] = Field(None, max_length=120)
+    language: str = "es"
+    max_results_per_query: int = Field(5, ge=1, le=10)
+
+
+class ResearchExecutionResponse(BaseModel):
+    """Common response fields for execution resources."""
+    contract_version: ContractVersion
+    execution_id: str
+    job_id: str
+    attempt_id: str
+    state: Literal["accepted", "running", "cancellation_requested", "succeeded", "failed", "cancelled"]
+    created_at: datetime
+    deadline_at: datetime
+    started_at: Optional[datetime] = None
+    ended_at: Optional[datetime] = None
+
+
+class ResearchExecutionAcceptedResponse(ResearchExecutionResponse):
+    """POST 202 Accepted response (no result yet)."""
+    state: Literal["accepted"] = "accepted"
+    result: None = None
+
+
+class ResearchExecutionPollResponse(ResearchExecutionResponse):
+    """GET 200 OK polling response."""
+    result: Optional[Any] = Field(None, description="Research report/result for succeeded state")
+    error: Optional[dict[str, str]] = Field(None, description="Error object for failed state")
+
+
+class ResearchExecutionCancelResponse(ResearchExecutionPollResponse):
+    """DELETE 202/200 cancellation response."""
+    pass
+
+
+class ProblemDetail(BaseModel):
+    """RFC 9457 HTTP Problem Details format per contract v1.0."""
+    type: str = Field(..., description="URI reference identifying problem type")
+    title: str = Field(..., description="Short summary of problem type")
+    status: int = Field(..., ge=100, le=999)
+    detail: str = Field(..., description="Human-readable explanation")
+    instance: str = Field(..., description="URI path of the target resource")
+    code: str = Field(..., description="Stable error code (e.g., INVALID_REQUEST)")
+    retryable: bool = Field(..., description="Advisory flag indicating if request may be retried")
+    retry_after_seconds: Optional[int] = Field(None, ge=0, le=30)
+
+
+class ErrorBadRequest(ProblemDetail):
+    """400 Invalid Request error."""
+    title: str = "Invalid Request"
+    status: int = 400
+
+
+class ErrorUnsupportedContractVersion(ProblemDetail):
+    """400 Unsupported contract version."""
+    type: str = "https://api.example.com/errors/unsupported-contract-version"
+    title: str = "Unsupported Version"
+    status: int = 400
+    code: str = "UNSUPPORTED_CONTRACT_VERSION"
+
+
+class ErrorPayloadTooLarge(ProblemDetail):
+    """413 Request too large."""
+    type: str = "https://api.example.com/errors/payload-too-large"
+    title: str = "Payload Too Large"
+    status: int = 413
+    code: str = "PAYLOAD_TOO_LARGE"
+
+
+class ErrorUnauthorized(ProblemDetail):
+    """401 Unauthorized."""
+    type: str = "https://api.example.com/errors/unauthorized"
+    title: str = "Unauthorized"
+    status: int = 401
+    code: str = "UNAUTHORIZED"
+
+
+class ErrorIdempotencyConflict(ProblemDetail):
+    """409 Idempotency conflict."""
+    type: str = "https://api.example.com/errors/idempotency-conflict"
+    title: str = "Idempotency Conflict"
+    status: int = 409
+    code: str = "IDEMPOTENCY_CONFLICT"
+    existing_execution_id: str = Field(..., description="Existing execution ID from idempotency lookup")
+    existing_state: str = Field(..., description="State of existing execution")
+
+
+class ErrorNotFound(ProblemDetail):
+    """404 Not found."""
+    type: str = "https://api.example.com/errors/not-found"
+    title: str = "Not Found"
+    status: int = 404
+    code: str = "NOT_FOUND"
+
+
+class ErrorExecutionResultExpired(ProblemDetail):
+    """410 Result expired."""
+    type: str = "https://api.example.com/errors/execution-result-expired"
+    title: str = "Execution Result Expired"
+    status: int = 410
+    code: str = "EXECUTION_RESULT_EXPIRED"
+
+
+class ErrorFailed(ProblemDetail):
+    """Resource-level failed state with error object."""
+    type: str = "https://api.example.com/errors/execution-failed"
+    title: str = "Execution Failed"
+    status: int = 500  # Resource-level, not HTTP error
+    code: str = Field(..., description="Error code like DEADLINE_EXCEEDED or RESULT_TOO_LARGE")

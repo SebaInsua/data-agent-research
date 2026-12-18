@@ -35,7 +35,10 @@ def test_evaluator_scores_evidence_coverage_not_sales():
     ]})
     demand = next(item for item in result["scores"] if item["criterion"] == "demanda")
     assert demand["evidence_count"] == 2
-    assert "no ventas" in demand["rationale"]
+    # Verificar ausencia de datos comerciales con aserci�n sobre mensaje exacto
+    rationale_lower = demand["rationale"].lower()
+    assert "no se encontraron datos comerciales." in rationale_lower, \
+        f"Rationale debe mencionar ausencia de datos comerciales: {demand['rationale']}"
 
 
 def test_report_marks_empty_research_as_insufficient():

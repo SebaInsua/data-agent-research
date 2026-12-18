@@ -10,8 +10,9 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 
 class Settings(BaseSettings):
 
-    OLLAMA_URL: str = "http://localhost:11434/api/chat"
-    OLLAMA_MODEL: str = "qwen3.5:9b"
+    # Ollama corre en la segunda PC (worker remoto); verificar en agent/.env para sobreescribir.
+    OLLAMA_URL: str = "http://192.168.0.116:11434/api/chat"
+    OLLAMA_MODEL: str = "qwen3.5-9b:32k"
 
     DATABASE_URL: str | None = None
     TAVILY_API_KEY: str | None = None

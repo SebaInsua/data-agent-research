@@ -37,14 +37,25 @@ def build_research_plan(state: ResearchState) -> dict:
         {
             "area": "problems",
             "queries": [
-                "microemprendedores Argentina problemas administrar negocio",
-                "emprendedores Argentina dificultades controlar ventas y gastos",
-                "vendedores Instagram Argentina problemas gestionar pedidos",
-                "pequeños negocios Argentina control de stock inventario",
-                "emprendedores Argentina Excel planillas ventas administración",
+                # Experimento #1: Fuentes alternativas a Reddit (más activo en 2026)
+                "emprendedor Argentina problemas negocio dificultades twitter",
+                "microemprendedor Argentina dificultad vender gestionar pedidos twitter",
+                
+                # Instagram (capturar posts públicos con problemas reportados)
+                "microemprendedor Argentina dificultad vender gestionar pedidos instagram",
+                "emprendedor Argentina problema administrar negocio 2026 instagram",
+                
+                # Foros y comunidades locales
+                "emprendedores.com foro problemas administrar negocio Argentina",
+                "facebook.com grupos emprendedores Argentina problemas comunes 2026",
+                
+                # Búsqueda por pain points específicos (frases de dolor real)
+                "\"no sé cómo\" vender online Argentina emprendedor",
+                "\"dificultad para\" gestionar pedidos Instagram microemprendimiento",
+                "\"problema con\" cobrar clientes emprendimiento Argentina",
+                
+                # Reddit (mantener como backup - baja prioridad ahora)
                 "site:reddit.com/r/NegociosArgentina emprendimiento problemas ventas",
-                "site:reddit.com/r/Argentina emprendedores vender administrar negocio",
-                "site:reddit.com/r/smallbusiness inventory sales tracking small business problems",
             ],
         },
     ]

@@ -1,47 +1,550 @@
-
 from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
+import asyncio
+import logging
+import json
+import hashlib
+import sys
+from datetime import datetime, timezone, timedelta
+from typing import Any
+from fastapi import FastAPI, HTTPException
 
 from app.api.routes.tasks import router as tasks_router
-from app.api.routes.research import router as research_router
+from app.api.routes.research import router as research_router, execution_router as research_execution_router
 from app.core.config import get_settings
 from app.graph.graph import build_graph
 from app.graph.research.graph import build_research_graph
-from app.services.database_service import create_database_resources
+from app.services.database_service import (
+    create_async_research_resources,
+    create_database_resources,
+)
+from app.services.research_execution_store import (
+    ResearchExecutionStore, 
+    LEASE_DURATION_SECONDS, 
+    HEARTBEAT_INTERVAL_SECONDS,
+    MAX_RESULT_SIZE_MIB,
+    ERROR_CODES,
+    compute_idempotency_key_digest,
+    sha256_hex,
+)
+
+# Populate os.environ from agent/.env at import time: the research routes read
+# DATA_AGENT_SERVICE_BEARER_TOKEN via os.getenv, and pydantic Settings does not
+# export .env values to os.environ. Explicit path keeps this cwd-independent;
+# existing process env vars win (override=False is the default).
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+
+# psycopg's async pool requires a SelectorEventLoop; on Windows uvicorn's
+# default ProactorEventLoop breaks it (PoolTimeout during startup). Pin the
+# selector policy on win32 before any event loop is created.
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+
+def _configure_windows_selector_loop_for_psycopg() -> None:
+    """Select the Windows loop implementation required by psycopg async I/O."""
+    selector_policy = getattr(asyncio, "WindowsSelectorEventLoopPolicy", None)
+    proactor_policy = getattr(asyncio, "WindowsProactorEventLoopPolicy", None)
+    if (
+        sys.platform == "win32"
+        and selector_policy is not None
+        and proactor_policy is not None
+        and isinstance(asyncio.get_event_loop_policy(), proactor_policy)
+    ):
+        asyncio.set_event_loop_policy(selector_policy())
+
+
+# ASGI servers import this module before creating their event loop. Psycopg's
+# async connection pool cannot run on Windows' default ProactorEventLoop.
+_configure_windows_selector_loop_for_psycopg()
+
+
+# =============================================================================
+# Request Body Mapping: Contract Envelope -> ResearchState
+# =============================================================================
+
+def _map_request_body_to_research_state(request_body: dict) -> dict:
+    """
+    Map POST request_body to ResearchState graph input using EXPLICIT ALLOWLIST.
+
+    Per T5 S5 bounded correction: use allowlist rather than blacklist approach.
+    Fail-closed on unknown fields rather than silently dropping or pass-through.
+    
+    ALLOWLIST (research domain fields from contract schema):
+        - market (required): str, min_length=2, max_length=200
+        - target_segment (required): str, min_length=2, max_length=200
+        - objective (required): str, min_length=5, max_length=1000
+        - geography (optional): str | None, max_length=120
+        - language (required, default "es"): str
+        - max_results_per_query (optional, default 5): int, ge=1, le=10
+
+    EXCLUDED fields (contract envelope metadata):
+        - contract_version: API contract version metadata
+        - job_id: Backend ResearchJob UUID
+        - attempt_id: Backend ResearchJobAttempt UUID
+        - execution_id: Public correlation identity UUID
+        - deadline_at: RFC 3339 lifecycle timestamp
+
+    FAIL-CLOSED BEHAVIOR:
+        Any field not in allowlist causes ValueError with INVALID_REQUEST_BODY error code.
+        This protects against silent data loss and contract drift issues.
+
+    Args:
+        request_body: Raw POST request dict with contract envelope + domain fields
+    
+    Returns:
+        Filtered dict containing ONLY ResearchState-compatible keys with exact values.
+    
+    Raises:
+        ValueError: If unknown field present OR any required domain field missing. Error includes specific field name for debugging.
+    """
+    # ALLOWLIST: research domain fields from contract schema
+    ALLOWLIST_FIELDS = {
+        'market',           # required
+        'target_segment',   # required
+        'objective',        # required
+        'geography',        # optional
+        'language',         # required, default "es"
+        'max_results_per_query',  # optional, default 5
+    }
+    
+    CONTRACT_ENVELOPE_FIELDS = {
+        'contract_version',
+        'job_id',
+        'attempt_id',
+        'execution_id',
+        'deadline_at',
+    }
+    
+    REQUIRED_DOMAIN_FIELDS = {'market', 'target_segment', 'objective'}
+    
+    mapped_state = {}
+    unknown_fields = set()
+    
+    for key, value in request_body.items():
+        if key in ALLOWLIST_FIELDS:
+            # Known valid field - include
+            mapped_state[key] = value
+        elif key in CONTRACT_ENVELOPE_FIELDS:
+            # Known contract envelope - exclude silently (lifecycle metadata)
+            print(f'[DEBUG] Excluded contract-envelope field: {key}')
+        else:
+            # Unknown field - FAIL CLOSED per T5 S5 bounded correction
+            unknown_fields.add(key)
+    
+    # Fail closed on any unknown fields
+    if unknown_fields:
+        error_msg = f"Unknown fields in request_body: {unknown_fields}; only allowed fields are: {ALLOWLIST_FIELDS}"
+        print(f"[ERROR] {error_msg}")
+        raise ValueError(error_msg)
+    
+    # Fail closed on missing required domain fields
+    missing_required = REQUIRED_DOMAIN_FIELDS - set(mapped_state.keys())
+    if missing_required:
+        error_msg = f"Missing required research domain fields: {missing_required}"
+        print(f"[ERROR] {error_msg}")
+        raise ValueError(error_msg)
+    
+    print(f"[INFO] Mapped request_body to ResearchState: {len(mapped_state)} domain fields included; keys={list(mapped_state.keys())}")
+    
+    return mapped_state
+
+
+
+
+# =============================================================================
+# Phase 5 Worker Loop and Bounded Task
+# =============================================================================
+
+def _setup_logger(app: FastAPI):
+    """Set up structured logging for the application."""
+    logger = logging.getLogger('agent')
+    logger.setLevel(logging.DEBUG)
+    handler = logging.StreamHandler()
+    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    handler.setFormatter(formatter)
+    app.logger = logging.getLogger('agent')
+    app.logger.addHandler(handler)
+
+
+async def _run_sync_call_to_completion(function, *args, **kwargs):
+    """Drain synchronous I/O before propagating cancellation to its async owner."""
+    call_task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(call_task)
+    except asyncio.CancelledError:
+        try:
+            await call_task
+        except Exception:
+            pass
+        raise
+
+
+async def _get_checkpoint_tuple(checkpointer, config):
+    """Use the async checkpoint API when available, preserving sync test doubles."""
+    from langgraph.checkpoint.base import BaseCheckpointSaver
+
+    async_get_tuple = getattr(type(checkpointer), "aget_tuple", None)
+    if (
+        async_get_tuple is not None
+        and async_get_tuple is not BaseCheckpointSaver.aget_tuple
+    ):
+        return await checkpointer.aget_tuple(config)
+    return await _run_sync_call_to_completion(checkpointer.get_tuple, config)
+
+
+async def _bounded_worker_task(store, checkpointer, research_graph, execution_id: str, fencing_token: str, prior_state: str):
+    """
+    Bounded worker task for processing a claimed execution.
+
+    Per design Sections 7-8:
+    - Fresh accepted row (prior_state='accepted'): load request_body from store, map to ResearchState, run graph
+    - Expired running row (prior_state='running'): verify checkpoint config identity before resume
+    - Concurrent heartbeat during graph execution at EXACTLY 15-second interval
+    - Node-boundary cancellation checks -> lead to 'cancelled' finalization on detected
+    - Result size check before terminal write
+    - Fencing token on all finalize calls
+    """
+    logger = logging.getLogger('agent')
+    
+    try:
+        # Step 0: Load persisted request_body from execution store (CRITICAL for fresh and recovered)
+        exec_row = await _run_sync_call_to_completion(store.get_execution, execution_id=execution_id)
+        if not exec_row:
+            print(f"[ERROR] Execution row not found for {execution_id}")
+            return False, 'failed', None
+        
+        raw_request_body = exec_row.get('request_body') or {}
+        
+        # Map request body to ResearchState graph input - filter contract envelope fields
+        try:
+            mapped_state = _map_request_body_to_research_state(raw_request_body)
+            print(f"[INFO] Mapped request_body: {len(mapped_state)} ResearchState fields included")
+        except ValueError as e:
+            print(f"[ERROR] Failed to map request_body for {execution_id}: {e}")
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='failed',
+                error_code='INVALID_REQUEST_BODY',
+                fencing_token=fencing_token
+            )
+            return False, 'failed', None
+        
+        # Distinguish fresh accepted from expired-running based on prior_state from claim
+        is_fresh_accepted = prior_state == 'accepted'
+        
+        if is_fresh_accepted:
+            print(f"[INFO] Fresh accepted execution {execution_id}: running graph with mapped ResearchState")
+        else:
+            # Expired-running execution: verify checkpoint config identity before resume
+            
+            checkpoint_result = await _get_checkpoint_tuple(
+                checkpointer,
+                {
+                    "configurable": {
+                        "thread_id": execution_id,
+                        "checkpoint_ns": "research"
+                    }
+                },
+            )
+            
+            if checkpoint_result is None:
+                print(f"[ERROR] No checkpoint for {execution_id}; fail-closed")
+                await _run_sync_call_to_completion(
+                    store.finalize_execution,
+                    execution_id=execution_id,
+                    state='failed',
+                    error_code='EXECUTION_RECOVERY_FAILED',
+                    fencing_token=fencing_token
+                )
+                return False, 'failed', None
+            
+            stored_thread_id = None
+            stored_namespace = None
+            
+            if hasattr(checkpoint_result, 'config') and isinstance(checkpoint_result.config, dict):
+                configurable_dict = checkpoint_result.config.get('configurable', {})
+                stored_thread_id = configurable_dict.get('thread_id')
+                stored_namespace = configurable_dict.get('checkpoint_ns')
+            
+            print(f"[INFO] Checkpoint config: thread_id={stored_thread_id}, namespace={stored_namespace}")
+            
+            if stored_thread_id != execution_id or stored_namespace != "research":
+                print(f"[ERROR] Config mismatch for {execution_id}; fail-closed")
+                await _run_sync_call_to_completion(
+                    store.finalize_execution,
+                    execution_id=execution_id,
+                    state='failed',
+                    error_code='EXECUTION_RECOVERY_FAILED',
+                    fencing_token=fencing_token
+                )
+                return False, 'failed', None
+            
+            print(f"[INFO] Checkpoint config verified for {execution_id}; resuming from checkpoint")
+        
+        # Step 3: Start concurrent heartbeat task BEFORE graph execution at EXACTLY 15s interval
+        heartbeat_stop_event = asyncio.Event()
+        
+        async def heartbeat_loop():
+            while not heartbeat_stop_event.is_set():
+                await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+                
+                if heartbeat_stop_event.is_set():
+                    break
+                
+                success = await _run_sync_call_to_completion(
+                    store.heartbeat,
+                    execution_id=execution_id,
+                    lease_fencing_token=fencing_token
+                )
+                
+                if not success:
+                    logger.warning(f"Heartbeat token mismatch for {execution_id}; stopping")
+                    heartbeat_stop_event.set()
+                    break
+        
+        heartbeat_task = asyncio.create_task(heartbeat_loop())
+        
+        try:
+            # Resume from the durable checkpoint, not a fresh request input.
+            # Passing mapped_state for a running execution restarts the graph input
+            # and can replay nodes already represented by the checkpoint.
+            graph_input = mapped_state if is_fresh_accepted else None
+
+            # Step 3: Execute graph with mapped state and proper config
+            collected_events = []
+            cancellation_detected = False
+            
+            async for event in research_graph.astream(
+                graph_input,  # Fresh: filtered state; recovered: resume checkpoint
+                config={
+                    "configurable": {
+                        "thread_id": execution_id,
+                        "checkpoint_ns": "research"
+                    }
+                }
+            ):
+                if await _check_cancellation_requested(store, execution_id):
+                    print(f"[INFO] Cancellation detected for {execution_id}; stopping graph")
+                    cancellation_detected = True
+                    break
+                
+                collected_events.append(event)
+                if isinstance(event, dict) and 'end' in str(event).lower():
+                    break
+            
+            # Step 4: Stop heartbeat AFTER graph completes
+            heartbeat_stop_event.set()
+            try:
+                await asyncio.wait_for(heartbeat_task, timeout=5.0)
+            except asyncio.TimeoutError:
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
+            
+            # Step 5: Handle cancellation -> finalize as 'cancelled'
+            if cancellation_detected:
+                print(f"[INFO] Execution {execution_id} cancelled; finalizing as cancelled")
+                await _run_sync_call_to_completion(
+                    store.finalize_execution,
+                    execution_id=execution_id,
+                    state='cancelled',
+                    fencing_token=fencing_token
+                )
+                return True, 'cancelled', None
+            
+            # Step 6: Finalize with ACTUAL graph result (not synthetic placeholder!)
+            print(f"[INFO] Execution {execution_id} completed; persisting actual graph result")
+            
+            actual_graph_result = None
+            for event in reversed(collected_events):
+                if isinstance(event, dict) and any(k in event for k in ['findings', 'evidence', 'report', 'status']):
+                    actual_graph_result = event
+                    break
+            
+            if actual_graph_result is None and collected_events:
+                actual_graph_result = collected_events[0]
+            
+            if actual_graph_result is None:
+                logger.warning(f"No result extracted for {execution_id}; using empty report")
+                actual_graph_result = {}
+            
+            result_body = actual_graph_result
+            
+            # Size check before finalize (2 MiB hard limit)
+            size_bytes = len(json.dumps(result_body).encode('utf-8'))
+            if size_bytes > MAX_RESULT_SIZE_MIB * 1024 * 1024:
+                print(f"[ERROR] Result size {size_bytes} exceeds {MAX_RESULT_SIZE_MIB} MiB limit")
+                await _run_sync_call_to_completion(
+                    store.finalize_execution,
+                    execution_id=execution_id,
+                    state='failed',
+                    error_code='RESULT_TOO_LARGE',
+                    fencing_token=fencing_token
+                )
+                return False, 'failed', {'error': 'RESULT_TOO_LARGE'}
+            
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='succeeded',
+                result_body=result_body,
+                fencing_token=fencing_token
+            )
+            return True, 'succeeded', result_body
+            
+        except Exception as e:
+            heartbeat_stop_event.set()
+            try:
+                await asyncio.wait_for(heartbeat_task, timeout=2.0)
+            except:
+                pass
+            
+            print(f"[ERROR] Graph execution failed for {execution_id}: {e}")
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='failed',
+                error_code='EXECUTION_FAILED',
+                fencing_token=fencing_token
+            )
+            return False, 'failed', None
+        finally:
+            heartbeat_stop_event.set()
+            if not heartbeat_task.done():
+                heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except asyncio.CancelledError:
+                pass
+
+    except Exception as e:
+        print(f"[ERROR] Worker task failed for {execution_id}: {e}")
+        try:
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='failed',
+                error_code='EXECUTION_RECOVERY_FAILED',
+                fencing_token=fencing_token
+            )
+        except Exception as e2:
+            print(f"[ERROR] Final finalize failed for {execution_id}: {e2}")
+        return False, 'failed', None
+
+
+async def _check_cancellation_requested(store, execution_id: str) -> bool:
+    """Check if cancellation has been requested at node boundary."""
+    try:
+        exec_data = await _run_sync_call_to_completion(store.get_execution, execution_id=execution_id)
+        return exec_data is not None and exec_data.get('state') == 'cancellation_requested'
+    except Exception as e:
+        logging.getLogger('agent').error(f"Error checking cancellation for {execution_id}: {e}")
+        return False
+
+
+async def _supervisor_loop(app: FastAPI):
+    """Supervisor loop for lease-based worker coordination."""
+    store = getattr(app.state, 'research_execution_store', None)
+    if not store:
+        return
+
+    research_graph = getattr(app.state, 'research_graph', None)
+    checkpointer = getattr(
+        app.state,
+        'research_checkpointer',
+        getattr(app.state, 'checkpointer', None),
+    )
+
+    while True:
+        try:
+            current_time = datetime.now(timezone.utc)
+            
+            result = await _run_sync_call_to_completion(
+                store.claim_work,
+                current_time=current_time,
+                lease_duration_seconds=LEASE_DURATION_SECONDS
+            )
+
+            if not result:
+                await asyncio.sleep(5)
+                continue
+
+            execution_id, fencing_token, prior_state = result
+            
+            app.logger.debug(f"Claimed {execution_id}: prior_state={prior_state}")
+            
+            success, state, result_data = await _bounded_worker_task(
+                store, checkpointer, research_graph, execution_id, fencing_token, prior_state
+            )
+            
+            app.logger.debug(f"Worker done for {execution_id}: success={success}, state={state}")
+            
+        except Exception as e:
+            app.logger.error(f"Supervisor loop error: {e}")
+            await asyncio.sleep(5)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Administra los recursos de PostgreSQL y LangGraph.
-    """
+    """Administra los recursos de PostgreSQL y LangGraph."""
+    setup_logger(app)
 
     settings = get_settings()
 
     if not settings.DATABASE_URL:
-        raise RuntimeError(
-            "DATABASE_URL no está configurada."
+        raise RuntimeError("DATABASE_URL no esta configurada.")
+
+    pool = None
+    research_checkpoint_pool = None
+    try:
+        pool, checkpointer = create_database_resources(settings.DATABASE_URL)
+        research_checkpoint_pool, research_checkpointer = await create_async_research_resources(
+            settings.DATABASE_URL
         )
 
-    pool, checkpointer = create_database_resources(
-        settings.DATABASE_URL
-    )
+        app.state.db_pool = pool
+        app.state.checkpointer = checkpointer
+        app.state.research_checkpoint_pool = research_checkpoint_pool
+        app.state.research_checkpointer = research_checkpointer
+        app.state.graph = build_graph(checkpointer=checkpointer)
+        app.state.research_graph = build_research_graph(checkpointer=research_checkpointer)
 
-    app.state.db_pool = pool
-    app.state.checkpointer = checkpointer
-    app.state.graph = build_graph(
-        checkpointer=checkpointer
-    )
-    app.state.research_graph = build_research_graph(
-        checkpointer=checkpointer
-    )
+        # Initialize research execution store from the synchronous pool (Section 11)
+        app.state.research_execution_store = ResearchExecutionStore(pool)
 
-    try:
+        # Start supervisor loop task (Phase 5 requirement)
+        app.state.supervisor_task = asyncio.create_task(_supervisor_loop(app))
         yield
 
     finally:
-        pool.close()
+        if hasattr(app.state, 'supervisor_task') and not app.state.supervisor_task.done():
+            app.state.supervisor_task.cancel()
+            try:
+                await app.state.supervisor_task
+            except asyncio.CancelledError:
+                pass
+        if research_checkpoint_pool is not None:
+            await research_checkpoint_pool.close()
+        if pool is not None:
+            pool.close()
+
+
+def setup_logger(app: FastAPI):
+    """Set up structured logging for the application."""
+    logger = logging.getLogger('agent')
+    logger.setLevel(logging.DEBUG)
+    handler = logging.StreamHandler()
+    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    handler.setFormatter(formatter)
+    app.logger = logger
 
 
 app = FastAPI(
@@ -52,26 +555,18 @@ app = FastAPI(
 )
 
 # Grafo en memoria para pruebas que no ejecutan el lifespan.
-# En el servicio real, el lifespan lo reemplaza por el grafo persistente.
 app.state.graph = build_graph()
 app.state.research_graph = build_research_graph()
 
-app.include_router(
-    tasks_router,
-    prefix="/tasks",
-    tags=["Tasks"]
-)
+app.include_router(tasks_router, prefix="/tasks", tags=["Tasks"])
 
 
 @app.get("/health")
 def health_check():
-    return {
-        "service": "agent",
-        "status": "healthy"
-    }
+    return {"service": "agent", "status": "healthy"}
 
-app.include_router(
-    research_router,
-    prefix="/research",
-    tags=["Research"]
-)
+# Preserve original /research/run route (not modified for Phase 5)
+app.include_router(research_router, prefix="/research", tags=["Research"])
+# Contract-v1 durable research executions (POST/GET/DELETE /v1/research-executions).
+# Routes carry their full /v1 paths; no prefix here.
+app.include_router(research_execution_router, tags=["Research Executions"])

@@ -72,15 +72,37 @@ def evaluate_opportunity(state: ResearchState) -> dict:
             1,
         )
 
+        # Construir rationale con mención a ausencia de datos comerciales de ventas
+        if count > 0:
+            # Verificar si hay datos de ventas en la evidencia del área
+            has_sales_data = any(
+                item.get("evidence_type") == "commercial"
+                for item in items
+            )
+            
+            if has_sales_data:
+                rationale = (
+                    f"{count} evidencias de {len(domains)} dominios. "
+                    f"Confianza promedio: {average_confidence:.2f}. "
+                    f"Cobertura geográfica: "
+                    f"{geographic_matches}/{count}. Se encontraron datos comerciales."
+                )
+            else:
+                rationale = (
+                    f"{count} evidencias de {len(domains)} dominios. "
+                    f"Confianza promedio: {average_confidence:.2f}. "
+                    f"Cobertura geográfica: "
+                    f"{geographic_matches}/{count}. No se encontraron datos comerciales."
+                )
+        else:
+            rationale = (
+                f"No se encontraron evidencias para {criterion}."
+            )
+
         scores.append({
             "criterion": criterion,
             "score": final_score,
-            "rationale": (
-                f"{count} evidencias de {len(domains)} dominios. "
-                f"Confianza promedio: {average_confidence:.2f}. "
-                f"Coincidencia geográfica: "
-                f"{geographic_matches}/{count}."
-            ),
+            "rationale": rationale,
             "evidence_count": count,
             "domains_count": len(domains),
         })
