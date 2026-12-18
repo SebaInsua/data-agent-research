@@ -1,0 +1,200 @@
+"""Authenticated ResearchJob submission, status/result retrieval, and Agent dispatch.
+
+POST /research-jobs validates conversation ownership, persists a job and attempt,
+then starts a contract-v1 Data Agent execution and a bounded background poller that
+persists the report through the atomic finalization path.
+GET /research-jobs/{job_id} returns owner-scoped job state, lazily synchronized
+with the Agent, including the finalized report artifact when available.
+"""
+from uuid import UUID
+
+import logging
+from fastapi import APIRouter, Depends, Request, HTTPException, status, Body
+from typing import Any
+
+from app.api.dependencies import get_current_user
+from app.repositories.conversation_repository import get_conversation
+from app.repositories.research_job_repository import get_research_job_by_id
+from app.schemas.research_job import (
+    ResearchJobInitialCreateRequest,
+    ResearchJobResponse,
+    ResearchJobStatusResponse,
+)
+from app.services import research_job_service
+from app.services.research_job_service import (
+    create_research_job_from_initial_request,
+    get_research_job_result,
+    sync_research_job_with_agent,
+)
+from app.core.exceptions import ResourceNotFoundError
+from app.services.data_agent_client import DataAgentConfigurationError
+
+
+router = APIRouter(
+    prefix="/research-jobs",
+    tags=["ResearchJobs"],
+    dependencies=[Depends(get_current_user)]
+)
+
+logger = logging.getLogger(__name__)
+
+
+@router.post("", response_model=ResearchJobResponse, status_code=status.HTTP_201_CREATED)
+def create_research_job(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    payload: ResearchJobInitialCreateRequest = Body(...),
+) -> dict[str, Any]:
+    """Create a ResearchJob and dispatch its first Agent execution attempt.
+
+    The Backend persists the correlation identity before dispatch and returns
+    the resulting job state. An accepted dispatch also starts a bounded
+    background poller that persists the Agent report (see T3 result delivery).
+
+    Args:
+        request: FastAPI request object for access to db_pool
+        current_user: Authenticated user from dependency injection
+        payload: Structured research request with required fields (typed, auto-parsed)
+
+    Returns:
+        Created ResearchJob mapped to response format (id -> job_id)
+
+    Raises:
+        ResourceNotFoundError: If conversation doesn't exist or user doesn't own it
+        HTTPException: For validation errors or authentication issues
+    """
+    db_pool = request.app.state.db_pool
+    try:
+        job = create_research_job_from_initial_request(
+            db_pool=db_pool,
+            data_agent_client=getattr(request.app.state, "data_agent_client", None),
+            conversation_id=payload.conversation_id,
+            user_id=current_user["id"],
+            market=payload.market,
+            target_segment=payload.target_segment,
+            objective=payload.objective,
+            geography=payload.geography,
+            language=payload.language,
+            max_results_per_query=payload.max_results_per_query,
+        )
+
+        # Map repository response to ResearchJobResponse format (id -> job_id)
+        return {
+            "job_id": job["id"],
+            "conversation_id": job["conversation_id"],
+            "request_json": job["request_json"],
+            "status": job["status"],
+            "current_version": job["current_version"],
+            "created_at": job["created_at"],
+            "updated_at": job["updated_at"],
+        }
+
+    except ResourceNotFoundError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": str(e)}
+        )
+    except DataAgentConfigurationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "data_agent_unconfigured", "message": str(e)},
+        )
+
+
+def _map_attempt(attempt: dict[str, Any]) -> dict[str, Any]:
+    """Map a repository attempt row to the ResearchJobAttemptResponse shape."""
+    return {
+        "attempt_id": attempt["id"],
+        "job_id": attempt["job_id"],
+        "attempt_no": attempt["attempt_no"],
+        "agent_research_id": attempt["agent_research_id"],
+        "request_digest": attempt["request_digest"],
+        "status": attempt["status"],
+        "created_at": attempt["created_at"],
+        "updated_at": attempt["updated_at"],
+        "started_at": attempt.get("started_at"),
+        "ended_at": attempt.get("ended_at"),
+        "error_message": attempt.get("error_message"),
+    }
+
+
+def _map_artifact(artifact: dict[str, Any]) -> dict[str, Any]:
+    """Map a repository artifact row to the ResearchArtifactVersionResponse shape."""
+    return {
+        "artifact_id": artifact["id"],
+        "job_id": artifact["job_id"],
+        "attempt_id": artifact["attempt_id"],
+        "version": artifact["version"],
+        "schema_version": artifact["schema_version"],
+        "report_status": artifact["report_status"],
+        "report_jsonb": artifact["report_jsonb"],
+        "content_digest": artifact["content_digest"],
+        "created_at": artifact["created_at"],
+    }
+
+
+@router.get("/{job_id}", response_model=ResearchJobStatusResponse)
+def get_research_job(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return owner-scoped ResearchJob state with attempts and the finalized report.
+
+    Performs one lazy Agent synchronization before reading, so clients that poll
+    this endpoint drive report persistence even if the background poller missed it.
+
+    Raises:
+        HTTPException: 404 when the job does not exist or the conversation is not owned.
+    """
+    db_pool = request.app.state.db_pool
+
+    job = get_research_job_by_id(db_pool, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    conversation = get_conversation(
+        pool=db_pool,
+        conversation_id=job["conversation_id"],
+        user_id=current_user["id"],
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró la conversación o no pertenece al usuario."},
+        )
+
+    data_agent_client = getattr(request.app.state, "data_agent_client", None)
+    if data_agent_client is not None:
+        try:
+            sync_research_job_with_agent(db_pool, data_agent_client, job_id)
+        except DataAgentConfigurationError:
+            # Serve the persisted state when the Agent client lacks its credential.
+            pass
+        except Exception:
+            # A failing lazy sync must not break retrieval; the background poller
+            # keeps retrying and the error is visible in the service logs.
+            logger.exception("Lazy Agent sync failed for job %s; serving persisted state", job_id)
+
+    assembled = get_research_job_result(db_pool, job_id)
+    if assembled is None:  # Defensive: job vanished between reads.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    job_row = assembled["job"]
+    return {
+        "job_id": job_row["id"],
+        "conversation_id": job_row["conversation_id"],
+        "request_json": job_row["request_json"],
+        "status": job_row["status"],
+        "current_version": job_row["current_version"],
+        "created_at": job_row["created_at"],
+        "updated_at": job_row["updated_at"],
+        "attempts": [_map_attempt(attempt) for attempt in assembled["attempts"]],
+        "result": _map_artifact(assembled["result"]) if assembled["result"] else None,
+    }

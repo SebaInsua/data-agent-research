@@ -1,9 +1,10 @@
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from psycopg_pool import ConnectionPool
 
 from app.repositories.conversation_repository import (
+    create_conversation,
     get_conversations,
     get_conversation,
     get_messages,
@@ -16,6 +17,19 @@ from app.schemas.conversation import (
     MessageResponse,
     ConversationDetailResponse,
 )
+
+
+def create_conversation_for_user(
+    db_pool: ConnectionPool,
+    user_id: UUID,
+    title: str,
+) -> dict:
+    return create_conversation(
+        pool=db_pool,
+        conversation_id=uuid4(),
+        user_id=user_id,
+        title=title,
+    )
 
 
 def list_conversations(

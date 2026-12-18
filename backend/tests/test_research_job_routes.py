@@ -1,0 +1,482 @@
+"""Tests for ResearchJob routes - focused on first stage: submission (150-220 lines target).
+
+Test strategy:
+- Use single FastAPI app fixture without lifespan execution
+- Inject minimal jwt module via patch.dict(sys.modules, ...) only during import time, restore after
+- Use dependency_overrides for authenticated-owner cases, real auth for missing/invalid tokens
+- Assert no credentials→401 HTTPBearer, invalid token→401 via get_current_user, 422 validation,
+  conversation missing/non-owned→404 with no repo insert and correct user_id passed, valid→201 job_id
+"""
+
+import sys
+from contextlib import nullcontext
+from types import ModuleType
+from unittest.mock import MagicMock, patch
+from datetime import datetime
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi import FastAPI, Depends, Request, status
+from fastapi.testclient import TestClient
+import httpx
+from pydantic import ValidationError
+
+
+@pytest.fixture(scope="session")
+def jwt_stub():
+    """Create minimal JWT stub with separate jwt.exceptions module, inject via patch.dict, restore after use."""
+
+    class InvalidTokenError(Exception):
+        pass
+
+    class JwtStub:
+        @staticmethod
+        def decode(token: str, secret: str = "test-secret", algorithms: list = None) -> dict:
+            if token == "invalid_token":
+                raise InvalidTokenError("Token inválido")
+            return {"sub": str(uuid4())}
+
+        @staticmethod
+        def encode(payload: dict, secret: str, algorithm: str) -> str:
+            return f"encoded_{payload.get('sub', 'unknown')}"
+
+    stub = JwtStub()
+
+    # Create separate jwt module with exceptions sub-module
+    jwt_module = ModuleType("jwt")
+    jwt_module.decode = stub.decode
+    jwt_module.encode = stub.encode
+    jwt_module.exceptions = ModuleType("jwt.exceptions")
+    jwt_module.exceptions.InvalidTokenError = InvalidTokenError
+
+    return jwt_module, stub
+
+
+@pytest.fixture(scope="session", autouse=True)
+def import_with_jwt(jwt_stub):
+    """Import backend modules once with JWT stub, restore sys.modules after."""
+    jwt_module, _ = jwt_stub
+
+    # Inject before importing backend modules - inject jwt.exceptions as separate ModuleType
+    patcher = patch.dict(sys.modules, {"jwt": jwt_module, "jwt.exceptions": jwt_module.exceptions})
+    patcher.start()
+
+    from app.api.routes import conversations, research_jobs
+    from app.schemas.research_job import ResearchJobInitialCreateRequest, ResearchJobResponse
+
+    # Create minimal app without lifespan execution
+    app = FastAPI()
+    app.state.db_pool = MagicMock()
+
+    @app.get("/test-auth")
+    def test_endpoint(user: dict = Depends(research_jobs.get_current_user)):
+        return {"ok": True}
+
+    app.include_router(conversations.router)
+    app.include_router(research_jobs.router)
+
+    yield app, research_jobs, ResearchJobInitialCreateRequest, ResearchJobResponse
+
+    # Cleanup: restore original sys.modules state via patcher.stop()
+    patcher.stop()
+
+
+@pytest.fixture
+def client(import_with_jwt):
+    """Test client using real app from import, no lifespan execution."""
+    app, _, _, _ = import_with_jwt
+    return TestClient(app)
+
+
+@pytest.fixture
+def mock_current_user():
+    """Mock authenticated user for dependency overrides."""
+    return {"id": uuid4(), "email": "test@example.com", "created_at": datetime.now()}
+
+
+@pytest.fixture
+def mock_db_pool():
+    """Mock database connection pool."""
+    return MagicMock()
+
+
+class TestResearchJobRouteAuth:
+    """Test authentication requirements (no credentials, invalid token)."""
+
+    def test_research_jobs_route_denies_without_credentials_httpbearer(self, client):
+        """RED: HTTPBearer denies requests without Authorization header (401)."""
+        response = client.post(
+            "/research-jobs",
+            json={
+                "conversation_id": str(uuid4()),
+                "market": "finance",
+                "target_segment": "retail_investors",
+                "objective": "Analyze trends here and now",
+                "geography": "US",
+                "language": "en",
+                "max_results_per_query": 10,
+            }
+        )
+
+        assert response.status_code == 401, f"Expected 401, got {response.status_code}: {response.json()}"
+        body = response.json()
+        detail = str(body.get("detail", ""))
+        assert "Bearer" in detail or "WWW-Authenticate" in detail or "Not authenticated" in detail
+
+    def test_research_jobs_route_401_invalid_token_via_real_get_current_user(self, client):
+        """GREEN: Invalid token triggers jwt.exceptions.InvalidTokenError via get_current_user.
+
+        The jwt stub decodes 'invalid_token' to raise InvalidTokenError, which get_current_user
+        catches and converts to 401 with appropriate detail message. No override - real path.
+        """
+        response = client.post(
+            "/research-jobs",
+            headers={"Authorization": "Bearer invalid_token"},
+            json={
+                "conversation_id": str(uuid4()),
+                "market": "finance",
+                "target_segment": "retail_investors",
+                "objective": "Analyze trends here and now",
+                "geography": "US",
+                "language": "en",
+                "max_results_per_query": 10,
+            }
+        )
+
+        assert response.status_code == 401, f"Expected 401 for invalid token, got {response.status_code}: {response.json()}"
+        body = response.json()
+        detail = str(body.get("detail", ""))
+        # JWT error converted: get_current_user sets detail="Token inválido o expirado."
+        assert "Token inválido" in detail or "Bearer" in detail
+
+
+class TestResearchJobRouteSchemaValidation:
+    """Test request schema validation."""
+
+    def test_research_jobs_route_validates_market_length(self, client, mock_db_pool, mock_current_user):
+        """GREEN: market must be 2..200 chars."""
+        from app.api import dependencies
+
+        # Use dependency_overrides on the exact captured dependency, not module patching
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            response = client.post(
+                "/research-jobs",
+                headers={"Authorization": "Bearer any_token"},
+                json={
+                    "conversation_id": str(uuid4()),
+                    "market": "x",  # Too short (< 2)
+                    "target_segment": "retail_investors",
+                    "objective": "Analyze trends here and now",
+                    "geography": "US",
+                    "language": "en",
+                    "max_results_per_query": 10,
+                }
+            )
+
+            assert response.status_code == 422, f"Expected 422, got {response.status_code}: {response.json()}"
+        finally:
+            client.app.dependency_overrides.clear()
+
+        # Verify market length was actually validated (double-check via schema)
+        from app.schemas.research_job import ResearchJobInitialCreateRequest
+        with pytest.raises(ValidationError):
+            ResearchJobInitialCreateRequest(
+                conversation_id=uuid4(),
+                market="x",
+                target_segment="retail_investors",
+                objective="test",
+                geography="US",
+                language="en",
+                max_results_per_query=10,
+            )
+
+
+class TestResearchJobConversationOwnership:
+    """Test conversation ownership validation (missing/non-owned → 404)."""
+
+    def test_research_jobs_route_returns_404_missing_conversation_no_insert(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """RED: Missing conversation → 404, repo create NOT called, user_id correctly passed."""
+        from app.api import dependencies
+        from app.services import research_job_service
+
+        # Use dependency_overrides on the exact captured dependency
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_job_service, "get_conversation", return_value=None) as mock_gc,
+                patch.object(research_job_service, "create_research_job") as mock_create,
+            ):
+                response = client.post(
+                    "/research-jobs",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={
+                        "conversation_id": str(uuid4()),
+                        "market": "finance",
+                        "target_segment": "retail_investors",
+                        "objective": "Analyze trends here and now",
+                        "geography": "US",
+                        "language": "en",
+                        "max_results_per_query": 10,
+                    }
+                )
+
+            mock_gc.assert_called_once()
+            assert mock_gc.call_args.kwargs.get("user_id") == mock_current_user["id"]
+            mock_create.assert_not_called()
+            assert response.status_code == 404, f"Expected 404, got {response.status_code}: {response.json()}"
+            body = response.json()
+            detail = body.get("detail", {})
+            if isinstance(detail, dict):
+                assert detail.get("error") == "resource_not_found"
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_unconfigured_agent_fails_before_creating_a_research_job(self, client, mock_current_user):
+        from app.api import dependencies
+        from app.services import research_job_service
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.data_agent_client = None
+        conversation_id = uuid4()
+        try:
+            with (
+                patch.object(research_job_service, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_job_service, "create_research_job") as create_job,
+            ):
+                response = client.post(
+                    "/research-jobs",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={
+                        "conversation_id": str(conversation_id),
+                        "market": "fintech",
+                        "target_segment": "urban users",
+                        "objective": "Identify adoption barriers",
+                    },
+                )
+            assert response.status_code == 503
+            assert response.json()["detail"]["error"] == "data_agent_unconfigured"
+            create_job.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+
+class TestConversationCreation:
+    def test_create_conversation_requires_authentication(self, client):
+        response = client.post("/conversations", json={"title": "Research"})
+        assert response.status_code == 401
+
+    def test_conversation_service_creates_for_authenticated_owner(self, mock_db_pool, mock_current_user):
+        from app.services import conversation_service
+
+        created_id = uuid4()
+        expected = {"id": created_id, "title": "Research: fintech"}
+        with patch.object(conversation_service, "create_conversation", return_value=expected) as insert:
+            result = conversation_service.create_conversation_for_user(
+                db_pool=mock_db_pool,
+                user_id=mock_current_user["id"],
+                title="Research: fintech",
+            )
+
+        assert result == expected
+        kwargs = insert.call_args.kwargs
+        assert kwargs["pool"] is mock_db_pool
+        assert kwargs["user_id"] == mock_current_user["id"]
+        assert kwargs["title"] == "Research: fintech"
+        assert isinstance(kwargs["conversation_id"], UUID)
+
+    def test_create_conversation_returns_owner_scoped_conversation(self, client, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import conversations
+        from datetime import timezone
+
+        now = datetime.now(timezone.utc)
+        created_id = uuid4()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        try:
+            with patch.object(
+                conversations,
+                "create_conversation_for_user",
+                return_value={
+                    "id": created_id,
+                    "title": "Research: fintech",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                create=True,
+            ) as create_conversation:
+                response = client.post(
+                    "/conversations",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"title": "  Research: fintech  "},
+                )
+
+            assert response.status_code == 201, response.text
+            body = response.json()
+            assert body["id"] == str(created_id)
+            assert body["title"] == "Research: fintech"
+            assert body["created_at"]
+            assert body["updated_at"]
+            create_conversation.assert_called_once_with(
+                db_pool=client.app.state.db_pool,
+                user_id=mock_current_user["id"],
+                title="Research: fintech",
+            )
+
+            blank_response = client.post(
+                "/conversations",
+                headers={"Authorization": "Bearer any_token"},
+                json={"title": "   "},
+            )
+            assert blank_response.status_code == 422
+        finally:
+            client.app.dependency_overrides.clear()
+
+
+class TestResearchJobSubmission:
+    """Test successful submission (201 with correct response fields)."""
+
+    def test_research_jobs_route_returns_201_researching_job_with_job_id_mapping(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Valid request is dispatched and returns the mapped researching job."""
+        from app.api import dependencies
+        from app.services import research_job_service
+
+        test_conversation_id = uuid4()
+        created_job_id = uuid4()
+        now = datetime.now()
+
+        # Use dependency_overrides on the exact captured dependency
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        client.app.state.data_agent_client = MagicMock()
+        client.app.state.data_agent_client.submit_research_execution.side_effect = lambda payload, idempotency_key: httpx.Response(
+            202,
+            headers={"Location": f"/v1/research-executions/{payload['execution_id']}"},
+            json={
+                "contract_version": "1.0",
+                "execution_id": payload["execution_id"],
+                "job_id": payload["job_id"],
+                "attempt_id": payload["attempt_id"],
+                "state": "accepted",
+            },
+        )
+
+        try:
+            with (
+                patch.object(research_job_service, "get_conversation", return_value={"id": test_conversation_id, "user_id": mock_current_user["id"]}),
+                patch.object(research_job_service, "create_research_job") as mock_create,
+                patch.object(research_job_service, "create_research_job_attempt", return_value={"status": "prepared"}),
+                patch.object(research_job_service, "record_initial_agent_dispatch", return_value={"attempt_status": "running", "job_status": "researching"}),
+            ):
+                mock_create.return_value = {
+                    "id": created_job_id,
+                    "conversation_id": test_conversation_id,
+                    "request_json": {"market": "finance", "target_segment": "retail_investors"},
+                    "status": "submitted",
+                    "current_version": None,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+
+                response = client.post(
+                    "/research-jobs",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={
+                        "conversation_id": str(test_conversation_id),
+                        "market": "finance",
+                        "target_segment": "retail_investors",
+                        "objective": "Analyze trends here and now",
+                        "geography": "US",
+                        "language": "en",
+                        "max_results_per_query": 10,
+                    }
+                )
+
+            assert response.status_code == 201, f"Expected 201, got {response.status_code}: {response.json()}"
+            data = response.json()
+            mock_create.assert_called_once()
+            assert "job_id" in data and data["job_id"] == str(created_job_id)
+            assert data["status"] == "researching"
+            assert data["conversation_id"] == str(test_conversation_id)
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_research_job_submission_starts_agent_execution_and_marks_researching(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        from app.api import dependencies
+        from app.services import research_job_service
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        client.app.state.data_agent_client = MagicMock()
+        client.app.state.data_agent_client.submit_research_execution.side_effect = lambda payload, idempotency_key: httpx.Response(
+            202,
+            headers={"Location": f"/v1/research-executions/{payload['execution_id']}"},
+            json={
+                "contract_version": "1.0",
+                "execution_id": payload["execution_id"],
+                "job_id": payload["job_id"],
+                "attempt_id": payload["attempt_id"],
+                "state": "accepted",
+            },
+        )
+
+        try:
+            with (
+                patch.object(research_job_service, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_job_service, "create_research_job", return_value={
+                    "id": job_id,
+                    "conversation_id": conversation_id,
+                    "request_json": {"market": "fintech"},
+                    "status": "submitted",
+                    "current_version": None,
+                    "created_at": datetime.now(),
+                    "updated_at": datetime.now(),
+                }),
+                patch.object(research_job_service, "create_research_job_attempt", return_value={"status": "prepared"}) as create_attempt,
+                patch.object(research_job_service, "record_initial_agent_dispatch", return_value={"attempt_status": "running", "job_status": "researching"}) as record_dispatch,
+            ):
+                response = client.post(
+                    "/research-jobs",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={
+                        "conversation_id": str(conversation_id),
+                        "market": "fintech",
+                        "target_segment": "urban users",
+                        "objective": "Identify adoption barriers",
+                        "geography": "Argentina",
+                        "language": "es",
+                        "max_results_per_query": 5,
+                    },
+                )
+
+            assert response.status_code == 201, response.text
+            body = response.json()
+            assert body["status"] == "researching"
+            call = client.app.state.data_agent_client.submit_research_execution.call_args
+            payload = call.args[0]
+            assert call.kwargs["idempotency_key"] == payload["execution_id"]
+            assert payload["job_id"] == str(job_id)
+            assert payload["attempt_id"] == str(create_attempt.call_args.kwargs["attempt_id"])
+            assert payload["contract_version"] == "1.0"
+            create_attempt.assert_called_once()
+            record_dispatch.assert_called_once_with(
+                pool=mock_db_pool,
+                job_id=job_id,
+                attempt_id=create_attempt.call_args.kwargs["attempt_id"],
+                outcome="accepted",
+                error_message=None,
+            )
+        finally:
+            client.app.dependency_overrides.clear()

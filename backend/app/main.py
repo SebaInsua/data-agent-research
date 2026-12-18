@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager, ExitStack
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import health, chat, conversations, auth, files, jobs
+from app.api.routes import health, chat, conversations, auth, files, jobs, research_jobs
 from app.core.config import get_settings
 from app.services.data_agent_client import DataAgentClient
 from app.core.database import (
@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
         store = stack.enter_context(create_store())
         store.setup()
 
-        # Pool de conexiones para operaciones propias de OfficeFlow
+        # Pool de conexiones para operaciones propias de ResearchFlow
         db_pool = create_connection_pool()
 
         stack.callback(db_pool.close)
@@ -48,7 +48,15 @@ async def lifespan(app: FastAPI):
 
         # Cliente HTTP persistente hacia el microservicio Data Agent
         settings = get_settings()
-        data_agent_client = DataAgentClient(settings.DATA_AGENT_URL)
+        service_token = (
+            settings.DATA_AGENT_SERVICE_BEARER_TOKEN.get_secret_value()
+            if settings.DATA_AGENT_SERVICE_BEARER_TOKEN
+            else None
+        )
+        data_agent_client = DataAgentClient(
+            settings.DATA_AGENT_URL,
+            service_token=service_token,
+        )
         stack.callback(data_agent_client.close)
 
         # Construcción del grafo
@@ -105,3 +113,4 @@ app.include_router(conversations.router)
 app.include_router(auth.router)
 app.include_router(files.router)
 app.include_router(jobs.router)
+app.include_router(research_jobs.router)
