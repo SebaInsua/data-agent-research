@@ -33,10 +33,17 @@ def generate_report(state: ResearchState) -> dict:
 
     if not evidence:
         status = "insufficient_evidence"
-        summary = (
-            "La investigación no obtuvo resultados suficientes "
-            "para evaluar la oportunidad."
-        )
+        if errors:
+            summary = (
+                "La búsqueda no pudo completarse: el proveedor de búsqueda "
+                "falló. Revisá el proveedor (por ejemplo SearXNG) antes de "
+                "reintentar."
+            )
+        else:
+            summary = (
+                "La investigación no obtuvo resultados suficientes "
+                "para evaluar la oportunidad."
+            )
     elif errors or missing_areas or len(evidence) < 5:
         status = "completed_with_warnings"
         summary = (

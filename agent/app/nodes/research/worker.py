@@ -7,6 +7,7 @@ import asyncio
 
 from app.graph.research.state import ResearchState
 from app.services.research.search_provider import ProviderError, get_search_provider
+from app.services.research.trailsearch_adapter import TrailSearchProviderError
 try:
     from app.services.research.hotmart_mock import HotmartMockConnector
 except ImportError:
@@ -66,7 +67,7 @@ async def research_worker(state: ResearchState) -> dict:
             state.get("max_results_per_query", 5),
         )
         
-    except ProviderError as exc:
+    except (ProviderError, TrailSearchProviderError) as exc:
         # Error recuperable del proveedor - agregar a errors[]
         error_msg = str(exc)[:200]
         errors.append(error_msg)

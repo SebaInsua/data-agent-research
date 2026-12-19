@@ -168,6 +168,31 @@ def test_integration_worker_with_hotmart_mock(monkeypatch):
     print(f"Test_integration_worker_with_hotmart_mock PASADO")
 
 
+def test_worker_records_provider_unavailable_error():
+    """Test: Worker registra error cuando el proveedor de búsqueda no está disponible."""
+    from app.nodes.research import worker as worker_module
+    from app.services.research.trailsearch_adapter import TrailSearchProviderError
+
+    class UnavailableProvider:
+        async def search(self, queries, max_results=5):
+            raise TrailSearchProviderError(
+                "SearXNG search failed after 3 attempts for query 'x'"
+            )
+
+    original_provider = worker_module._PROVIDER
+    try:
+        worker_module._PROVIDER = UnavailableProvider()
+        result = asyncio.run(research_worker({
+            "current_task": {"area": "demand", "queries": ["test"]},
+            "market": None,
+            "target_segment": None,
+        }))
+        assert result["errors"], "el worker deberia registrar un error del proveedor"
+        assert result["evidence"] == [], "no deberia haber evidencias si el proveedor fallo"
+    finally:
+        worker_module._PROVIDER = original_provider
+
+
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v"])

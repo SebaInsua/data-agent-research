@@ -45,3 +45,83 @@ def test_trailsearch_adapter_inherits_from_runtime_error():
     from app.services.research.trailsearch_adapter import TrailSearchProviderError
     assert issubclass(TrailSearchProviderError, RuntimeError)
 
+
+# --- retry / backoff behaviour (S3) ---
+import asyncio as _asyncio
+import httpx as _httpx
+import pytest as _pytest
+from app.services.research import trailsearch_adapter as _ta
+from app.services.research.trailsearch_adapter import (
+    TrailSearchAdapter as _TrailSearchAdapter,
+    TrailSearchProviderError as _TrailSearchProviderError,
+)
+
+_VALID_RESULT_HTML = (
+    '<html><body><div class="result_inner">'
+    '<h3><a href="https://ejemplo.com/articulo">Titulo de prueba lo '
+    'suficientemente largo para pasar el filtro</a></h3>'
+    '<p>Snippet de prueba con contenido suficiente para ser valido.</p>'
+    '</div></body></html>'
+)
+
+
+class _FakeResponse:
+    def __init__(self, status_code, text=""):
+        self.status_code = status_code
+        self.text = text
+
+
+class _FakeClient:
+    def __init__(self, script):
+        self.script = script
+        self.calls = 0
+
+    async def get(self, url, params=None, timeout=None):
+        item = self.script[min(self.calls, len(self.script) - 1)]
+        self.calls += 1
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+def _adapter_with(script):
+    adapter = _TrailSearchAdapter(searxng_url="http://searxng.test")
+    adapter.client = _FakeClient(script)
+    return adapter
+
+
+@pytest.fixture
+def fast_backoff(monkeypatch):
+    monkeypatch.setattr(_ta, "_SEARCH_BACKOFF_BASE_SECONDS", 0.0)
+
+
+def test_search_retries_transient_errors_then_succeeds(fast_backoff):
+    script = [
+        _httpx.TransportError("connection refused"),
+        _httpx.TransportError("connection refused"),
+        _FakeResponse(200, _VALID_RESULT_HTML),
+    ]
+    adapter = _adapter_with(script)
+    results = _asyncio.run(adapter.search("finanzas personales"))
+    assert adapter.client.calls == 3
+    assert len(results) >= 1
+
+
+def test_search_retries_http_error_then_succeeds(fast_backoff):
+    script = [
+        _FakeResponse(503),
+        _FakeResponse(200, _VALID_RESULT_HTML),
+    ]
+    adapter = _adapter_with(script)
+    results = _asyncio.run(adapter.search("finanzas personales"))
+    assert adapter.client.calls == 2
+    assert len(results) >= 1
+
+
+def test_search_raises_provider_error_after_max_attempts(fast_backoff):
+    script = [_httpx.TransportError("connection refused")]
+    adapter = _adapter_with(script)
+    with _pytest.raises(_TrailSearchProviderError):
+        _asyncio.run(adapter.search("finanzas personales"))
+    assert adapter.client.calls == _ta._SEARCH_MAX_ATTEMPTS
+
