@@ -315,3 +315,7 @@
 .research-form > button { min-height: 44px; justify-self: start; padding: 10px 16px; border: 0; border-radius: 8px; background: #ececec; color: #171717; font-weight: 600; cursor: pointer; }
 .research-form > button:disabled { opacity: 0.45; cursor: not-allowed; }
 .research-form > p { margin: 0; color: #999; font-size: 12px; line-height: 1.5; text-align: left; }
+.deepen-button { margin-top: 10px; min-height: 36px; padding: 8px 14px; border: 1px solid #555; border-radius: 8px; background: transparent; color: #ececec; font-weight: 600; cursor: pointer; }
+.deepen-button:hover { border-color: #aaa; background: #303030; }
+.deepen-button:focus-visible { outline: 2px solid #ececec; outline-offset: 2px; }
+.deepen-hint { margin: 8px 0 0; color: #999; font-size: 12px; line-height: 1.5; text-align: left; }

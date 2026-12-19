@@ -67,6 +67,7 @@ function App() {
   const [researchTargetSegment, setResearchTargetSegment] = useState('')
   const [researchObjective, setResearchObjective] = useState('')
   const [researchGeography, setResearchGeography] = useState('')
+  const [previousResearchJobId, setPreviousResearchJobId] = useState<string | null>(null)
 
   async function api(path: string, options: RequestInit = {}) {
     const headers = new Headers(options.headers)
@@ -213,6 +214,16 @@ function App() {
     } finally { setLoading(false) }
   }
 
+  function deepenResearch(job: ResearchJobStatusResponse) {
+    const request = (job.request_json ?? {}) as Record<string, unknown>
+    setResearchMarket(typeof request.market === 'string' ? request.market : '')
+    setResearchTargetSegment(typeof request.target_segment === 'string' ? request.target_segment : '')
+    setResearchObjective(typeof request.objective === 'string' ? request.objective : '')
+    setResearchGeography(typeof request.geography === 'string' ? request.geography : '')
+    setPreviousResearchJobId(job.job_id)
+    setError('')
+  }
+
   async function submitResearch(event?: FormEvent) {
     event?.preventDefault()
     const market = researchMarket.trim()
@@ -231,9 +242,11 @@ function App() {
       const response = await api('/research-jobs', { method: 'POST', body: JSON.stringify({
         conversation_id: targetConversationId, market, target_segment: targetSegment, objective,
         geography: researchGeography.trim() || null, language: 'es', max_results_per_query: 5,
+        ...(previousResearchJobId ? { previous_job_id: previousResearchJobId } : {}),
       }) })
       const data = await response.json()
       setActiveResearchJobId(data.job_id)
+      setPreviousResearchJobId(null)
       await loadConversations().catch(() => {})
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo registrar la investigación.')
@@ -350,6 +363,11 @@ function App() {
                   }
                   return <span>Investigación completada.</span>
                 })()}
+                {researchJobStatus.result && (
+                  <button type="button" className="deepen-button" onClick={() => deepenResearch(researchJobStatus)}>
+                    Profundizar esta investigación
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -374,8 +392,11 @@ function App() {
           <label>Segmento objetivo<input type="text" value={researchTargetSegment} onChange={e => setResearchTargetSegment(e.target.value)} placeholder="p. ej., usuarios de billeteras digitales" disabled={loading} /></label>
           <label>Objetivo<textarea value={researchObjective} onChange={e => setResearchObjective(e.target.value)} placeholder="¿Qué querés averiguar?" rows={2} disabled={loading} /></label>
           <label>Geografía (opcional)<input type="text" value={researchGeography} onChange={e => setResearchGeography(e.target.value)} placeholder="p. ej., Argentina" disabled={loading} /></label>
-          <button type="submit" disabled={loading}>{loading ? 'Registrando...' : 'Registrar investigación'}</button>
+          <button type="submit" disabled={loading}>{loading ? 'Registrando...' : previousResearchJobId ? 'Profundizar investigación' : 'Registrar investigación'}</button>
         </form>
+        {previousResearchJobId && (
+          <p className="deepen-hint">Profundizando la investigación anterior: se conservan los hallazgos previos y se diferencian los nuevos.</p>
+        )}
         {!activeResearchJobId && selectedFiles.length === 0 && researchMarket === '' && (
           <button type="button" onClick={() => setError('Seleccioná una tarea con archivos para comenzar')} disabled={loading}>Comenzar tarea</button>
         )}
