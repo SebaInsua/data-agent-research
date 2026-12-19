@@ -247,6 +247,51 @@ def test_worker_evidence_drives_geographic_score(monkeypatch):
     assert "Cobertura geográfica: 1/1" in demand_score["rationale"]
 
 
+def test_worker_confidence_combines_score_and_market_relevance(monkeypatch):
+    """T5: worker confidence combines community, SearXNG score and market/segment relevance."""
+
+    class MockProvider:
+        async def search(self, queries, max_results=5):
+            return [
+                # Community domain -> high (strongest signal, must hold)
+                {"url": "https://reddit.com/r/ecommerce",
+                 "title": "Experiencia vendiendo en ecommerce",
+                 "body": "Comparto mi experiencia vendiendo productos de ecommerce en reddit con la comunidad de emprendedores.",
+                 "score": 0.8},
+                # High score + market mentioned -> high
+                {"url": "https://ejemplo.com/ventas-ecommerce",
+                 "title": "Curso de ventas para ecommerce",
+                 "body": "Curso completo de ventas enfocado en ecommerce con estrategias de mercado y segmentacion de publico objetivo.",
+                 "score": 1.0},
+                # Medium score, no market mention -> medium
+                {"url": "https://ejemplo.com/noticia",
+                 "title": "Noticia general de negocios",
+                 "body": "Noticia general sobre el panorama de negocios y economia sin foco en un mercado o segmento especifico.",
+                 "score": 0.5},
+                # Low score, no market mention -> low
+                {"url": "https://ejemplo.com/blog",
+                 "title": "Blog generico",
+                 "body": "Contenido muy generico que no tiene relacion con el mercado objetivo ni con el segmento de publico.",
+                 "score": 0.1},
+            ]
+
+    from app.nodes.research import worker as worker_module
+    monkeypatch.setattr(worker_module, "_PROVIDER", MockProvider())
+
+    result = asyncio.run(research_worker({
+        "current_task": {"area": "demand", "queries": ["ventas ecommerce"]},
+        "geography": "Argentina",
+        "market": "ecommerce",
+        "target_segment": None,
+    }))
+
+    by_url = {e["url"]: e["confidence"] for e in result["evidence"]}
+    assert by_url["https://reddit.com/r/ecommerce"] == "high"
+    assert by_url["https://ejemplo.com/ventas-ecommerce"] == "high"
+    assert by_url["https://ejemplo.com/noticia"] == "medium"
+    assert by_url["https://ejemplo.com/blog"] == "low"
+
+
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v"])

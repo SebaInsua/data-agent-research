@@ -65,6 +65,42 @@ def _is_geo_relevant(text: str, geography: str | None) -> bool:
     return _strip_accents(geography) in _strip_accents(text)
 
 
+def _market_relevant(text: str, market: str | None, target_segment: str | None) -> bool:
+    """Return True when the market or target segment is mentioned in the evidence text."""
+    haystack = _strip_accents(text)
+    for term in (market, target_segment):
+        if term and _strip_accents(term) in haystack:
+            return True
+    return False
+
+
+def _confidence_level(
+    is_community: bool,
+    search_score,
+    market: str | None,
+    target_segment: str | None,
+    text: str,
+) -> str:
+    """Assign confidence from community signal, SearXNG score and market relevance.
+
+    Community domains keep the strongest signal (high). For other sources the
+    SearXNG relevance score is combined with a bonus when the market or target
+    segment is mentioned, mapping the combined value to high/medium/low. This
+    replaces the previous binary community-vs-not confidence with a finer
+    relevance-aware scoring.
+    """
+    if is_community:
+        return "high"
+    combined = float(search_score or 0)
+    if _market_relevant(text, market, target_segment):
+        combined += 0.5
+    if combined >= 1.0:
+        return "high"
+    if combined >= 0.5:
+        return "medium"
+    return "low"
+
+
 async def research_worker(state: ResearchState) -> dict:
     """Execute research worker node, calling search provider asynchronously."""
     task = state["current_task"]
@@ -133,7 +169,14 @@ async def research_worker(state: ResearchState) -> dict:
             continue
         
         is_community = any(d in domain for d in COMMUNITY_DOMAINS)
-        
+        confidence = _confidence_level(
+            is_community,
+            item.get("score"),
+            state.get("market"),
+            state.get("target_segment"),
+            f"{title} {observation}",
+        )
+
         evidence.append({
             "area": area,
             "source": url,
@@ -141,7 +184,7 @@ async def research_worker(state: ResearchState) -> dict:
             "title": title,
             "observation": observation,
             "collected_at": datetime.now(timezone.utc).isoformat(),
-            "confidence": "high" if is_community else "medium",
+            "confidence": confidence,
             "geo_relevance": (
                 "target_market"
                 if _is_geo_relevant(f"{title} {observation}", geography)
