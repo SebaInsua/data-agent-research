@@ -1,8 +1,8 @@
-"""TrailSearch adapter - Fixed version with less filtering."""
+"""TrailSearch adapter - SearXNG search via the JSON API."""
 import asyncio
+import json
 
 import httpx
-from bs4 import BeautifulSoup
 
 # Retry/backoff for SearXNG failures. Any failure of the search request (HTTP
 # errors, timeouts, transport errors, or infrastructure errors such as a closed
@@ -18,17 +18,18 @@ class TrailSearchProviderError(RuntimeError):
     pass
 
 
-def get_trailsearch_html_client(searxng_url: str = "http://localhost:8081"):
+def get_trailsearch_client(searxng_url: str = "http://localhost:8081"):
+    """Create an httpx client configured for the SearXNG JSON API."""
     return httpx.AsyncClient(
         timeout=30.0,
-        headers={"User-Agent": "ResearchAgent/1.0", "Accept": "text/html"}
+        headers={"User-Agent": "ResearchAgent/1.0", "Accept": "application/json"}
     )
 
 
 class TrailSearchAdapter:
     def __init__(self, searxng_url: str = "http://localhost:8081"):
         self.searxng_url = searxng_url.rstrip("/")
-        self.client = get_trailsearch_html_client(searxng_url)
+        self.client = get_trailsearch_client(searxng_url)
 
     async def search(self, query, max_results: int = 5):
         """Search one query string or a list of queries.
@@ -51,62 +52,39 @@ class TrailSearchAdapter:
         return merged
 
     async def _search_single(self, query: str, max_results: int = 5):
+        """Search one query using the SearXNG JSON API.
+
+        SearXNG's ``format=json`` returns a stable ``results[]`` array with
+        ``title``, ``url``, ``content`` and a relevance ``score``. Parsing the
+        structured response instead of scraping ``div.result_inner`` markup
+        removes the fragility to markup changes and yields a real score the
+        HTML parse could not provide.
+        """
         response = await self._fetch_with_retry(query)
         try:
-            soup = BeautifulSoup(response.text, "html.parser")
-
-            # Get all result_inner divs
+            data = json.loads(response.text)
             results = []
             seen_urls = set()
 
-            for elem in soup.select("div.result_inner"):
-                # Extract title from h3
-                h3 = elem.find('h3')
-                if not h3:
+            for item in data.get("results", []):
+                url = str(item.get("url", "")).strip()
+                title = str(item.get("title", "")).strip()
+                if not url or not title:
                     continue
-
-                title_text = h3.get_text(strip=True)
-                if len(title_text) < 15:
-                    continue
-
-                raw_title = title_text.split("?")[0][:60].strip()
-
-                # Extract href from link in the element
-                url_elem = elem.find('a')
-                if not url_elem:
-                    continue
-
-                href = url_elem.get("href", "").strip()
-
                 # Only accept external links (not internal page navigation)
-                if not href or href.startswith(("#", "javascript:", "mailto:")):
+                if url.startswith(("#", "javascript:", "mailto:")):
                     continue
-
-                # Skip result pages from our own application
-                if "?listado" in href or "/info/" in href or "/stats?" in href:
+                if url in seen_urls:
                     continue
+                seen_urls.add(url)
 
-                # Extract snippet
-                try:
-                    text_parts = [elem.get_text(strip=True)[:200]]
-                    for sib in elem.find_next_siblings(1):
-                        sib_text = sib.get_text(strip=True)[:150]
-                        if len(sib_text) > 30:
-                            text_parts.append(sib_text[:150])
-                    snippet = " ".join(text_parts)[:400].strip()
-                except Exception:
-                    snippet = ""
-
-                # Add result if not duplicate
-                if href not in seen_urls and len(raw_title) > 20:
-                    seen_urls.add(href)
-                    results.append({
-                        "url": href,
-                        "title": raw_title,
-                        "body": snippet[:500],
-                        "score": None,
-                        "published_date": None,
-                    })
+                results.append({
+                    "url": url,
+                    "title": title[:200],
+                    "body": str(item.get("content", ""))[:500],
+                    "score": item.get("score"),
+                    "published_date": item.get("publishedDate"),
+                })
 
             return results[:max_results], seen_urls
 
@@ -129,7 +107,7 @@ class TrailSearchAdapter:
             try:
                 response = await self.client.get(
                     f"{self.searxng_url}/search",
-                    params={"q": query},
+                    params={"q": query, "format": "json"},
                     timeout=30.0
                 )
 

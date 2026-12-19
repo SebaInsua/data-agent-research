@@ -56,13 +56,22 @@ from app.services.research.trailsearch_adapter import (
     TrailSearchProviderError as _TrailSearchProviderError,
 )
 
-_VALID_RESULT_HTML = (
-    '<html><body><div class="result_inner">'
-    '<h3><a href="https://ejemplo.com/articulo">Titulo de prueba lo '
-    'suficientemente largo para pasar el filtro</a></h3>'
-    '<p>Snippet de prueba con contenido suficiente para ser valido.</p>'
-    '</div></body></html>'
-)
+import json as _json
+
+_VALID_RESULT_JSON = _json.dumps({
+    "query": "finanzas personales",
+    "results": [
+        {
+            "url": "https://ejemplo.com/articulo",
+            "title": "Titulo de prueba lo suficientemente largo para pasar el filtro",
+            "content": "Snippet de prueba con contenido suficiente para ser valido.",
+            "score": 1.0,
+            "publishedDate": None,
+            "engine": "bing",
+        }
+    ],
+    "unresponsive_engines": [],
+})
 
 
 class _FakeResponse:
@@ -99,7 +108,7 @@ def test_search_retries_transient_errors_then_succeeds(fast_backoff):
     script = [
         _httpx.TransportError("connection refused"),
         _httpx.TransportError("connection refused"),
-        _FakeResponse(200, _VALID_RESULT_HTML),
+        _FakeResponse(200, _VALID_RESULT_JSON),
     ]
     adapter = _adapter_with(script)
     results = _asyncio.run(adapter.search("finanzas personales"))
@@ -110,7 +119,7 @@ def test_search_retries_transient_errors_then_succeeds(fast_backoff):
 def test_search_retries_http_error_then_succeeds(fast_backoff):
     script = [
         _FakeResponse(503),
-        _FakeResponse(200, _VALID_RESULT_HTML),
+        _FakeResponse(200, _VALID_RESULT_JSON),
     ]
     adapter = _adapter_with(script)
     results = _asyncio.run(adapter.search("finanzas personales"))
@@ -124,4 +133,16 @@ def test_search_raises_provider_error_after_max_attempts(fast_backoff):
     with _pytest.raises(_TrailSearchProviderError):
         _asyncio.run(adapter.search("finanzas personales"))
     assert adapter.client.calls == _ta._SEARCH_MAX_ATTEMPTS
+
+
+# --- SearXNG JSON format (T1) ---
+def test_search_parses_searxng_json_response(fast_backoff):
+    """T1: adapter parses SearXNG JSON format (results[]), not HTML."""
+    script = [_FakeResponse(200, _VALID_RESULT_JSON)]
+    adapter = _adapter_with(script)
+    results = _asyncio.run(adapter.search("finanzas personales"))
+    assert len(results) >= 1
+    assert results[0]["url"] == "https://ejemplo.com/articulo"
+    assert results[0]["title"].startswith("Titulo de prueba")
+    assert results[0]["score"] == 1.0
 
