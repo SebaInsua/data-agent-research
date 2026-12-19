@@ -3,6 +3,7 @@ import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
 import type { ResearchJobStatusResponse } from './research-job'
 import { pollResearchJobStatus, TERMINAL_STATUSES } from './research-job'
+import { ResearchReportView } from './research-report'
 
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
 
@@ -332,47 +333,11 @@ function App() {
             <div className="message assistant">
               <div className="message-role">OfficeFlow AI</div>
               <div className="message-content">
-                {(() => {
-                  const result = researchJobStatus.result
-                  if (!result) {
-                    return <span>Investigación completada.</span>
-                  }
-                  const reportJsonb = result.report_jsonb
-                  const title = typeof reportJsonb?.title === 'string' ? reportJsonb.title : null
-                  const summary = typeof reportJsonb?.summary === 'string' ? reportJsonb.summary : null
-                  const sections = Array.isArray(reportJsonb?.sections) ? (reportJsonb.sections as unknown[]) : null
-                  if (title || summary || sections) {
-                    return (
-                      <>
-                        {(() => {
-                          const s = result.report_status
-                          if (s === 'completed') return <small>Completado</small>
-                          if (s === 'completed_with_warnings') return <small>Completado con advertencias</small>
-                          if (s === 'insufficient_evidence') return <small>Evidencia insuficiente</small>
-                          return <small>{String(s)}</small>
-                        })()}
-                        {title && <h4>{title}</h4>}
-                        {summary && <p>{summary}</p>}
-                        {sections?.map((section, idx) => {
-                          const record = typeof section === 'object' && section !== null ? (section as Record<string, unknown>) : null
-                          const sectionTitle = typeof record?.title === 'string' ? record.title : null
-                          const content = typeof record?.content === 'string' ? record.content : typeof record?.body === 'string' ? record.body : null
-                          if (!content) return null
-                          return (
-                            <div key={idx}>
-                              {sectionTitle && <strong>{sectionTitle}</strong>}
-                              <p>{content}</p>
-                            </div>
-                          )
-                        })}
-                      </>
-                    )
-                  }
-                  if (reportJsonb && typeof reportJsonb === 'object') {
-                    return <pre>{JSON.stringify(reportJsonb, null, 2)}</pre>
-                  }
-                  return <span>Investigación completada.</span>
-                })()}
+                {researchJobStatus.result ? (
+                  <ResearchReportView result={researchJobStatus.result} />
+                ) : (
+                  <span>Investigación completada.</span>
+                )}
                 {researchJobStatus.result && (
                   <button type="button" className="deepen-button" onClick={() => deepenResearch(researchJobStatus)}>
                     Profundizar esta investigación
