@@ -231,3 +231,10 @@ backend/storage/*
 
 # Codeboarding
 .codeboarding/
+# --- Local-only SearXNG config & results (secret_key / DB passwords; never publish) ---
+agent/searxng-*
+
+# --- Accidental shell artifacts from malformed commands (never publish) ---
+agent/=*
+NUL
+frontend/NUL
