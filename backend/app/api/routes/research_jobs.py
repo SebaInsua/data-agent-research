@@ -17,11 +17,13 @@ from app.repositories.conversation_repository import get_conversation
 from app.repositories.research_job_repository import (
     get_research_job_by_conversation_id,
     get_research_job_by_id,
+    update_research_job_status,
 )
 from app.schemas.research_job import (
     ResearchJobInitialCreateRequest,
     ResearchJobResponse,
     ResearchJobStatusResponse,
+    ResearchJobUpdateRequest,
 )
 from app.services import research_job_service
 from app.services.research_job_service import (
@@ -244,4 +246,94 @@ def get_research_job(
         "updated_at": job_row["updated_at"],
         "attempts": [_map_attempt(attempt) for attempt in assembled["attempts"]],
         "result": _map_artifact(assembled["result"]) if assembled["result"] else None,
+    }
+
+
+@router.patch("/{job_id}/status", response_model=ResearchJobResponse)
+def decide_research_job(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    payload: ResearchJobUpdateRequest = Body(...),
+) -> dict[str, Any]:
+    """Approve or reject a ResearchJob that is awaiting review (T6).
+
+    Applies a compare-and-swap on ``current_status`` so a stale client cannot
+    overwrite a job whose state changed concurrently. Only binary decisions
+    (``approved``/``rejected``) are accepted here; the repository enforces the
+    strict transition map (``review_required`` -> ``approved``/``rejected``).
+
+    Raises:
+        HTTPException: 404 when the job is missing or its conversation is not
+            owned; 409 when the transition is invalid or ``current_status`` is
+            stale; 422 on a non-decision status or a body/path job_id mismatch.
+    """
+    db_pool = request.app.state.db_pool
+
+    job = get_research_job_by_id(db_pool, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    conversation = get_conversation(
+        pool=db_pool,
+        conversation_id=job["conversation_id"],
+        user_id=current_user["id"],
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    if payload.job_id != job_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": "validation_error", "message": "job_id del body debe coincidir con el de la ruta."},
+        )
+
+    if payload.status not in ("approved", "rejected"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": "validation_error", "message": "status debe ser 'approved' o 'rejected'."},
+        )
+
+    try:
+        updated = update_research_job_status(
+            db_pool,
+            job_id,
+            status=payload.status,
+            current_status=payload.current_status,
+        )
+    except ValueError as exc:
+        # Disallowed transition per the strict map: a business-rule conflict, not a server error.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "business_rule_violation", "message": str(exc)},
+        )
+
+    if not updated:
+        # CAS miss: the job's live status differs from the client's current_status.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "business_rule_violation", "message": "El estado actual del job no coincide con current_status; reintentá con el estado vigente."},
+        )
+
+    job_row = get_research_job_by_id(db_pool, job_id)
+    if job_row is None:  # Defensive: job vanished between the update and the read.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    return {
+        "job_id": job_row["id"],
+        "conversation_id": job_row["conversation_id"],
+        "request_json": job_row["request_json"],
+        "status": job_row["status"],
+        "current_version": job_row["current_version"],
+        "created_at": job_row["created_at"],
+        "updated_at": job_row["updated_at"],
     }

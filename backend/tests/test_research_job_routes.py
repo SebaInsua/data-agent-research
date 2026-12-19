@@ -658,3 +658,230 @@ class TestResearchJobRouteContinuation:
             assert response.json()["detail"]["error"] == "resource_not_found"
         finally:
             client.app.dependency_overrides.clear()
+
+
+class TestResearchJobDecision:
+    """T6: approve/reject a review_required research job via PATCH /{job_id}/status."""
+
+    def _job_row(self, job_id, conversation_id, status, version=1):
+        now = datetime.now(timezone.utc)
+        return {
+            "id": job_id,
+            "conversation_id": conversation_id,
+            "request_json": {"market": "fintech"},
+            "status": status,
+            "current_version": version,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def test_owner_approves_review_required_job(self, client, mock_db_pool, mock_current_user):
+        """Owner approves a review_required job -> 200 with approved status and CAS args."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_review = self._job_row(job_id, conversation_id, "review_required")
+        job_approved = self._job_row(job_id, conversation_id, "approved")
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", side_effect=[job_review, job_approved]),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status", return_value=True) as mock_update,
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "approved", "current_status": "review_required"},
+                )
+
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["status"] == "approved"
+            assert body["job_id"] == str(job_id)
+            mock_update.assert_called_once()
+            assert mock_update.call_args.kwargs["status"] == "approved"
+            assert mock_update.call_args.kwargs["current_status"] == "review_required"
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_owner_rejects_review_required_job(self, client, mock_db_pool, mock_current_user):
+        """Owner rejects a review_required job -> 200 with rejected status."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_review = self._job_row(job_id, conversation_id, "review_required")
+        job_rejected = self._job_row(job_id, conversation_id, "rejected")
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", side_effect=[job_review, job_rejected]),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status", return_value=True),
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "rejected", "current_status": "review_required"},
+                )
+
+            assert response.status_code == 200, response.text
+            assert response.json()["status"] == "rejected"
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_decision_returns_404_for_non_owned_job(self, client, mock_db_pool, mock_current_user):
+        """Job whose conversation is not owned -> 404 and the update is not attempted."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_row = self._job_row(job_id, conversation_id, "review_required")
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job_row),
+                patch.object(research_jobs, "get_conversation", return_value=None),
+                patch.object(research_jobs, "update_research_job_status") as mock_update,
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "approved", "current_status": "review_required"},
+                )
+
+            assert response.status_code == 404, response.text
+            assert response.json()["detail"]["error"] == "resource_not_found"
+            mock_update.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_decision_returns_409_when_current_status_is_stale(self, client, mock_db_pool, mock_current_user):
+        """CAS mismatch (repository returns False) -> 409 business_rule_violation."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_row = self._job_row(job_id, conversation_id, "review_required")
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job_row),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status", return_value=False),
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "approved", "current_status": "researching"},
+                )
+
+            assert response.status_code == 409, response.text
+            assert response.json()["detail"]["error"] == "business_rule_violation"
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_decision_returns_409_for_invalid_transition(self, client, mock_db_pool, mock_current_user):
+        """Repository raises ValueError on a disallowed transition -> 409, not 500."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_row = self._job_row(job_id, conversation_id, "review_required")
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job_row),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status", side_effect=ValueError("Invalid transition")),
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "approved", "current_status": "researching"},
+                )
+
+            assert response.status_code == 409, response.text
+            assert response.json()["detail"]["error"] == "business_rule_violation"
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_decision_returns_422_for_non_decision_status(self, client, mock_db_pool, mock_current_user):
+        """status outside approved/rejected -> 422 and the update is not attempted."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_row = self._job_row(job_id, conversation_id, "review_required")
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job_row),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status") as mock_update,
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "researching", "current_status": "review_required"},
+                )
+
+            assert response.status_code == 422, response.text
+            mock_update.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_decision_returns_422_when_body_job_id_mismatches_path(self, client, mock_db_pool, mock_current_user):
+        """Body job_id different from the path job_id -> 422 and the update is not attempted."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_row = self._job_row(job_id, conversation_id, "review_required")
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job_row),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status") as mock_update,
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(uuid4()), "status": "approved", "current_status": "review_required"},
+                )
+
+            assert response.status_code == 422, response.text
+            mock_update.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
