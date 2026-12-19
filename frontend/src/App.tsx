@@ -121,12 +121,22 @@ function App() {
   async function selectConversation(id: string) {
     if (loading || loadingHistory) return
     setConversationId(id); setMessages([]); setInput(''); setSelectedFiles([]); setPendingJob(null); setLatestJob(null); setError(''); setLoadingHistory(true)
+    setActiveResearchJobId(null); setResearchJobStatus(null); setResearchPollError(null); setPreviousResearchJobId(null)
     try {
       const response = await api(`/conversations/${id}/messages`)
       const data: ConversationDetail = await response.json()
       setMessages(data.messages.map(message => ({ id: message.id, role: message.role === 'user' ? 'user' : 'assistant', content: message.content })))
+      await restoreLatestResearch(id)
     } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo recuperar el historial.') }
     finally { setLoadingHistory(false) }
+  }
+
+  async function restoreLatestResearch(conversationId: string) {
+    try {
+      const response = await api(`/research-jobs?conversation_id=${conversationId}`)
+      const jobs = await response.json()
+      if (Array.isArray(jobs) && jobs.length > 0) setActiveResearchJobId(jobs[0].job_id)
+    } catch { /* Re-display is best-effort: the conversation stays usable without it. */ }
   }
 
   useEffect(() => { if (token) loadConversations().catch(err => setError(err.message)) }, [token])
