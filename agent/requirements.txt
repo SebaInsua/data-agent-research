@@ -10,3 +10,5 @@ langgraph-checkpoint-postgres
 psycopg[binary,pool]
 ddgs
 tavily-python
+beautifulsoup4
+pytest-asyncio
