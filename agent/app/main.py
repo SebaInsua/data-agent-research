@@ -81,6 +81,8 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         - geography (optional): str | None, max_length=120
         - language (required, default "es"): str
         - max_results_per_query (optional, default 5): int, ge=1, le=10
+        - prior_research (optional): dict | None — continuation context from a previous job
+          ({previous_job_id, executive_summary, findings, scores, limitations, evidence_count})
 
     EXCLUDED fields (contract envelope metadata):
         - contract_version: API contract version metadata
@@ -110,6 +112,7 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         'geography',        # optional
         'language',         # required, default "es"
         'max_results_per_query',  # optional, default 5
+        'prior_research',        # optional continuation context (dict | None)
     }
     
     CONTRACT_ENVELOPE_FIELDS = {

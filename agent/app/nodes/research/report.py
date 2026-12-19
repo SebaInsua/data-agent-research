@@ -67,6 +67,16 @@ def generate_report(state: ResearchState) -> dict:
         "evidence": evidence,
     }
 
+    prior = state.get("prior_research")
+    if prior:
+        # Continuation: conserve previous findings marked as previous and keep
+        # the new findings differentiated.
+        report["prior_findings"] = prior.get("findings") or []
+        report["continuation"] = {
+            "previous_job_id": prior.get("previous_job_id"),
+            "prior_evidence_count": prior.get("evidence_count"),
+        }
+
     return {
         "report": report,
         "status": status,

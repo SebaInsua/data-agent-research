@@ -60,6 +60,19 @@ def build_research_plan(state: ResearchState) -> dict:
         },
     ]
 
+    if state.get("prior_research"):
+        # Continuation: deepen the prior research by validating real commercial
+        # demand and competition for the same market/segment instead of broad
+        # discovery. Evidence still lands in the scored demand area.
+        validation_queries = [
+            f'"{market}" validación demanda comercial precio intención de compra{locale} {language_context}',
+            f'"{segment}" evidencia demanda real ventas facturación{locale} {language_context}',
+            f'"{market}" competencia precios planes suscriptores comparación{locale} {language_context}',
+        ]
+        for task in plan:
+            if task["area"] == "demand":
+                task["queries"] = list(task["queries"]) + validation_queries
+
     return {
         "research_plan": plan,
         "status": "researching",
