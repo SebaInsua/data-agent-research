@@ -20,9 +20,24 @@ interface JobResult {
 }
 interface AuthToken { access_token: string; token_type: string }
 
+function friendlyValidationMessage(detail: any[]): string {
+  const messages: string[] = []
+  for (const item of detail) {
+    const msg = typeof item?.msg === 'string' ? item.msg : ''
+    if (!msg) continue
+    if (/List should have at least 1 item/i.test(msg)) messages.push('El campo obligatorio no puede quedar vacío (falta adjuntar archivos o completar el campo requerido).')
+    else if (/String should have at most/i.test(msg)) messages.push('Un campo supera el máximo de caracteres permitido.')
+    else if (/String should have at least/i.test(msg)) messages.push('Un campo es demasiado corto.')
+    else if (/valid email/i.test(msg)) messages.push('El email no es válido.')
+    else if (/Field required/i.test(msg)) messages.push('Falta completar un campo obligatorio.')
+    else messages.push('Los datos enviados no son válidos.')
+  }
+  return messages.length > 0 ? [...new Set(messages)].join(' ') : 'Los datos enviados no son válidos.'
+}
+
 function getErrorMessage(data: any, fallback: string): string {
   if (typeof data?.detail === 'string') return data.detail
-  if (Array.isArray(data?.detail)) return data.detail.map((item: any) => item.msg).join(', ')
+  if (Array.isArray(data?.detail)) return friendlyValidationMessage(data.detail)
   if (typeof data?.message === 'string') return data.message
   return fallback
 }
@@ -181,7 +196,7 @@ function App() {
   async function sendMessage() {
     const message = input.trim()
     if (!message || loading || loadingHistory || uploading) return
-    if (!conversationId && selectedFiles.length === 0) { setError('Adjuntá al menos un archivo para iniciar una tarea.'); return }
+    if (selectedFiles.length === 0) { setError('Adjuntá al menos un archivo para enviar una tarea. Para profundizar una investigación, usá el formulario de investigación.'); return }
     setLoading(true); setError(''); setInput('')
     setMessages(previous => [...previous, { id: crypto.randomUUID(), role: 'user', content: message }])
     try {
