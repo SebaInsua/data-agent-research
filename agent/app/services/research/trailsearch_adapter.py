@@ -20,10 +20,31 @@ class TrailSearchAdapter:
         self.searxng_url = searxng_url.rstrip("/")
         self.client = get_trailsearch_html_client(searxng_url)
 
-    async def search(self, query: str, max_results: int = 5):
+    async def search(self, query, max_results: int = 5):
+        """Search one query string or a list of queries.
+
+        The research worker passes the task's full query list. Previously the
+        list was interpolated into the URL, so SearXNG never received a valid
+        query and every research run collected zero evidence. Each query is
+        now searched separately and results are deduplicated by URL.
+        """
+        queries = query if isinstance(query, (list, tuple)) else [query]
+        merged: list[dict] = []
+        seen_urls: set[str] = set()
+        for single_query in queries:
+            results, _ = await self._search_single(str(single_query), max_results)
+            for item in results:
+                key = str(item.get("url", "")).lower().strip("/")
+                if key and key not in seen_urls:
+                    seen_urls.add(key)
+                    merged.append(item)
+        return merged
+
+    async def _search_single(self, query: str, max_results: int = 5):
         try:
             response = await self.client.get(
-                f"{self.searxng_url}/search?q={query}",
+                f"{self.searxng_url}/search",
+                params={"q": query},
                 timeout=30.0
             )
 
@@ -85,12 +106,12 @@ class TrailSearchAdapter:
                         "published_date": None,
                     })
 
-            return results[:max_results]
+            return results[:max_results], seen_urls
 
         except Exception as exc:
             error_msg = str(exc)
             print(f"TrailSearch error for query '{query}': {error_msg[:100]}")
-            return []
+            return [], set()
 
 
 def get_trailsearch_adapter(searxng_url: str = "http://localhost:8081"):

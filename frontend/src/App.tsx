@@ -1,5 +1,8 @@
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
+import type { ResearchJobStatusResponse } from './research-job'
+import { pollResearchJobStatus, TERMINAL_STATUSES } from './research-job'
 
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
 
@@ -42,6 +45,13 @@ function App() {
   const [latestJob, setLatestJob] = useState<JobResult | null>(null)
   const [error, setError] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
+  const [activeResearchJobId, setActiveResearchJobId] = useState<string | null>(null)
+  const [researchJobStatus, setResearchJobStatus] = useState<ResearchJobStatusResponse | null>(null)
+  const [researchPollError, setResearchPollError] = useState<string | null>(null)
+  const [researchMarket, setResearchMarket] = useState('')
+  const [researchTargetSegment, setResearchTargetSegment] = useState('')
+  const [researchObjective, setResearchObjective] = useState('')
+  const [researchGeography, setResearchGeography] = useState('')
 
   async function api(path: string, options: RequestInit = {}) {
     const headers = new Headers(options.headers)
@@ -105,6 +115,39 @@ function App() {
 
   useEffect(() => { if (token) loadConversations().catch(err => setError(err.message)) }, [token])
 
+  function isTerminalStatus(status: string): boolean {
+    return (TERMINAL_STATUSES as readonly string[]).includes(status)
+  }
+
+  useEffect(() => {
+    if (!activeResearchJobId) return
+    const jobId = activeResearchJobId
+
+    const controller = new AbortController()
+
+    async function startPolling() {
+      try {
+        const result = await pollResearchJobStatus(
+          jobId,
+          (id: string) => api(`/research-jobs/${id}`),
+          { signal: controller.signal }
+        )
+        setResearchJobStatus(result)
+      } catch (err) {
+        if (err instanceof Error && err.message !== 'polling aborted') {
+          setResearchPollError(err.message)
+        }
+      }
+    }
+
+    startPolling()
+
+    return () => controller.abort()
+    // api/isTerminalStatus are recreated each render; depending on them would
+    // abort and restart polling on every keystroke. Key on the job id only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeResearchJobId])
+
   async function uploadFiles(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? [])
     if (!files.length) return
@@ -153,6 +196,37 @@ function App() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo crear el Job.')
     } finally { setLoading(false) }
+  }
+
+  async function submitResearch(event?: FormEvent) {
+    event?.preventDefault()
+    const market = researchMarket.trim()
+    const targetSegment = researchTargetSegment.trim()
+    const objective = researchObjective.trim()
+    if (!market || !targetSegment || !objective) { setError('Por favor completá los campos obligatorios.'); return }
+    setLoading(true); setError('')
+    setResearchMarket(''); setResearchTargetSegment(''); setResearchObjective(''); setResearchGeography('')
+    setResearchJobStatus(null); setResearchPollError(null)
+    try {
+      let targetConversationId = conversationId
+      if (!targetConversationId) {
+        targetConversationId = await createConversation(`Investigación: ${market}`)
+        setConversationId(targetConversationId)
+      }
+      const response = await api('/research-jobs', { method: 'POST', body: JSON.stringify({
+        conversation_id: targetConversationId, market, target_segment: targetSegment, objective,
+        geography: researchGeography.trim() || null, language: 'es', max_results_per_query: 5,
+      }) })
+      const data = await response.json()
+      setActiveResearchJobId(data.job_id)
+      await loadConversations().catch(() => {})
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar la investigación.')
+    } finally { setLoading(false) }
+  }
+
+  function createConversation(title: string): Promise<string> {
+    return api('/conversations', { method: 'POST', body: JSON.stringify({ title }) }).then(r => r.json()).then(d => d.id)
   }
 
   async function respondToClarification() {
@@ -207,19 +281,97 @@ function App() {
           <div className="message-role">{message.role === 'user' ? 'Vos' : 'OfficeFlow AI'}</div><div className="message-content">{message.content}</div>
         </div>)}
         {messages.length > 0 && latestJob?.status === 'plan_ready' && <div className="job-panel"><h4>Plan generado</h4>{latestJob.plan.map((operation, index) => <div className="operation" key={`${operation.operation}-${index}`}><strong>{index + 1}. {operation.operation}</strong><p>{operation.description}</p><small>Archivo: {operation.target}</small><pre>{JSON.stringify(operation.parameters, null, 2)}</pre></div>)}{latestJob.expected_validations.length > 0 && <p>Validaciones: {latestJob.expected_validations.join(', ')}</p>}</div>}
+        {researchPollError ? (
+          <div className="message assistant">
+            <div className="message-role">OfficeFlow AI</div>
+            <div className="message-content">
+              La investigación no pudo completarse.<br />
+              <small className="error">{researchPollError}</small>
+            </div>
+          </div>
+        ) : activeResearchJobId && researchJobStatus && isTerminalStatus(researchJobStatus.status) ? (
+          researchJobStatus.status === 'approved' || researchJobStatus.status === 'review_required' ? (
+            <div className="message assistant">
+              <div className="message-role">OfficeFlow AI</div>
+              <div className="message-content">
+                {(() => {
+                  const result = researchJobStatus.result
+                  if (!result) {
+                    return <span>Investigación completada.</span>
+                  }
+                  const reportJsonb = result.report_jsonb
+                  const title = typeof reportJsonb?.title === 'string' ? reportJsonb.title : null
+                  const summary = typeof reportJsonb?.summary === 'string' ? reportJsonb.summary : null
+                  const sections = Array.isArray(reportJsonb?.sections) ? (reportJsonb.sections as unknown[]) : null
+                  if (title || summary || sections) {
+                    return (
+                      <>
+                        {(() => {
+                          const s = result.report_status
+                          if (s === 'completed') return <small>Completado</small>
+                          if (s === 'completed_with_warnings') return <small>Completado con advertencias</small>
+                          if (s === 'insufficient_evidence') return <small>Evidencia insuficiente</small>
+                          return <small>{String(s)}</small>
+                        })()}
+                        {title && <h4>{title}</h4>}
+                        {summary && <p>{summary}</p>}
+                        {sections?.map((section, idx) => {
+                          const record = typeof section === 'object' && section !== null ? (section as Record<string, unknown>) : null
+                          const sectionTitle = typeof record?.title === 'string' ? record.title : null
+                          const content = typeof record?.content === 'string' ? record.content : typeof record?.body === 'string' ? record.body : null
+                          if (!content) return null
+                          return (
+                            <div key={idx}>
+                              {sectionTitle && <strong>{sectionTitle}</strong>}
+                              <p>{content}</p>
+                            </div>
+                          )
+                        })}
+                      </>
+                    )
+                  }
+                  if (reportJsonb && typeof reportJsonb === 'object') {
+                    return <pre>{JSON.stringify(reportJsonb, null, 2)}</pre>
+                  }
+                  return <span>Investigación completada.</span>
+                })()}
+              </div>
+            </div>
+          ) : (
+            <div className="message assistant">
+              <div className="message-role">OfficeFlow AI</div>
+              <div className="message-content">La investigación no pudo completarse (estado: {researchJobStatus.status}).</div>
+            </div>
+          )
+        ) : activeResearchJobId ? (
+          <div className="message assistant">
+            <div className="message-role">OfficeFlow AI</div>
+            <div className="message-content loading-text">Investigación en curso…</div>
+          </div>
+        ) : null}
         {loading && <div className="message assistant"><div className="message-role">OfficeFlow AI</div><div className="message-content loading-text">Procesando tu solicitud...</div></div>}
         {error && <div className="error-message">{error}</div>}
       </section>
       <footer className="input-area">
         {selectedFiles.length > 0 && <div className="selected-files">{selectedFiles.map(file => <span key={file.file_id}>{file.filename}<button onClick={() => setSelectedFiles(items => items.filter(item => item.file_id !== file.file_id))}>×</button></span>)}</div>}
+        <form className="research-form" onSubmit={submitResearch}>
+          <label>Mercado<input type="text" value={researchMarket} onChange={e => setResearchMarket(e.target.value)} placeholder="p. ej., fintech en Argentina" disabled={loading} /></label>
+          <label>Segmento objetivo<input type="text" value={researchTargetSegment} onChange={e => setResearchTargetSegment(e.target.value)} placeholder="p. ej., usuarios de billeteras digitales" disabled={loading} /></label>
+          <label>Objetivo<textarea value={researchObjective} onChange={e => setResearchObjective(e.target.value)} placeholder="¿Qué querés averiguar?" rows={2} disabled={loading} /></label>
+          <label>Geografía (opcional)<input type="text" value={researchGeography} onChange={e => setResearchGeography(e.target.value)} placeholder="p. ej., Argentina" disabled={loading} /></label>
+          <button type="submit" disabled={loading}>{loading ? 'Registrando...' : 'Registrar investigación'}</button>
+        </form>
+        {!activeResearchJobId && selectedFiles.length === 0 && researchMarket === '' && (
+          <button type="button" onClick={() => setError('Seleccioná una tarea con archivos para comenzar')} disabled={loading}>Comenzar tarea</button>
+        )}
         <div className="input-wrapper">
           <input ref={fileInput} type="file" accept=".csv,.xlsx" multiple hidden onChange={uploadFiles} />
-          <button type="button" className="attach-button" onClick={() => fileInput.current?.click()} disabled={loading || uploading || !!pendingJob}>＋</button>
+          <button type="button" className="attach-button" onClick={() => fileInput.current?.click()} disabled={loading || uploading || pendingJob !== null}>＋</button>
           <textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); pendingJob ? respondToClarification() : sendMessage() } }} placeholder={pendingJob ? 'Respondé la aclaración...' : 'Escribí tu instrucción...'} rows={1} disabled={loading || loadingHistory || uploading} />
           <button onClick={pendingJob ? respondToClarification : sendMessage} disabled={!input.trim() || loading || loadingHistory || uploading}>{loading ? '...' : pendingJob ? 'Responder' : 'Enviar'}</button>
         </div>
         {uploading && <p>Subiendo archivos...</p>}
-        <p>{pendingJob ? 'Tu respuesta continuará el mismo trabajo.' : 'Formatos admitidos: CSV y XLSX. OfficeFlow AI puede cometer errores.'}</p>
+        <p>{pendingJob ? 'Tu respuesta continuará el mismo trabajo.' : activeResearchJobId ? 'La investigación está en proceso.' : 'Formatos admitidos: CSV y XLSX. OfficeFlow AI puede cometer errores.'}</p>
       </footer>
     </main>
   </div>

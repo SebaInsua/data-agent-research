@@ -234,7 +234,12 @@ async def _bounded_worker_task(store, checkpointer, research_graph, execution_id
                 fencing_token=fencing_token
             )
             return False, 'failed', None
-        
+
+        # The graph's report node requires research_id, but the contract-v1 envelope
+        # carries no such domain field (the allowlist only maps request fields).
+        # Bind the durable execution identity as the research identity for this run.
+        mapped_state["research_id"] = str(execution_id)
+
         # Distinguish fresh accepted from expired-running based on prior_state from claim
         is_fresh_accepted = prior_state == 'accepted'
         
@@ -335,8 +340,6 @@ async def _bounded_worker_task(store, checkpointer, research_graph, execution_id
                     break
                 
                 collected_events.append(event)
-                if isinstance(event, dict) and 'end' in str(event).lower():
-                    break
             
             # Step 4: Stop heartbeat AFTER graph completes
             heartbeat_stop_event.set()
@@ -363,15 +366,27 @@ async def _bounded_worker_task(store, checkpointer, research_graph, execution_id
             # Step 6: Finalize with ACTUAL graph result (not synthetic placeholder!)
             print(f"[INFO] Execution {execution_id} completed; persisting actual graph result")
             
+            # The graph streams node updates: each event is {node_name: state_delta}.
+            # The final report lives in the generate_report node delta, shaped as
+            # {"report": {...}, "status": ...}. Flatten it with report_status at the
+            # top level so the backend artifact mapping (result.get("report_status"))
+            # and the frontend artifact rendering receive the real report instead of
+            # an intermediate node snapshot.
             actual_graph_result = None
             for event in reversed(collected_events):
-                if isinstance(event, dict) and any(k in event for k in ['findings', 'evidence', 'report', 'status']):
-                    actual_graph_result = event
+                if isinstance(event, dict) and isinstance(event.get('generate_report'), dict):
+                    delta = event['generate_report']
+                    report = delta.get('report')
+                    if isinstance(report, dict):
+                        actual_graph_result = {'report_status': delta.get('status', 'completed'), **report}
+                    else:
+                        actual_graph_result = delta
                     break
-            
+
             if actual_graph_result is None and collected_events:
-                actual_graph_result = collected_events[0]
-            
+                last_event = collected_events[-1]
+                actual_graph_result = last_event if isinstance(last_event, dict) else {}
+
             if actual_graph_result is None:
                 logger.warning(f"No result extracted for {execution_id}; using empty report")
                 actual_graph_result = {}

@@ -16,14 +16,10 @@ def get_settings():
 
 def get_search_provider():
     """Obtener el provider de búsqueda basado en preferencias y disponibilidad."""
-    
-    # Asegurar que app/services está en sys.path para importar trailsearch_adapter
-    services_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-    if services_dir not in sys.path:
-        sys.path.insert(0, services_dir)
-    
-    # Ahora import TrailSearchAdapter
-    from trailsearch_adapter import get_trailsearch_adapter
+    # Import the package module directly. A previous sys.path hack resolved a
+    # stale duplicate at app/services/trailsearch_adapter.py instead of the
+    # package module the tests cover, so production ran unfixed code.
+    from app.services.research.trailsearch_adapter import get_trailsearch_adapter
     
     try:
         adapter = get_trailsearch_adapter(
