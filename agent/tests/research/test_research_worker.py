@@ -193,6 +193,60 @@ def test_worker_records_provider_unavailable_error():
         worker_module._PROVIDER = original_provider
 
 
+def test_worker_sets_geo_relevance_target_market(monkeypatch):
+    """T3: worker sets geo_relevance='target_market' when geography is mentioned."""
+
+    class MockProvider:
+        async def search(self, queries, max_results=5):
+            return [{
+                "url": "https://ejemplo.com/articulo",
+                "title": "Emprendedores en Argentina",
+                "body": "Este articulo habla sobre emprendedores en Argentina y su mercado comercial digital.",
+                "score": 1.0,
+            }]
+
+    from app.nodes.research import worker as worker_module
+    monkeypatch.setattr(worker_module, "_PROVIDER", MockProvider())
+
+    result = asyncio.run(research_worker({
+        "current_task": {"area": "demand", "queries": ["emprendedores argentina"]},
+        "geography": "Argentina",
+        "market": None,
+        "target_segment": None,
+    }))
+
+    assert len(result["evidence"]) == 1
+    assert result["evidence"][0]["geo_relevance"] == "target_market"
+
+
+def test_worker_evidence_drives_geographic_score(monkeypatch):
+    """T3 end-to-end: worker geo_relevance feeds evaluator geographic coverage."""
+    from app.nodes.research.evaluator import evaluate_opportunity
+
+    class MockProvider:
+        async def search(self, queries, max_results=5):
+            return [{
+                "url": "https://ejemplo.com/articulo",
+                "title": "Emprendedores en Argentina",
+                "body": "Este articulo habla sobre emprendedores en Argentina y su mercado comercial digital.",
+                "score": 1.0,
+            }]
+
+    from app.nodes.research import worker as worker_module
+    monkeypatch.setattr(worker_module, "_PROVIDER", MockProvider())
+
+    worker_result = asyncio.run(research_worker({
+        "current_task": {"area": "demand", "queries": ["emprendedores argentina"]},
+        "geography": "Argentina",
+        "market": None,
+        "target_segment": None,
+    }))
+
+    eval_result = evaluate_opportunity({"evidence": worker_result["evidence"]})
+    demand_score = next(s for s in eval_result["scores"] if s["criterion"] == "demanda")
+    assert "Cobertura geográfica: 1/1" in demand_score["rationale"]
+
+
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v"])

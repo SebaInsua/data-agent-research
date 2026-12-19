@@ -51,6 +51,20 @@ def get_research_area(text: str) -> str:
         return "general"
 
 
+def _strip_accents(text: str) -> str:
+    """Lowercase and strip accents for case/accent-insensitive matching."""
+    decomposed = unicodedata.normalize("NFD", text)
+    without_marks = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return without_marks.lower()
+
+
+def _is_geo_relevant(text: str, geography: str | None) -> bool:
+    """Return True when the target geography is mentioned in the evidence text."""
+    if not geography:
+        return False
+    return _strip_accents(geography) in _strip_accents(text)
+
+
 async def research_worker(state: ResearchState) -> dict:
     """Execute research worker node, calling search provider asynchronously."""
     task = state["current_task"]
@@ -128,7 +142,11 @@ async def research_worker(state: ResearchState) -> dict:
             "observation": observation,
             "collected_at": datetime.now(timezone.utc).isoformat(),
             "confidence": "high" if is_community else "medium",
-            "geo_relevance": f"in {geography}" if geography else None,
+            "geo_relevance": (
+                "target_market"
+                if _is_geo_relevant(f"{title} {observation}", geography)
+                else None
+            ),
             "source_type": "web",
             "evidence_type": "search_result",
             "search_query": str(task["queries"]),
