@@ -1,4 +1,7 @@
-"""Tests for ResearchJob schema validation - focused on initial request structure."""
+"""Tests for ResearchJob schema validation - focused on initial request structure.
+
+Added T2 S2: Tests for previous_job_id optional field support (research continuation).
+"""
 
 from uuid import uuid4
 
@@ -230,3 +233,44 @@ def test_initial_create_request_target_segment_max_length_200():
             objective="Analyze trends here and now",
         )
     assert "string_too_long" in str(exc_info.value).lower()
+
+
+class TestResearchJobInitialCreateRequestContinuation:
+    """Tests for ResearchJobInitialCreateRequest continuation support (T2 S2).
+
+    ResearchJobInitialCreateRequest is the schema POST /research-jobs actually
+    consumes (market/target_segment/objective), so continuation tests target it.
+    """
+
+    def test_initial_create_request_accepts_previous_job_id_none(self):
+        """previous_job_id can be explicitly set to None (default behavior)."""
+        request = ResearchJobInitialCreateRequest(
+            conversation_id=uuid4(),
+            market="finance",
+            target_segment="retail_investors",
+            objective="Analyze trends here and now",
+            previous_job_id=None,
+        )
+        assert request.previous_job_id is None
+
+    def test_initial_create_request_accepts_previous_job_id_uuid(self):
+        """previous_job_id can be set to a valid UUID for continuation."""
+        prev_job_id = uuid4()
+        request = ResearchJobInitialCreateRequest(
+            conversation_id=uuid4(),
+            market="finance",
+            target_segment="retail_investors",
+            objective="Analyze trends here and now",
+            previous_job_id=prev_job_id,
+        )
+        assert request.previous_job_id == prev_job_id
+
+    def test_initial_create_request_previous_job_id_optional_default_none(self):
+        """previous_job_id is optional and defaults to None (backward compatible)."""
+        request = ResearchJobInitialCreateRequest(
+            conversation_id=uuid4(),
+            market="finance",
+            target_segment="retail_investors",
+            objective="Analyze trends here and now",
+        )
+        assert request.previous_job_id is None

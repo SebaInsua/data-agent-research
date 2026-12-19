@@ -27,7 +27,7 @@ from app.repositories.research_job_repository import (
     update_research_job_attempt_status,
     update_research_job_status,
 )
-from app.core.exceptions import ResourceNotFoundError
+from app.core.exceptions import BusinessRuleError, ResourceNotFoundError
 from app.services.data_agent_client import DataAgentClient, DataAgentConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -79,6 +79,52 @@ def _valid_accepted_response(response: httpx.Response, payload: dict) -> bool:
     return urlparse(location).path == f"/v1/research-executions/{payload['execution_id']}"
 
 
+def _build_prior_research(
+    db_pool: ConnectionPool,
+    conversation_id: UUID,
+    previous_job_id: UUID | None,
+) -> dict | None:
+    """Build the optional prior_research context for research continuation (T2 S2).
+
+    Returns None when previous_job_id is absent. Raises ResourceNotFoundError when
+    the previous job does not exist, and BusinessRuleError when it belongs to a
+    different conversation or has no finalized result artifact yet.
+    """
+    if previous_job_id is None:
+        return None
+
+    previous_job = get_research_job_by_id(pool=db_pool, job_id=previous_job_id)
+    if previous_job is None:
+        raise ResourceNotFoundError(
+            "No se encontró la investigación previa o no pertenece al usuario."
+        )
+    if previous_job["conversation_id"] != conversation_id:
+        raise BusinessRuleError(
+            "La investigación previa debe pertenecer a la misma conversación."
+        )
+
+    previous_result = get_research_job_result(db_pool, previous_job_id)
+    artifact = previous_result["result"] if previous_result else None
+    report = artifact.get("report_jsonb") if artifact else None
+    if not report:
+        raise BusinessRuleError(
+            "La investigación previa aún no tiene un resultado; no se puede profundizar."
+        )
+
+    evidence_count = report.get("evidence_count")
+    if not isinstance(evidence_count, int):
+        evidence_count = len(report.get("evidence") or [])
+
+    return {
+        "previous_job_id": str(previous_job_id),
+        "executive_summary": report.get("executive_summary") or "",
+        "findings": report.get("findings") or [],
+        "scores": report.get("scores") or [],
+        "limitations": report.get("limitations") or [],
+        "evidence_count": evidence_count,
+    }
+
+
 def create_research_job_from_initial_request(
     db_pool: ConnectionPool,
     data_agent_client: DataAgentClient | None,
@@ -90,6 +136,7 @@ def create_research_job_from_initial_request(
     geography: str | None,
     language: str,
     max_results_per_query: int,
+    previous_job_id: UUID | None = None,
 ) -> dict:
     """Create an owner-scoped job, persist its attempt, and dispatch one Agent execution.
 
@@ -107,6 +154,8 @@ def create_research_job_from_initial_request(
     if data_agent_client is None:
         raise DataAgentConfigurationError("Data Agent client is not initialized.")
     data_agent_client.ensure_service_auth_configured()
+
+    prior_research = _build_prior_research(db_pool, conversation_id, previous_job_id)
 
     request_json = {
         "market": market,
@@ -135,6 +184,8 @@ def create_research_job_from_initial_request(
         "deadline_at": deadline_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
         **request_json,
     }
+    if prior_research is not None:
+        payload["prior_research"] = prior_research
     canonical_payload = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     request_digest = sha256(canonical_payload.encode("utf-8")).hexdigest()
     create_research_job_attempt(

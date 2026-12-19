@@ -480,3 +480,89 @@ class TestResearchJobSubmission:
             )
         finally:
             client.app.dependency_overrides.clear()
+
+
+class TestResearchJobRouteContinuation:
+    """T2 S2: route-level continuation support (previous_job_id)."""
+
+    def test_research_jobs_route_continuation_returns_201_with_prior_research(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Valid continuation request dispatches with prior_research in the envelope."""
+        from app.api import dependencies
+        from app.services import research_job_service
+
+        conversation_id = uuid4()
+        prev_id = uuid4()
+        job_id = uuid4()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        client.app.state.data_agent_client = MagicMock()
+        client.app.state.data_agent_client.submit_research_execution.side_effect = lambda payload, idempotency_key: httpx.Response(
+            202, json={"contract_version": "1.0", "execution_id": payload["execution_id"],
+                       "job_id": payload["job_id"], "attempt_id": payload["attempt_id"], "state": "accepted"},
+        )
+
+        try:
+            with (
+                patch.object(research_job_service, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_job_service, "get_research_job_by_id",
+                    return_value={"id": prev_id, "conversation_id": conversation_id}),
+                patch.object(research_job_service, "get_research_job_result",
+                    return_value={"job": {"id": prev_id}, "result": {"report_jsonb": {
+                        "executive_summary": "s", "findings": ["f"], "scores": [], "limitations": [], "evidence_count": 2}}}),
+                patch.object(research_job_service, "create_research_job", return_value={
+                    "id": job_id, "conversation_id": conversation_id, "request_json": {"market": "fintech"},
+                    "status": "submitted", "current_version": None, "created_at": datetime.now(), "updated_at": datetime.now()}),
+                patch.object(research_job_service, "create_research_job_attempt", return_value={"status": "prepared"}),
+                patch.object(research_job_service, "record_initial_agent_dispatch",
+                    return_value={"attempt_status": "running", "job_status": "researching"}),
+            ):
+                response = client.post(
+                    "/research-jobs",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"conversation_id": str(conversation_id), "market": "fintech",
+                          "target_segment": "urban users", "objective": "Identify adoption barriers",
+                          "geography": "Argentina", "language": "es", "max_results_per_query": 5,
+                          "previous_job_id": str(prev_id)},
+                )
+
+            assert response.status_code == 201, response.text
+            payload = client.app.state.data_agent_client.submit_research_execution.call_args.args[0]
+            prior = payload.get("prior_research")
+            assert prior is not None
+            assert prior["previous_job_id"] == str(prev_id)
+            assert prior["executive_summary"] == "s"
+            assert prior["findings"] == ["f"]
+            assert prior["evidence_count"] == 2
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_research_jobs_route_continuation_unknown_previous_returns_404(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Unknown previous job returns 404 resource_not_found (route catches ResourceNotFoundError)."""
+        from app.api import dependencies
+        from app.services import research_job_service
+
+        conversation_id = uuid4()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        client.app.state.data_agent_client = MagicMock()
+
+        try:
+            with (
+                patch.object(research_job_service, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_job_service, "get_research_job_by_id", return_value=None),
+            ):
+                response = client.post(
+                    "/research-jobs",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"conversation_id": str(conversation_id), "market": "fintech",
+                          "target_segment": "urban users", "objective": "Identify adoption barriers",
+                          "previous_job_id": str(uuid4())},
+                )
+            assert response.status_code == 404, response.text
+            assert response.json()["detail"]["error"] == "resource_not_found"
+        finally:
+            client.app.dependency_overrides.clear()
