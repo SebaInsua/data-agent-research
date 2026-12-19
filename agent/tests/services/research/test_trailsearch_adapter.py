@@ -146,3 +146,23 @@ def test_search_parses_searxng_json_response(fast_backoff):
     assert results[0]["title"].startswith("Titulo de prueba")
     assert results[0]["score"] == 1.0
 
+
+# --- retry on empty results (T2) ---
+_EMPTY_RESULT_JSON = _json.dumps({
+    "query": "finanzas personales",
+    "results": [],
+    "unresponsive_engines": ["duckduckgo", "CAPTCHA"],
+})
+
+
+def test_search_retries_on_empty_results(fast_backoff):
+    """T2: retry when SearXNG returns 0 results on a 200 (rate-limit)."""
+    script = [
+        _FakeResponse(200, _EMPTY_RESULT_JSON),
+        _FakeResponse(200, _VALID_RESULT_JSON),
+    ]
+    adapter = _adapter_with(script)
+    results = _asyncio.run(adapter.search("finanzas personales"))
+    assert adapter.client.calls == 2
+    assert len(results) >= 1
+

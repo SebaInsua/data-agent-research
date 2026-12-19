@@ -7,10 +7,11 @@ import httpx
 # Retry/backoff for SearXNG failures. Any failure of the search request (HTTP
 # errors, timeouts, transport errors, or infrastructure errors such as a closed
 # client or event loop) is treated as a provider outage and retried. Empty
-# results on a 200 response are NOT retried: that is a legitimate "no results"
-# outcome, not a provider outage.
+# results on a 200 response are usually a rate-limited engine rather than a
+# genuine "no results", so they are retried a bounded number of times.
 _SEARCH_MAX_ATTEMPTS = 3
 _SEARCH_BACKOFF_BASE_SECONDS = 2.0
+_EMPTY_MAX_ATTEMPTS = 2
 
 
 class TrailSearchProviderError(RuntimeError):
@@ -59,8 +60,25 @@ class TrailSearchAdapter:
         structured response instead of scraping ``div.result_inner`` markup
         removes the fragility to markup changes and yields a real score the
         HTML parse could not provide.
+
+        An empty result set on a 200 response is usually a rate-limited engine
+        rather than a genuine "no results", so it is retried with backoff
+        before being accepted.
         """
-        response = await self._fetch_with_retry(query)
+        seen_urls: set[str] = set()
+        for attempt in range(1, _EMPTY_MAX_ATTEMPTS + 1):
+            response = await self._fetch_with_retry(query)
+            results, seen_urls = self._parse_search_response(response, query)
+            if results:
+                return results[:max_results], seen_urls
+            if attempt < _EMPTY_MAX_ATTEMPTS:
+                await asyncio.sleep(
+                    _SEARCH_BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+                )
+        return [], seen_urls
+
+    def _parse_search_response(self, response, query: str):
+        """Parse a SearXNG JSON response into result dicts."""
         try:
             data = json.loads(response.text)
             results = []
@@ -86,7 +104,7 @@ class TrailSearchAdapter:
                     "published_date": item.get("publishedDate"),
                 })
 
-            return results[:max_results], seen_urls
+            return results, seen_urls
 
         except Exception as exc:
             error_msg = str(exc)
