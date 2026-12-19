@@ -2,14 +2,29 @@
 from app.graph.research.state import ResearchState
 
 
+def _content_key(item: dict) -> str:
+    """Normalized title + observation key for content-based dedup."""
+    title = " ".join(item.get("title", "").split()).lower()
+    observation = " ".join(item.get("observation", "").split()).lower()
+    return f"{title}|{observation}"
+
+
 def aggregate_evidence(state: ResearchState) -> dict:
     unique: dict[str, dict] = {}
+    content_seen: set[str] = set()
 
     for item in state.get("evidence", []):
-        key = item.get("url", "").split("#", 1)[0].rstrip("/").lower()
+        url_key = item.get("url", "").split("#", 1)[0].rstrip("/").lower()
+        content_key = _content_key(item)
 
-        if key and key not in unique:
-            unique[key] = item
+        if url_key and url_key in unique:
+            continue
+        if content_key in content_seen:
+            continue
+
+        if url_key:
+            unique[url_key] = item
+        content_seen.add(content_key)
 
     evidence = list(unique.values())
     limitations = []

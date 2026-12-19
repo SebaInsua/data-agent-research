@@ -28,6 +28,15 @@ def test_aggregator_deduplicates_urls_and_reports_missing_areas():
     assert any("competitors" in item for item in result["limitations"])
 
 
+def test_aggregator_deduplicates_identical_content_on_different_urls():
+    evidence = [
+        {"area": "demand", "url": "https://site-a.com/a", "title": "Emprendedores", "observation": "Mercado digital."},
+        {"area": "demand", "url": "https://site-b.com/a", "title": "Emprendedores", "observation": "Mercado digital."},
+    ]
+    result = aggregate_evidence({"evidence": evidence})
+    assert len(result["evidence"]) == 1
+
+
 def test_evaluator_scores_evidence_coverage_not_sales():
     result = evaluate_opportunity({"evidence": [
         {"area": "demand", "source": "one.test"},
