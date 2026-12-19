@@ -9,12 +9,15 @@ with the Agent, including the finalized report artifact when available.
 from uuid import UUID
 
 import logging
-from fastapi import APIRouter, Depends, Request, HTTPException, status, Body
+from fastapi import APIRouter, Depends, Request, HTTPException, status, Body, Query
 from typing import Any
 
 from app.api.dependencies import get_current_user
 from app.repositories.conversation_repository import get_conversation
-from app.repositories.research_job_repository import get_research_job_by_id
+from app.repositories.research_job_repository import (
+    get_research_job_by_conversation_id,
+    get_research_job_by_id,
+)
 from app.schemas.research_job import (
     ResearchJobInitialCreateRequest,
     ResearchJobResponse,
@@ -100,6 +103,49 @@ def create_research_job(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"error": "data_agent_unconfigured", "message": str(e)},
         )
+
+
+@router.get("", response_model=list[ResearchJobResponse])
+def list_research_jobs(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    conversation_id: UUID = Query(..., description="Filter research jobs by an owned conversation."),
+) -> list[dict[str, Any]]:
+    """List owner-scoped ResearchJob summaries for a conversation, newest first.
+
+    Returns lightweight job summaries (id, status, timestamps) so a client can
+    re-display the latest research result without fetching the full status payload.
+    Jobs come back in descending creation order (ORDER BY created_at DESC).
+
+    Raises:
+        HTTPException: 404 when the conversation does not exist or is not owned.
+    """
+    db_pool = request.app.state.db_pool
+
+    conversation = get_conversation(
+        pool=db_pool,
+        conversation_id=conversation_id,
+        user_id=current_user["id"],
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró la conversación o no pertenece al usuario."},
+        )
+
+    jobs = get_research_job_by_conversation_id(db_pool, conversation_id)
+    return [
+        {
+            "job_id": job["id"],
+            "conversation_id": job["conversation_id"],
+            "request_json": job["request_json"],
+            "status": job["status"],
+            "current_version": job["current_version"],
+            "created_at": job["created_at"],
+            "updated_at": job["updated_at"],
+        }
+        for job in jobs
+    ]
 
 
 def _map_attempt(attempt: dict[str, Any]) -> dict[str, Any]:

@@ -12,7 +12,7 @@ import sys
 from contextlib import nullcontext
 from types import ModuleType
 from unittest.mock import MagicMock, patch
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -263,6 +263,98 @@ class TestResearchJobConversationOwnership:
             assert response.status_code == 503
             assert response.json()["detail"]["error"] == "data_agent_unconfigured"
             create_job.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+
+class TestResearchJobListByConversation:
+    """Test listing ResearchJob summaries scoped to an owned conversation."""
+
+    def test_owner_lists_research_jobs_newest_first(self, client, mock_db_pool, mock_current_user):
+        """Owner gets 200 with job summaries mapped id -> job_id, newest first."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        now = datetime.now(timezone.utc)
+        job_rows = [
+            {"id": uuid4(), "conversation_id": conversation_id, "request_json": {"market": "fintech"},
+             "status": "review_required", "current_version": 1, "created_at": now, "updated_at": now},
+            {"id": uuid4(), "conversation_id": conversation_id, "request_json": {"market": "fintech"},
+             "status": "approved", "current_version": 1, "created_at": now, "updated_at": now},
+        ]
+
+        try:
+            with (
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}) as mock_gc,
+                patch.object(research_jobs, "get_research_job_by_conversation_id", return_value=job_rows) as mock_list,
+            ):
+                response = client.get(
+                    f"/research-jobs?conversation_id={conversation_id}",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert isinstance(body, list)
+            assert len(body) == 2
+            assert body[0]["job_id"] == str(job_rows[0]["id"])
+            assert body[0]["status"] == "review_required"
+            assert body[1]["job_id"] == str(job_rows[1]["id"])
+            mock_gc.assert_called_once()
+            assert mock_gc.call_args.kwargs.get("user_id") == mock_current_user["id"]
+            mock_list.assert_called_once_with(mock_db_pool, conversation_id)
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_list_returns_404_for_non_owned_conversation(self, client, mock_db_pool, mock_current_user):
+        """Non-owned or missing conversation -> 404 and the repository is not queried."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_conversation", return_value=None) as mock_gc,
+                patch.object(research_jobs, "get_research_job_by_conversation_id") as mock_list,
+            ):
+                response = client.get(
+                    f"/research-jobs?conversation_id={uuid4()}",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 404, response.text
+            assert response.json()["detail"]["error"] == "resource_not_found"
+            mock_gc.assert_called_once()
+            mock_list.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_list_returns_empty_for_conversation_without_research(self, client, mock_db_pool, mock_current_user):
+        """Owned conversation with no research jobs -> 200 with an empty list."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_conversation", return_value={"id": uuid4()}),
+                patch.object(research_jobs, "get_research_job_by_conversation_id", return_value=[]),
+            ):
+                response = client.get(
+                    f"/research-jobs?conversation_id={uuid4()}",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 200, response.text
+            assert response.json() == []
         finally:
             client.app.dependency_overrides.clear()
 
