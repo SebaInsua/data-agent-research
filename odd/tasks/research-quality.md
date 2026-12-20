@@ -108,7 +108,7 @@ Accepted by the user (verbatim in L13). Anti-bloat anchor: a result is **useful*
 
 ## Estado para retomar (actualizado 2026-12-20)
 
-Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido). Rama actual `feat/research-sellability-history` (cortada de `feat/repo-hygiene` en `cbf70e4`), **47 commits / ~26.9k líneas autoradas desde `main`** (lock files excluidos; HEAD `6bfa9e9`, T3 Fase 5). No pusheado ni mergeado.
+Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido). Rama actual `feat/research-sellability-history` (cortada de `feat/repo-hygiene` en `cbf70e4`), **48 commits / ~26.9k líneas autoradas desde `main`** (lock files excluidos; HEAD `430d150`, cierre de docs de la Fase 5). No pusheado ni mergeado.
 
 **Hecho y verificado (suite agent 270/34/0):**
 - **R1** conectores reales (`dd30254`) + **Fase 1** Gumroad (`44a2aa3`, validado en vivo).
@@ -126,4 +126,4 @@ Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido). Rama act
 
 **Resuelto (2026-12-20, feature `research-quality-leftovers`):** R3-002 early-stop adapter + T8 adapter duplicado removido (`3b174b1`); R4-001 polling sin error falso + R3-001 abort race (`9fbd191`); `use_data_connectors` default ON por decisión del usuario (`639a767`). Suites: agent 292/34/0, frontend build limpio.
 
-**Cómo retomar:** leer este md + `odd/tasks/research-fase5-dimensions.md` (cerrado 2026-12-20) + `odd/tasks/research-quality-leftovers.md` + `odd/tasks/research-sellability-history.md` (cerrado) + memoria `odd/research-action-plan-v3` (obs 130, rev 3) + resumen de sesión (obs 131). Rama actual `feat/research-sellability-history`, HEAD `6bfa9e9`. El flujo research → brief ejecutor → publicación/marketing ya tiene su eslabón ejecutor con números reales de Gumroad, procedencia honesta, y el loop de validación R7 (persistencia + read-path anotativo). Los pendientes vivos: migración 005 (manual, `DATABASE_URL`), SearXNG engines, pytrends, WIP hermes/README, y la delivery v1.
+**Cómo retomar:** leer este md + `odd/tasks/research-fase5-dimensions.md` (cerrado 2026-12-20) + `odd/tasks/research-quality-leftovers.md` + `odd/tasks/research-sellability-history.md` (cerrado) + memoria `odd/research-action-plan-v3` (obs 130, rev 3) + resumen de sesión (obs 131). Rama actual `feat/research-sellability-history`, HEAD `430d150`. El flujo research → brief ejecutor → publicación/marketing ya tiene su eslabón ejecutor con números reales de Gumroad, procedencia honesta, y el loop de validación R7 (persistencia + read-path anotativo). Los pendientes vivos: migración 005 (manual, `DATABASE_URL`), SearXNG engines, pytrends, WIP hermes/README, y la delivery v1.
