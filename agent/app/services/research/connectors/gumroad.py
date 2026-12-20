@@ -158,6 +158,13 @@ class GumroadProvider(EvidenceProvider):
                     "is_synthetic": False,
                     "marketplace_total": total,
                     "geography_context": geography,
+                    "commercial": {
+                        "marketplace": "Gumroad",
+                        "price": price,
+                        "currency": currency,
+                        "sales_count": None,
+                        "reviews_count": rating_count,
+                    },
                     "product": {
                         "name": name,
                         "price": price,

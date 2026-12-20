@@ -71,6 +71,17 @@ def _title_stem(title):
     return collapsed[:TITLE_STEM_LENGTH]
 
 
+def _origin_of(item):
+    """Provenance origin of an evidence item's numbers (R5).
+
+    'real' when contributed by a live connector (Gumroad discover), 'derived'
+    for heuristic snippet extraction. Separates observed fact from inference.
+    """
+    if item.get("source_type") == "gumroad":
+        return "real"
+    return "derived"
+
+
 def build_candidates(evidence):
     """Group commercial evidence into candidates by (marketplace, title stem).
 
@@ -98,16 +109,31 @@ def build_candidates(evidence):
                 "reviews_count": None,
                 "_urls": set(),
                 "_domains": set(),
+                "_price_origin": None,
+                "_sales_origin": None,
+                "_reviews_origin": None,
+                "_real": False,
             }
+
+        origin = _origin_of(item)
+        if origin == "real":
+            group["_real"] = True
 
         price = commercial.get("price")
         if price is not None and (group["price"] is None or price > group["price"]):
             group["price"] = price
             group["currency"] = commercial.get("currency")
-        for field in ("sales_count", "reviews_count"):
-            value = commercial.get(field)
-            if value is not None and (group[field] is None or value > group[field]):
-                group[field] = value
+            group["_price_origin"] = origin
+        sales = commercial.get("sales_count")
+        if sales is not None and (group["sales_count"] is None
+                                 or sales > group["sales_count"]):
+            group["sales_count"] = sales
+            group["_sales_origin"] = origin
+        reviews = commercial.get("reviews_count")
+        if reviews is not None and (group["reviews_count"] is None
+                                    or reviews > group["reviews_count"]):
+            group["reviews_count"] = reviews
+            group["_reviews_origin"] = origin
 
         url = item.get("url")
         if url:
@@ -128,6 +154,12 @@ def build_candidates(evidence):
             "reviews_count": group["reviews_count"],
             "evidence_urls": sorted(group["_urls"]),
             "source_count": len(group["_domains"]),
+            "provenance": {
+                "price": group["_price_origin"] or "unavailable",
+                "sales_count": group["_sales_origin"] or "unavailable",
+                "reviews_count": group["_reviews_origin"] or "unavailable",
+                "marketplace": "real" if group["_real"] else "derived",
+            },
         })
     return candidates
 

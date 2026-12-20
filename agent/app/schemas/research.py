@@ -71,6 +71,8 @@ class Candidate(BaseModel):
     # Additive (B7 multi-marketplace validation): defaults keep serialization valid.
     validated_marketplaces: int = 1
     multi_marketplace_validated: bool = False
+    # Additive (Fase 3 / R5): per-field data provenance (real/derived/unavailable).
+    provenance: dict[str, Any] | None = None
 
 
 class ResearchReport(BaseModel):

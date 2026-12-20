@@ -417,3 +417,73 @@ def test_evaluator_vendabilidad_rationale_mentions_validated_count():
     # "otro" only in Hotmart -> 2/3 validated in 2+ marketplaces.
     assert "2/3 candidatos validados en 2+ marketplaces." \
         in vendabilidad["rationale"]
+
+
+# ---------------------------------------------------------------------------
+# Fase 3 / R5: honest provenance markers on candidates
+# ---------------------------------------------------------------------------
+
+def _gumroad_evidence_item(url, title, price, rating_count):
+    """Gumroad connector-shaped evidence (real source_type + commercial)."""
+    return {
+        "area": "demand",
+        "source": "gumroad:discover",
+        "url": url,
+        "title": title,
+        "observation": "Gumroad evidence body long enough for filtering",
+        "source_type": "gumroad",
+        "source_metadata": {
+            "is_synthetic": False,
+            "commercial": {
+                "marketplace": "Gumroad", "price": price, "currency": "USD",
+                "sales_count": None, "reviews_count": rating_count,
+            },
+        },
+    }
+
+
+def test_rank_candidates_marks_provenance_real_derived_unavailable():
+    evidence = [
+        _gumroad_evidence_item("https://gumroad.com/l/real", "Curso Real",
+                               price=20.0, rating_count=5),
+        _item("https://etsy.example/p/derived", "Curso Derivado",
+              commercial=_commercial("Etsy", price=30.0, sales=100,
+                                     reviews=50)),
+    ]
+    ranked = rank_candidates(evidence)
+    by_stem = {c["title_stem"]: c for c in ranked}
+
+    real = by_stem["curso real"]
+    assert real["provenance"]["price"] == "real"
+    assert real["provenance"]["reviews_count"] == "real"
+    # Gumroad has no sales count -> honestly unavailable, not observed-zero.
+    assert real["provenance"]["sales_count"] == "unavailable"
+    assert real["provenance"]["marketplace"] == "real"
+
+    derived = by_stem["curso derivado"]
+    assert derived["provenance"]["price"] == "derived"
+    assert derived["provenance"]["sales_count"] == "derived"
+    assert derived["provenance"]["reviews_count"] == "derived"
+    assert derived["provenance"]["marketplace"] == "derived"
+
+
+def test_gumroad_without_sales_scores_low_but_provenance_is_honest():
+    evidence = [
+        _gumroad_evidence_item("https://gumroad.com/l/nosales",
+                               "Producto Sin Ventas", price=20.0,
+                               rating_count=0),
+    ]
+    ranked = rank_candidates(evidence)
+    # No observed demand (no sales, zero reviews) -> score 0.0, but the
+    # provenance distinguishes "no observed demand" from "no demand".
+    assert ranked[0]["sellability"] == 0.0
+    assert ranked[0]["provenance"]["sales_count"] == "unavailable"
+    assert ranked[0]["provenance"]["reviews_count"] == "real"
+
+
+def test_candidate_provenance_schema_field_is_additive_with_default():
+    from app.schemas.research import Candidate
+
+    candidate = Candidate(marketplace="Gumroad", title_stem="curso",
+                          sellability=5.0)
+    assert candidate.provenance is None

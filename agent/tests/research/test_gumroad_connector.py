@@ -188,3 +188,31 @@ def test_gumroad_query_prefers_target_segment(monkeypatch):
         "demand", market="gumroad", target_segment="  repostería  vegana "
     )
     assert captured["query"] == "repostería vegana"
+
+
+# ---------------------------------------------------------------------------
+# Fase 3 / S1: real Gumroad numbers feed sellability scoring
+# ---------------------------------------------------------------------------
+
+def test_gumroad_emits_commercial_dict_for_scoring(monkeypatch):
+    def fake_fetch(self, query):
+        product = sample_product(ratings={"count": 12, "average": 4.5},
+                                 price_cents=3900)
+        return make_data_page_html([product], total=7)
+
+    monkeypatch.setattr(GumroadProvider, "_fetch_html", fake_fetch)
+    result = GumroadProvider().collect(
+        "demand", market="gumroad", target_segment="reposteria"
+    )
+    meta = result[0]["source_metadata"]
+    commercial = meta["commercial"]
+    assert commercial["marketplace"] == "Gumroad"
+    assert commercial["price"] == 39.0
+    assert commercial["currency"] == "usd"
+    # Gumroad exposes no sales count: never fabricate it.
+    assert commercial["sales_count"] is None
+    # rating_count is the only real demand proxy -> reviews_count.
+    assert commercial["reviews_count"] == 12
+    # Real-data keys the executor brief depends on remain intact.
+    assert meta["product"]["rating_count"] == 12
+    assert meta["marketplace_total"] == 7
