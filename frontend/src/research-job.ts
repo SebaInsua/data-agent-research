@@ -45,6 +45,12 @@ export interface ResearchJobStatusResponse {
   result: ResearchArtifactResult | null;
 }
 
+// Result of polling: the status response, plus a marker set when the polling
+// attempt limit is reached while the job is still live (not settled).
+export type ResearchJobPollResult = ResearchJobStatusResponse & {
+  pollingEndedWhileRunning?: boolean;
+};
+
 // Statuses where the result flow is settled — mirrors backend _JOB_TERMINAL_STATUSES.
 // Polling stops when any of these is reached. Note: review_required IS terminal here
 // (the result artifact is finalized and awaits review); reconciliation_required is NOT
@@ -58,23 +64,51 @@ export const TERMINAL_STATUSES: readonly ResearchJobStatus[] = [
 ];
 
 /**
+ * Waits `ms` milliseconds, or rejects with "polling aborted" as soon as the signal
+ * aborts, clearing the pending timer so no stale wake-up remains.
+ */
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("polling aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) {
+      clearTimeout(timer);
+      reject(new Error("polling aborted"));
+    } else {
+      signal?.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
+/**
  * Polls a research job's status until it reaches a terminal state or an error occurs.
  * 
+ * When the attempt limit is reached the job is by definition still live (a terminal
+ * status would have been returned earlier), so polling does NOT fail: it resolves
+ * with the last known status response marked with `pollingEndedWhileRunning`, so the
+ * UI can keep showing the job as running.
+ * 
  * @param jobId - The unique identifier for the research job
- * @param fetchStatus - A function to fetch the current status of the job
+ * @param fetchStatus - A function to fetch the current status of the job; the abort signal is passed through so an in-flight fetch is cancelled on abort
  * @param options - Configuration options for polling
- * @returns Promise that resolves with the final ResearchJobStatusResponse when terminal status is reached
- * @throws Error on non-2xx HTTP responses, abort signal, or max attempts exceeded
+ * @returns Promise that resolves with the ResearchJobStatusResponse when a terminal status is reached, or with the live response marked `pollingEndedWhileRunning` when the attempt limit is reached
+ * @throws Error on non-2xx HTTP responses or fetch failures, or "polling aborted" on abort
  */
 export async function pollResearchJobStatus(
   jobId: string,
-  fetchStatus: (jobId: string) => Promise<Response>,
+  fetchStatus: (jobId: string, signal?: AbortSignal) => Promise<Response>,
   options?: {
     intervalMs?: number;
     maxAttempts?: number;
     signal?: AbortSignal;
   }
-): Promise<ResearchJobStatusResponse> {
+): Promise<ResearchJobPollResult> {
   const {
     intervalMs = 5000,
     maxAttempts = 240,
@@ -90,7 +124,8 @@ export async function pollResearchJobStatus(
     }
 
     try {
-      const response = await fetchStatus(jobId);
+      // Pass the abort signal so an in-flight status fetch is cancelled on abort.
+      const response = await fetchStatus(jobId, signal);
       
       // Throw descriptive error for non-2xx responses
       if (!response.ok) {
@@ -104,7 +139,22 @@ export async function pollResearchJobStatus(
         return data;
       }
 
+      attemptCount++;
+
+      // Check if we've exceeded max attempts. The status just fetched is live
+      // (a terminal status returned above), so the job is legitimately still
+      // researching: keep the last known status and mark the end of polling
+      // instead of surfacing a failure.
+      if (attemptCount >= maxAttempts) {
+        return { ...data, pollingEndedWhileRunning: true };
+      }
+
     } catch (error) {
+      // An abort (loop top, in-flight fetch, or a fetch rejection caused by it)
+      // ends polling quietly; never surface it as a failure.
+      if (signal?.aborted) {
+        throw new Error("polling aborted", { cause: error });
+      }
       // If it's already an Error, re-throw it
       if (error instanceof Error) {
         throw error;
@@ -113,14 +163,7 @@ export async function pollResearchJobStatus(
       throw new Error(`Failed to fetch research job status: ${String(error)}`, { cause: error });
     }
 
-    attemptCount++;
-
-    // Check if we've exceeded max attempts
-    if (attemptCount >= maxAttempts) {
-      throw new Error("polling limit reached");
-    }
-
-    // Wait before next poll
-    await new Promise(resolve => setTimeout(resolve, intervalMs));
+    // Wait before next poll, clearing the timer and waking up immediately on abort
+    await sleepWithAbort(intervalMs, signal);
   }
 }

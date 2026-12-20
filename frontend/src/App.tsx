@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
-import type { ResearchJobStatusResponse } from './research-job'
+import type { ResearchJobPollResult, ResearchJobStatusResponse } from './research-job'
 import { pollResearchJobStatus, TERMINAL_STATUSES } from './research-job'
 import { ResearchReportView } from './research-report'
 
@@ -62,7 +62,7 @@ function App() {
   const [error, setError] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
   const [activeResearchJobId, setActiveResearchJobId] = useState<string | null>(null)
-  const [researchJobStatus, setResearchJobStatus] = useState<ResearchJobStatusResponse | null>(null)
+  const [researchJobStatus, setResearchJobStatus] = useState<ResearchJobPollResult | null>(null)
   const [researchPollError, setResearchPollError] = useState<string | null>(null)
   const [researchMarket, setResearchMarket] = useState('')
   const [researchTargetSegment, setResearchTargetSegment] = useState('')
@@ -156,11 +156,15 @@ function App() {
       try {
         const result = await pollResearchJobStatus(
           jobId,
-          (id: string) => api(`/research-jobs/${id}`),
+          // Pass the abort signal through so an in-flight fetch is cancelled on abort.
+          (id: string, signal?: AbortSignal) => api(`/research-jobs/${id}`, { signal }),
           { signal: controller.signal }
         )
+        // Never let a stale poll land after the controller aborted.
+        if (controller.signal.aborted) return
         setResearchJobStatus(result)
       } catch (err) {
+        if (controller.signal.aborted) return
         if (err instanceof Error && err.message !== 'polling aborted') {
           setResearchPollError(err.message)
         }
@@ -354,7 +358,12 @@ function App() {
         ) : activeResearchJobId ? (
           <div className="message assistant">
             <div className="message-role">OfficeFlow AI</div>
-            <div className="message-content loading-text">Investigación en curso…</div>
+            <div className="message-content loading-text">
+              Investigación en curso…
+              {researchJobStatus?.pollingEndedWhileRunning && (
+                <><br /><small>El seguimiento automático alcanzó el límite de intentos; la investigación continúa en el servidor.</small></>
+              )}
+            </div>
           </div>
         ) : null}
         {loading && <div className="message assistant"><div className="message-role">OfficeFlow AI</div><div className="message-content loading-text">Procesando tu solicitud...</div></div>}
