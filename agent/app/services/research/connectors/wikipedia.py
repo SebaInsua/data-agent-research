@@ -20,6 +20,14 @@ REQUEST_TIMEOUT = 8
 MAX_CANDIDATES = 2
 WINDOW_MONTHS = 12
 
+# Spanish/English function words that rarely name a Wikipedia article on their
+# own. Stripped so the significant keywords of a market/segment survive.
+STOPWORDS = frozenset({
+    "de", "del", "la", "las", "el", "los", "en", "y", "o", "u", "a", "para",
+    "con", "por", "un", "una", "unos", "unas", "se", "su", "sus", "como",
+    "mas", "más", "the", "of", "and", "for", "with", "in", "on", "a",
+})
+
 
 def _http_get(url, headers=None, timeout=REQUEST_TIMEOUT):
     """Single HTTP seam so tests can monkeypatch it deterministically."""
@@ -28,17 +36,26 @@ def _http_get(url, headers=None, timeout=REQUEST_TIMEOUT):
 
 
 def _candidate_titles(market, target_segment) -> list:
-    """Normalize market/target segment into candidate article titles."""
+    """Normalize market/target segment into candidate article titles.
+
+    Whole phrases ("Plantillas de Notion") rarely exist as Wikipedia articles,
+    so we extract the significant words (stopwords removed) and try those.
+    Market terms come first so the most relevant keywords win the limited
+    MAX_CANDIDATES slots. Each title is capitalized on the first letter.
+    """
     candidates = []
     seen = set()
-    for term in (target_segment, market):
+    for term in (market, target_segment):
         if not term:
             continue
-        title = " ".join(str(term).split())
-        if title and title.lower() not in seen:
-            seen.add(title.lower())
-            # Wikipedia article titles are capitalized on the first letter.
-            candidates.append(title[0].upper() + title[1:])
+        for word in str(term).split():
+            cleaned = word.strip(".,;:!?()[]{}\"'")
+            if not cleaned or cleaned.lower() in STOPWORDS:
+                continue
+            title = cleaned[0].upper() + cleaned[1:]
+            if title.lower() not in seen:
+                seen.add(title.lower())
+                candidates.append(title)
     return candidates[:MAX_CANDIDATES]
 
 

@@ -197,7 +197,7 @@ def test_wikipedia_provider_reports_real_pageviews(monkeypatch):
         lambda url, headers=None, timeout=8: FakeResponse(status_code=200, payload=payload),
     )
     provider = wiki_module.WikipediaPageviewsProvider()
-    # candidates: target_segment first, then market -> 2 articles fetched
+    # candidates: market first, then target_segment -> 2 articles fetched
     result = provider.collect("demand", market="productividad", target_segment="notion", language="es")
     assert len(result) == 2
     for ev in result:
@@ -206,7 +206,8 @@ def test_wikipedia_provider_reports_real_pageviews(monkeypatch):
         assert ev["source_metadata"]["total_views"] == 2000
         # real numbers from the mocked response
         assert "2000" in ev["observation"]
-    assert result[0]["url"].endswith("/wiki/Notion")
+    assert result[0]["url"].endswith("/wiki/Productividad")
+    assert result[1]["url"].endswith("/wiki/Notion")
 
 
 # ---------------------------------------------------------------------------
