@@ -34,7 +34,7 @@ Deferred repo-wide improvements the user asked to keep for the next cycle (possi
 - **P5 — advisory R2-001**: dedupe in `agent/app/services/trailsearch_adapter.py` (l.39-45).
 - **P6 — dead code cleanup**: `get_terms`/`build_pattern` in `worker.py` (latent bug `"nfd"` instead of `"NFD"`).
 - **P7 — align `get_research_area`**: returns `industry_or_research|business_strategy|general`, mismatched with the `demand/competitors/problems` areas used elsewhere.
-- **P8 — optional live probe**: confirm `geographic_ratio > 0` post-T3 and `low`/`high` confidence in real evidence post-T5.
+- **P8 — optional live probe**: DONE (2026-12-20, feature `research-quality-leftovers` T6) with honest partial result: `low`/`high` confidence CONFIRMED on live evidence (3 high / 23 medium / 4 low); `geographic_ratio > 0` INCONCLUSIVE live — the local SearXNG instance returns irrelevant results for probe queries (environment defect, measured); the geographic mechanism is pinned by unit/integration tests (L7).
 - **P9 — branching**: future branches should start from `main`/tag `v1.0`.
 
 ## Product-selection research backlog (registered 2026-12-19 — NOT started, NOT authorized)
@@ -106,9 +106,9 @@ Accepted by the user (verbatim in L13). Anti-bloat anchor: a result is **useful*
 - **L14** (Fase 3 honest provenance + use_data_connectors wiring, 2026-12-20): User (verbatim): "Perfecto, agrega use data connectors para lo ultimo y empeza con la fase 3". (a) Wired `use_data_connectors` end-to-end (commit bc965e8): declared in `ResearchState`, added to `ResearchRequest`/`ResearchExecutionRequest` (default False) + `ALLOWLIST_FIELDS`; 4 wiring tests prove request→state survives the LangGraph undeclared-key drop. (b) Fase 3 / R5 honest provenance (commit e71bd70): Gumroad connector now emits a `commercial` sub-dict (`sales_count: None` — never fabricate, `reviews_count = rating_count`) so `build_candidates` ingests real Gumroad data; every ranked candidate carries `provenance: {price, sales_count, reviews_count, marketplace}` ∈ {real, derived, unavailable}; `Candidate.provenance` additive schema field. Sellability formula unchanged. TDD RED→GREEN (4 new tests), suite agent 266→**270 passed / 34 skipped / 0 failed**. Live-validated: 4 real Gumroad candidates with honest provenance (price/reviews/marketplace real, sales_count unavailable; sellability 0.0 = honest no-observed-demand). Feature doc `odd/tasks/honest-provenance-scoring.md`.
 - **L15** (closure for today + md update, 2026-12-20): User (verbatim): "Perfecto, antes de cerrar todo por hoy necesito que actualices el md correspondiente para continuar mañana". Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido; eligió "Cerrar el ciclo acá"). Estado de retomada registrado en la sección "Estado para retomar (mañana)".
 
-## Estado para retomar (mañana, 2026-12-20)
+## Estado para retomar (actualizado 2026-12-20)
 
-Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido). Rama `feat/repo-hygiene`, HEAD `9bdc6b0`, **32 commits / ~23.3k líneas autoradas desde `main`** (lock files excluidos). No pusheado ni mergeado.
+Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido). Rama actual `feat/research-sellability-history` (cortada de `feat/repo-hygiene` en `cbf70e4`), **41 commits / ~24.8k líneas autoradas desde `main`** (lock files excluidos). No pusheado ni mergeado.
 
 **Hecho y verificado (suite agent 270/34/0):**
 - **R1** conectores reales (`dd30254`) + **Fase 1** Gumroad (`44a2aa3`, validado en vivo).
@@ -118,9 +118,12 @@ Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido). Rama `fe
 - **Fase 2** Hotmart gratis descartada (medido en vivo, no construir).
 
 **Pendiente (decisiones/listas del usuario; no avanzar sin OK):**
-1. **Delivery**: merge / squash / PR por feature de `feat/repo-hygiene` (decisión del usuario).
-2. **Migración**: aplicar `backend/migrations/004_add_research_candidates.sql` manualmente vía psql.
+1. **Delivery**: merge / squash / PR de las ramas `feat/repo-hygiene` y `feat/research-sellability-history` (decisión del usuario).
+2. **Migración 004**: el usuario la aplicó manualmente vía psql (2026-12-20); falta confirmar la tabla con un query de verificación.
 3. **WIP sin commitear**: `.pi/extensions/hermes-worker/` (~488 líneas) + `README.md` (decisión del usuario).
 4. **Fase 5 opcional** (NO iniciada, anti-bloat): R3 factibilidad, R4 economía real, R6 audiencia/canal, R7 validación. Solo si se quiere economía decision-grade (Gumroad no da ventas).
+5. **SearXNG local**: la instancia :8081 devuelve resultados irrelevantes para algunas queries (medido 2026-12-20: query de freelancers argentina → resultados de Walmart); :8080 no sirve /search. Revisar configuración de engines antes de probes geográficos o corridas reales.
 
-**Cómo retomar:** leer este md + `odd/tasks/honest-provenance-scoring.md` (cerrado) + memoria `odd/research-action-plan-v3` (obs 130, rev 3) + resumen de sesión (obs 131). El flujo research → brief ejecutor → publicación/marketing ya tiene su eslabón ejecutor con números reales de Gumroad y procedencia honesta. Para Fase 5, abrir feature doc propio desde el HEAD actual (`9bdc6b0`).
+**Resuelto (2026-12-20, feature `research-quality-leftovers`):** R3-002 early-stop adapter + T8 adapter duplicado removido (`3b174b1`); R4-001 polling sin error falso + R3-001 abort race (`9fbd191`); `use_data_connectors` default ON por decisión del usuario (`639a767`). Suites: agent 292/34/0, frontend build limpio.
+
+**Cómo retomar:** leer este md + `odd/tasks/research-quality-leftovers.md` + `odd/tasks/research-sellability-history.md` (cerrado) + memoria `odd/research-action-plan-v3` (obs 130, rev 3) + resumen de sesión (obs 131). Rama actual `feat/research-sellability-history`, HEAD tras los fixes de calidad. El flujo research → brief ejecutor → publicación/marketing ya tiene su eslabón ejecutor con números reales de Gumroad y procedencia honesta. Para Fase 5, abrir feature doc propio desde el HEAD actual.
