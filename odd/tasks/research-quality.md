@@ -47,7 +47,7 @@ Improvement block for turning the research pipeline into decision support for **
 - **B4 — Competition/saturation metric**: count and quality of similar existing products; high demand + low saturation is the buy signal.
 - **B5 — Anti-hallucination citation rule**: every claim must cite the evidence URL supporting it; the evaluator rejects uncited claims.
 - **B6 — Feedback loop on approve/reject**: persist the existing approve/reject endpoint decisions and re-weight the evaluator from them (rejected cases teach which niches/query templates fail).
-- **B7 — Multi-marketplace validation**: cross-check the same idea across 2+ marketplaces before recommending it.
+- **B7 — Multi-marketplace validation**: cross-check the same idea across 2+ marketplaces before recommending it. **DEFERRED** (registered in feature `research-sellability-history`, spec S6): live multi-marketplace validation beyond Gumroad is not feasible in this environment — Etsy is 403+captcha and Hotmart exposes no keyword search (both measured 2026-12-20), Gumroad is the only reachable commercial connector. The existing title-stem cross-check (`candidate_scoring.py`) stays as-is.
 - **B8 — Scored candidate history**: store scored candidates across research runs (builds on `research_executions`) to compare and track trends; the deepen-research button already points this way.
 - **B9 — Per-niche query generation in the worker**: query variations (ES/EN keywords, price/marketplace filters) instead of relying on a single query.
 
