@@ -9,6 +9,7 @@ from app.services.research.connectors.base import (
     make_evidence,
     utc_now_iso,
 )
+from app.services.research.connectors.gumroad import GumroadProvider
 from app.services.research.connectors.page_enrichment import PageEnrichmentProvider
 from app.services.research.connectors.trends import (
     TrendsProvider,
@@ -22,6 +23,7 @@ __all__ = [
     "make_evidence",
     "utc_now_iso",
     "PageEnrichmentProvider",
+    "GumroadProvider",
     "TrendsProvider",
     "WikipediaPageviewsProvider",
     "install_urllib3_retry_compat",

@@ -8,6 +8,7 @@ from app.graph.research.state import ResearchState
 from app.services.research.search_provider import ProviderError, get_search_provider
 from app.services.research.trailsearch_adapter import TrailSearchProviderError
 from app.services.research.connectors import (
+    GumroadProvider,
     PageEnrichmentProvider,
     TrendsProvider,
     WikipediaPageviewsProvider,
@@ -100,6 +101,7 @@ def _connector_providers():
         TrendsProvider(),
         WikipediaPageviewsProvider(),
         PageEnrichmentProvider(),
+        GumroadProvider(),
     )
 
 
