@@ -1,0 +1,11 @@
+# Root Docker Compose for the data-agent research stack.
+#
+# Aggregates the SearXNG search stack defined in agent/searxng-compose.yml
+# (db + redis + searxng). The backend and agent services run natively —
+# the repository carries no Dockerfile for them — so they are not declared
+# here; start them per their own runbooks (backend: uvicorn, agent: worker).
+#
+# Usage:  docker compose up -d          (from the repository root)
+# SearXNG is then reachable on http://localhost:8080 (per agent/searxng-compose.yml).
+include:
+  - agent/searxng-compose.yml
