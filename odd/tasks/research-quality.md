@@ -51,6 +51,18 @@ Improvement block for turning the research pipeline into decision support for **
 - **B8 — Scored candidate history**: store scored candidates across research runs (builds on `research_executions`) to compare and track trends; the deepen-research button already points this way.
 - **B9 — Per-niche query generation in the worker**: query variations (ES/EN keywords, price/marketplace filters) instead of relying on a single query.
 
+## Product-direction improvements v2 (registered 2026-12-20 — robustness analysis)
+
+Result of the robustness analysis of the research pipeline against the goal "research digital products → executor agent builds → human publishes/markets". Verdict: pipeline solid, evidence foundation thin (commercial signals mostly null from snippet scraping, confidence low, no feasibility dimension, no executor handoff). Priority order as presented to the user.
+
+- **R1 — Real data connectors** (AUTHORIZED 2026-12-20, in progress): Google Trends (pytrends + urllib3 compat shim, graceful degradation when Google blocks), Wikipedia Pageviews as demand-trend proxy, and structured page enrichment (fetch actual marketplace product pages, extract price/sales/reviews from full content instead of snippets). Environment findings: Google Trends 400 (blocked), Etsy 403, Gumroad discover client-rendered (Inertia), Wikipedia REST needs UA + valid title.
+- **R2 — Executor handoff brief**: a separate product-brief contract (problem, audience, features, stack, deliverables, acceptance criteria, marketing angle) the executor agent consumes. The missing link of the flow.
+- **R3 — Feasibility dimension**: buildability score (complexity, tooling, time) so candidates are actionable for the executor.
+- **R4 — Real economics model**: cost, margin, price tiers, break-even (replace crude price/50 margin factor).
+- **R5 — Honest confidence & provenance**: separate observed fact from inference; confidence set by the connector, not a default.
+- **R6 — Audience & channel signals**: where the audience is and how to distribute — feeds the marketing stage.
+- **R7 — Validation loop**: feed real post-publish sales back to refine research (closed loop).
+
 ## Log
 
 - **L1**: "robustizar y mejorar la calidad de investigacion" — user's original request (verbatim).
@@ -64,3 +76,4 @@ Improvement block for turning the research pipeline into decision support for **
 - **L9** (T5 done): Worker confidence ahora es scoring fino (no binario). Comunidad → `high` (señal más fuerte, se conserva); resto combina `search_score` de SearXNG + bonus `0.5` si `market`/`target_segment` aparece en `title`+`observation` (insensible a mayúsculas/acentos vía `_strip_accents`): `≥1.0 → high`, `≥0.5 → medium`, `<0.5 → low`. Helpers `_market_relevant` y `_confidence_level` en `worker.py`. TDD RED→GREEN: RED `assert 'medium' == 'high'` (binario no producía `high` ni `low`); GREEN worker 8 passed, agent suite 165 passed, 34 skipped. Contract `confidence` sigue `Literal[low,medium,high]` (`schemas/research.py:28`) y `evaluator.py` ya pondera `low`. Commit f7eb149.
 - **L10** (closure): Feature `research-quality` CERRADA el 2026-12-19. T1-T5 done y commiteadas (`be02fca`, `9641f5c`, `e72c03a`, `50e6c79`, `f7eb149`) en `feat/research-continuation`, sin push ni merge a main; `main`=`origin/main`=`919b820`, tag `v1.0` intacto. RDD assess sobre T5 (baseRef `50e6c79`, committedOnly): risk medium, reviewDue=false (under budget), writerSelfVerification stands. Slice total 365 líneas autoradas en 5 commits. Usuario decidió conservar los 5 commits para el próximo ciclo (posible v1.1) y registrar los pendientes por separado (ver sección "Pending next-cycle backlog"). No iniciar nuevas tareas.
 - **L11** (backlog registration, 2026-12-19): User request (verbatim): "guarda esas mejoras del punto 4 como un bloque de tareas a mejorar en el .md correspondiente, cuando tengas eso avisame" — referring to the product-selection improvement ideas discussed in session. Registered as section "Product-selection research backlog" (B1-B9). NOT authorized to start; each item opens its own feature when authorized.
+- **L12** (robustness analysis + R-block, 2026-12-20): User context (verbatim): "la idea es que data agent haga investigaciones sobre que productos digitales conviene crear y vender, luego pasarle la idea a otro agente ejecutor que lo realice y luego encargame de publicar y marketing". Analysis delivered: pipeline solid, evidence thin. User authorized (verbatim): "Bien actualiza el md correspondiente con estas mejoras, cuando termines estas autorizado para atacar el punto 1". Registered R1-R7 above; R1 authorized → feature `real-data-connectors`.
