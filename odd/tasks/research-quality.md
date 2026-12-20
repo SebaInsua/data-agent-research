@@ -63,6 +63,29 @@ Result of the robustness analysis of the research pipeline against the goal "res
 - **R6 — Audience & channel signals**: where the audience is and how to distribute — feeds the marketing stage.
 - **R7 — Validation loop**: feed real post-publish sales back to refine research (closed loop).
 
+## Action plan v3 (accepted 2026-12-20)
+
+Accepted by the user (verbatim in L13). Anti-bloat anchor: a result is **useful** only when it meets the acceptance criterion; when it does, we stop — no connectors added for their own sake.
+
+**Acceptance criterion (Fase 0):** for a given niche, research returns 3–5 ranked digital-product candidates, each with real competition evidence (how many, at what price, with what rating), a demand signal, a suggested price band, a sellability score, and a build/no-build recommendation with confidence + provenance marked (real vs derived vs degraded).
+
+**Source verdicts (measured 2026-12-20, live HTTP probes):**
+- **Gumroad — LIGHT, live-reachable.** No public API, but every page inlines JSON in the `data-page` attribute (Inertia). `/discover?query=<kw>` returns `props.search_results.products` with real `name`, `price_cents`, `currency_code`, `ratings{count,average}`, `seller`, `native_type`, `url`, plus `search_results.total` (competition count). Keyword-searchable, real numbers. Best fit.
+- **Hotmart — LIGHT-MEDIUM, market-level only.** `/en/marketplace` returns 200 with `__NEXT_DATA__` (Next.js) inlining real products (title, ownerName, totalReviews, productId, price). No exposed keyword search (`/search`,`/explore` 404; `/marketplace/<kw>` unfiltered). Market saturation yes; keyword needs their internal API (medium).
+- **Etsy — HEAVY/BLOCKED.** Search and listing both 403 + captcha. Only official API v3 (free key, listings/tags, no public sales). Excluded from scraping.
+
+**Phased plan (decision gates):**
+- **Fase 0** — Acceptance criterion (above). Gate: user confirms. Nothing built without it. ✓ accepted.
+- **Fase 1** — Gumroad `data-page` connector (real price/rating/count + competition total by keyword). Feature `gumroad-data-page`. Gate: returns real data (live-validatable — Gumroad is reachable here).
+- **Fase 2** — Hotmart market-level connector (`__NEXT_DATA__` parse; marketplace/bestSellers saturation). Gate: market-level saturation sufficient, or keyword needed (keyword = extra effort, out of scope unless explicitly requested).
+- **Fase 3** — Integrate real numbers into scoring with honest provenance (touches R5): null → real, confidence set by source.
+- **Fase 4** — Executor handoff brief (R2): the missing link of the flow.
+- **Fase 5** — (optional, only if 1–4 fall short): feasibility (R3), real economics (R4), validation loop (R7). Not built by default.
+
+**Explicit non-goals (anti-circularity):** no Etsy scraping; no paid search APIs unless demand-at-scale is a proven need; no Hotmart keyword (market-level only); no connectors that don't move the acceptance criterion.
+
+**Honest caveat:** Trends/Wikipedia/Etsy are not live-validatable in this sandbox (egress filtered). Gumroad IS reachable, so Fase 1 can be validated live here.
+
 ## Log
 
 - **L1**: "robustizar y mejorar la calidad de investigacion" — user's original request (verbatim).
@@ -77,3 +100,4 @@ Result of the robustness analysis of the research pipeline against the goal "res
 - **L10** (closure): Feature `research-quality` CERRADA el 2026-12-19. T1-T5 done y commiteadas (`be02fca`, `9641f5c`, `e72c03a`, `50e6c79`, `f7eb149`) en `feat/research-continuation`, sin push ni merge a main; `main`=`origin/main`=`919b820`, tag `v1.0` intacto. RDD assess sobre T5 (baseRef `50e6c79`, committedOnly): risk medium, reviewDue=false (under budget), writerSelfVerification stands. Slice total 365 líneas autoradas en 5 commits. Usuario decidió conservar los 5 commits para el próximo ciclo (posible v1.1) y registrar los pendientes por separado (ver sección "Pending next-cycle backlog"). No iniciar nuevas tareas.
 - **L11** (backlog registration, 2026-12-19): User request (verbatim): "guarda esas mejoras del punto 4 como un bloque de tareas a mejorar en el .md correspondiente, cuando tengas eso avisame" — referring to the product-selection improvement ideas discussed in session. Registered as section "Product-selection research backlog" (B1-B9). NOT authorized to start; each item opens its own feature when authorized.
 - **L12** (robustness analysis + R-block, 2026-12-20): User context (verbatim): "la idea es que data agent haga investigaciones sobre que productos digitales conviene crear y vender, luego pasarle la idea a otro agente ejecutor que lo realice y luego encargame de publicar y marketing". Analysis delivered: pipeline solid, evidence thin. User authorized (verbatim): "Bien actualiza el md correspondiente con estas mejoras, cuando termines estas autorizado para atacar el punto 1". Registered R1-R7 above; R1 authorized → feature `real-data-connectors`.
+- **L13** (action plan v3 accepted + Fase 1 authorized, 2026-12-20): User asked honestly whether Gumroad + existing + Hotmart-partial yields a useful result, then requested a robust action plan before developing ("no quiero agregar por agregar cosas y dar vueltas"). Verdict: useful for a ranked shortlist + price/angle decision, NOT decision-grade sales volume. Measured Etsy (403+captcha, heavy/blocked), Hotmart (`__NEXT_DATA__` inline real products, light-medium, no keyword search), Gumroad (`data-page` inline JSON at `/discover?query=`, light, keyword-searchable, live-reachable). User accepted the plan terms (verbatim): "Bien acepto los terminos me parece correcto para empezar, actualiza el md y estas autorizado para implementar la fase 1". Fase 1 → feature `gumroad-data-page`.
