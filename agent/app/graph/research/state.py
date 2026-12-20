@@ -37,6 +37,7 @@ class ResearchState(TypedDict, total=False):
     geography: str | None
     language: str
     max_results_per_query: int
+    use_data_connectors: bool
     prior_research: dict[str, Any] | None
     prior_decisions: list[dict[str, Any]] | None
     research_plan: list[dict[str, Any]]

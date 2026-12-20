@@ -15,6 +15,7 @@ class ResearchRequest(BaseModel):
     geography: str | None = Field(default=None, max_length=120)
     language: str = "es"
     max_results_per_query: int = Field(default=5, ge=1, le=10)
+    use_data_connectors: bool = Field(default=False, description="Activar conectores de datos reales (Gumroad, etc.)")
 
 
 
@@ -121,6 +122,7 @@ class ResearchExecutionRequest(BaseModel):
     geography: Optional[str] = Field(None, max_length=120)
     language: str = "es"
     max_results_per_query: int = Field(5, ge=1, le=10)
+    use_data_connectors: bool = Field(False, description="Activar conectores de datos reales (Gumroad, etc.)")
 
 
 class ResearchExecutionResponse(BaseModel):

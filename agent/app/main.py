@@ -117,6 +117,7 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         'max_results_per_query',  # optional, default 5
         'prior_research',        # optional continuation context (dict | None)
         'prior_decisions',       # optional prior decisions for evaluator re-weighting (list[dict])
+        'use_data_connectors',   # optional: activate real-data connectors (Gumroad, etc.)
     }
     
     CONTRACT_ENVELOPE_FIELDS = {
