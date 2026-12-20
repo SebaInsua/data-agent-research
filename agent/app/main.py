@@ -91,6 +91,8 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
           continuation runs ([{"marketplace": str, "title_stem": str,
           "outcome_sales": int | None, "outcome_revenue": float | None,
           "recorded_at": str | None}], newest-first, capped at 20)
+        - research_type (optional): str — "market_validation" (default) or
+          "niche_discovery"; any other value is rejected fail-closed
 
     EXCLUDED fields (contract envelope metadata):
         - contract_version: API contract version metadata
@@ -124,7 +126,11 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         'prior_decisions',       # optional prior decisions for evaluator re-weighting (list[dict])
         'validation_outcomes',   # optional real post-publish validation outcomes for evaluator annotation (list[dict])
         'use_data_connectors',   # optional: activate real-data connectors (Gumroad, etc.)
+        'research_type',         # optional: "market_validation" (default) or "niche_discovery"
     }
+
+    # Valid values for the research_type discriminator (schemas/research.py).
+    VALID_RESEARCH_TYPES = ('market_validation', 'niche_discovery')
     
     CONTRACT_ENVELOPE_FIELDS = {
         'contract_version',
@@ -162,11 +168,24 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         error_msg = f"Missing required research domain fields: {missing_required}"
         print(f"[ERROR] {error_msg}")
         raise ValueError(error_msg)
-    
+
+    # Fail closed on an invalid research_type value (known field, unknown value)
+    research_type = mapped_state.get('research_type')
+    if research_type is not None and research_type not in VALID_RESEARCH_TYPES:
+        error_msg = (
+            f"Invalid research_type in request_body: {research_type!r}; "
+            f"valid values are: {VALID_RESEARCH_TYPES}"
+        )
+        print(f"[ERROR] {error_msg}")
+        raise ValueError(error_msg)
+
     # Contract-v1 maps the raw request body directly, which bypasses pydantic
     # field defaults. Apply the research schema's default so real-data connectors
     # (Gumroad, Google Trends) run unless the caller explicitly disables them.
     mapped_state.setdefault("use_data_connectors", True)
+    # Apply the schema default for the research_type discriminator (S4): absent
+    # field keeps today's market_validation behavior byte-for-byte.
+    mapped_state.setdefault("research_type", "market_validation")
 
     print(f"[INFO] Mapped request_body to ResearchState: {len(mapped_state)} domain fields included; keys={list(mapped_state.keys())}")
     

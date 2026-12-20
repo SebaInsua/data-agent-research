@@ -1,5 +1,6 @@
 
 from app.graph.research.state import ResearchState
+from app.schemas.research import RESEARCH_AREAS
 
 
 def _content_key(item: dict) -> str:
@@ -29,7 +30,10 @@ def aggregate_evidence(state: ResearchState) -> dict:
     evidence = list(unique.values())
     limitations = []
 
-    for area in ("demand", "competitors", "problems"):
+    research_type = state.get("research_type") or "market_validation"
+    areas = RESEARCH_AREAS.get(research_type, RESEARCH_AREAS["market_validation"])
+
+    for area in areas:
         count = sum(
             1 for item in evidence
             if item.get("area") == area

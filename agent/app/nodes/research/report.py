@@ -1,6 +1,113 @@
 
 from app.graph.research.state import ResearchState
+from app.nodes.research.candidate_scoring import (
+    demand_signals,
+    rank_candidates,
+    saturation,
+)
+from app.schemas.research import RESEARCH_AREAS
 from app.services.research.executor_brief import build_executor_brief
+
+
+# Niche ranking (niche_discovery / S1): keep the top-N niches by
+# sellability/profitability. Niches without commercial evidence are ranked on
+# evidence support only and capped below the sellability range (no sales are
+# ever fabricated).
+NICHE_RANKING_TOP_N = 5
+EVIDENCE_SUPPORT_CAP = 4.0
+
+
+def _attributed_evidence(evidence, tasks):
+    """Evidence items produced by one niche's tasks.
+
+    The worker tags every item with search_query = str(task["queries"]), so
+    exact list-repr equality attributes search evidence to its niche task.
+    Connector items carry no search_query and stay market-level (unattributed).
+    """
+    query_strings = {str(task["queries"]) for task in tasks}
+    if not query_strings:
+        return []
+    return [
+        item for item in evidence
+        if item.get("search_query") in query_strings
+    ]
+
+
+def _build_niche_ranking(state):
+    """Rank candidate niches by sellability/profitability (reuses candidate_scoring).
+
+    Per niche: demand and competition signals, price/economics from the best
+    commercial candidate, and one suggested digital product from the catalog.
+    Deterministic: sorted by score desc, then niche name asc.
+    """
+    catalog = state.get("niche_catalog") or []
+    plan = state.get("research_plan") or []
+    evidence = state.get("evidence", [])
+
+    tasks_by_niche = {}
+    for task in plan:
+        niche = task.get("niche")
+        if niche:
+            tasks_by_niche.setdefault(niche, []).append(task)
+
+    entries = []
+    for entry in catalog:
+        niche = entry["niche"]
+        items = _attributed_evidence(evidence, tasks_by_niche.get(niche, []))
+
+        saturation_result = saturation(items)
+        demand_signal = demand_signals(items)
+        candidates = rank_candidates(items)
+        best = candidates[0] if candidates else None
+
+        demand_count = sum(
+            1 for item in items if item.get("area") == "demand"
+        )
+        commercial_count = sum(
+            1 for item in items if item.get("area") == "commercial"
+        )
+
+        if best is not None:
+            # Reused composite sellability from candidate_scoring (0-10).
+            score = best["sellability"]
+            score_basis = "sellability"
+        else:
+            # No commercial evidence: rank on evidence support only, capped
+            # (nothing about sales is fabricated).
+            score = min(
+                EVIDENCE_SUPPORT_CAP,
+                round(demand_count * 1.0 + commercial_count * 2.0, 1),
+            )
+            score_basis = "evidence_support"
+
+        entries.append({
+            "rank": 0,
+            "niche": niche,
+            "score": score,
+            "score_basis": score_basis,
+            "suggested_product": entry.get("suggested_product"),
+            "demand": {
+                "evidence_count": demand_count,
+                "signal": demand_signal,
+            },
+            "competition": {
+                "evidence_count": sum(
+                    1 for item in items if item.get("area") == "competition"
+                ),
+                "competition_index": saturation_result["competition_index"],
+                "saturation_level": saturation_result["saturation_level"],
+            },
+            "price": best["price"] if best else None,
+            "currency": best["currency"] if best else None,
+            "economics": best["economics"] if best else None,
+            "evidence_count": len(items),
+        })
+
+    entries.sort(key=lambda item: (-item["score"], item["niche"]))
+    top = entries[:NICHE_RANKING_TOP_N]
+    for rank, entry in enumerate(top, start=1):
+        entry["rank"] = rank
+    return top
 
 
 def generate_report(state: ResearchState) -> dict:
@@ -9,7 +116,8 @@ def generate_report(state: ResearchState) -> dict:
     limitations = list(state.get("limitations", []))
     discarded = state.get("discarded", {})
 
-    areas = ("demand", "competitors", "problems")
+    research_type = state.get("research_type") or "market_validation"
+    areas = RESEARCH_AREAS.get(research_type, RESEARCH_AREAS["market_validation"])
 
     missing_areas = [
         area for area in areas
@@ -59,6 +167,23 @@ def generate_report(state: ResearchState) -> dict:
             "Los resultados requieren validación comercial."
         )
 
+    # Niche discovery (S1, additive): ranked niche opportunities computed
+    # before the report dict so an honesty limitation lands in limitations.
+    # Only for research_type == "niche_discovery" (S4: market_validation
+    # reports keep their exact pre-change keys).
+    niche_ranking = None
+    if research_type == "niche_discovery":
+        niche_ranking = _build_niche_ranking(state)
+        without_commercial = [
+            entry["niche"] for entry in niche_ranking
+            if entry["score_basis"] != "sellability"
+        ]
+        if without_commercial:
+            limitations.append(
+                "Nichos sin evidencia comercial rankeados por soporte de "
+                "evidencia (sin ventas observadas)."
+            )
+
     report = {
         "research_id": state["research_id"],
         "market": state["market"],
@@ -80,6 +205,9 @@ def generate_report(state: ResearchState) -> dict:
     # candidates and measured evidence. Lives inside the report dict; no new
     # state key (avoids the LangGraph undeclared-key drop).
     report["executor_brief"] = build_executor_brief(report)
+
+    if niche_ranking is not None:
+        report["niche_ranking"] = niche_ranking
 
     prior = state.get("prior_research")
     if prior:

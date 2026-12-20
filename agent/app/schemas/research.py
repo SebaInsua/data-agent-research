@@ -3,7 +3,18 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, HttpUrl
 
 
-ResearchArea = Literal["demand", "competitors", "problems"]
+ResearchType = Literal["market_validation", "niche_discovery"]
+
+# Generalized area vocabulary (niche discovery): market_validation keeps the
+# existing areas untouched; niche_discovery shares "demand" and adds
+# "competition" and "commercial" so niche evidence flows through the
+# evaluator/aggregator/report without renaming existing areas.
+ResearchArea = Literal["demand", "competitors", "problems", "competition", "commercial"]
+
+RESEARCH_AREAS = {
+    "market_validation": ("demand", "competitors", "problems"),
+    "niche_discovery": ("demand", "competition", "commercial"),
+}
 
 
 class ResearchRequest(BaseModel):
@@ -16,6 +27,10 @@ class ResearchRequest(BaseModel):
     language: str = "es"
     max_results_per_query: int = Field(default=5, ge=1, le=10)
     use_data_connectors: bool = Field(default=True, description="Activar conectores de datos reales (Gumroad, etc.); ON por default")
+    research_type: ResearchType = Field(
+        default="market_validation",
+        description="Tipo de investigación: validación de mercado (default) o descubrimiento de nichos",
+    )
 
 
 
@@ -89,6 +104,25 @@ class Candidate(BaseModel):
     )
 
 
+class NicheOpportunity(BaseModel):
+    """One ranked niche for niche_discovery reports (additive, S1).
+
+    Score reuses candidate_scoring: sellability when commercial evidence
+    exists, otherwise an evidence-support score (no sales fabricated).
+    """
+    rank: int = Field(ge=1)
+    niche: str
+    score: float = Field(ge=0, le=10)
+    score_basis: Literal["sellability", "evidence_support"] = "evidence_support"
+    suggested_product: str
+    demand: dict[str, Any] = Field(default_factory=dict)
+    competition: dict[str, Any] = Field(default_factory=dict)
+    price: float | None = None
+    currency: str | None = None
+    economics: dict[str, Any] | None = None
+    evidence_count: int = Field(ge=0)
+
+
 class ResearchReport(BaseModel):
     research_id: str
     market: str
@@ -107,6 +141,12 @@ class ResearchReport(BaseModel):
     # existing serialization valid.
     executor_brief: dict[str, Any] | None = Field(
         default=None, description="Brief estructurado para el agente ejecutor"
+    )
+    # Additive (niche discovery / S1): ranked niche opportunities; only present
+    # for research_type == "niche_discovery". Default None keeps existing
+    # serialization valid (S4).
+    niche_ranking: list[NicheOpportunity] | None = Field(
+        default=None, description="Nichos rankeados por sellabilidad/rentabilidad (solo modo niche_discovery)"
     )
 
 
@@ -139,6 +179,10 @@ class ResearchExecutionRequest(BaseModel):
     language: str = "es"
     max_results_per_query: int = Field(5, ge=1, le=10)
     use_data_connectors: bool = Field(True, description="Activar conectores de datos reales (Gumroad, etc.); ON por default")
+    research_type: ResearchType = Field(
+        "market_validation",
+        description="Tipo de investigación: validación de mercado (default) o descubrimiento de nichos",
+    )
 
 
 class ResearchExecutionResponse(BaseModel):

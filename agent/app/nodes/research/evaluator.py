@@ -15,6 +15,14 @@ AREAS = {
     "problemas": "problems",
 }
 
+# Generalized area vocabulary for niche_discovery (additive; market_validation
+# keeps AREAS untouched — existing areas are not renamed).
+NICHE_AREAS = {
+    "demanda": "demand",
+    "competencia": "competition",
+    "comercial": "commercial",
+}
+
 CONFIDENCE_WEIGHTS = {
     "high": 1.0,
     "medium": 0.6,
@@ -203,7 +211,13 @@ def evaluate_opportunity(state: ResearchState) -> dict:
     # (finding_text, backing_urls) per finding; None backing = absence finding.
     claims = []
 
-    for criterion, area in AREAS.items():
+    area_criteria = (
+        NICHE_AREAS
+        if (state.get("research_type") or "market_validation") == "niche_discovery"
+        else AREAS
+    )
+
+    for criterion, area in area_criteria.items():
         items = [
             item for item in evidence
             if item.get("area") == area

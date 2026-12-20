@@ -2,6 +2,111 @@
 from app.graph.research.state import ResearchState
 
 
+# ---------------------------------------------------------------------------
+# Niche discovery (T1 / S1, S3)
+# ---------------------------------------------------------------------------
+# Chosen niche-generation approach: a deterministic seed catalog of digital
+# product niches plus search-based extraction. Rationale: app.services.llm_service
+# is not wired into the research graph (only the legacy plan_node graph uses it),
+# and its call_model blocks up to 120s against a remote Ollama host, raising
+# ServiceUnavailableError when unreachable — not viable inside the deterministic
+# planner/worker pipeline of the durable research graph. The catalog below is the
+# agent's autonomous candidate generation (cap ~6-8): one job investigates every
+# candidate niche across demand, competition/saturation, and commercial evidence
+# (S3: no manual per-niche research). The use_data_connectors path is untouched:
+# connectors run per worker task off the same state flags as market_validation.
+
+NICHE_DISCOVERY_AREAS = ("demand", "competition", "commercial")
+
+NICHE_CATALOG = [
+    {
+        "niche": "plantillas de Canva para redes sociales",
+        "suggested_product": "Pack de 50 plantillas editables de Canva para emprendedores",
+    },
+    {
+        "niche": "presupuestos y facturas para freelancers",
+        "suggested_product": "Plantilla de presupuesto y factura para freelance (Notion/Google Sheets)",
+    },
+    {
+        "niche": "calendarios de contenidos para redes sociales",
+        "suggested_product": "Calendario editorial de 90 días en Notion para creadores de contenido",
+    },
+    {
+        "niche": "currículums y cartas de presentación",
+        "suggested_product": "Plantilla de CV optimizada para ATS en Figma",
+    },
+    {
+        "niche": "checklists y procesos operativos para microempresas",
+        "suggested_product": "Pack de SOP y checklists operativos para microempresas",
+    },
+    {
+        "niche": "productividad y finanzas para emprendedores",
+        "suggested_product": "Planificador anual y dashboard de negocio en Google Sheets",
+    },
+    {
+        "niche": "guías y ebooks para vender productos digitales",
+        "suggested_product": "Ebook paso a paso: vender tus productos digitales por primera vez",
+    },
+]
+
+
+def _niche_area_queries(
+    niche: str, area: str, market: str, geography: str, language_context: str
+) -> list[str]:
+    """Deterministic per-niche queries for one research dimension.
+
+    demand: demand/trends intent. competition: saturation/seller-count and
+    bestseller coverage. commercial: sales/price evidence on marketplaces
+    (Gumroad included so connector-adjacent evidence still flows).
+    """
+    quoted = f'"{niche}"'
+    if area == "demand":
+        return [
+            f'{quoted} demanda búsquedas tendencias compradores {geography} {language_context}',
+            f'Google Trends {quoted} interés de búsqueda {geography}',
+        ]
+    if area == "competition":
+        return [
+            f'{quoted} competencia saturación cantidad de vendedores {geography}',
+            f'{quoted} más vendidos best sellers marketplaces {geography}',
+        ]
+    # commercial: sales/prices (S1).
+    return [
+        f'site:gumroad.com {quoted} precio ventas {geography}',
+        f'{quoted} "{market}" producto digital precio ventas comisiones {geography}',
+        f'{quoted} ebook OR plantilla OR curso precio {geography}',
+    ]
+
+
+def _build_niche_discovery_plan(state: ResearchState) -> dict:
+    """One job, zero manual per-niche research (S3): one task per
+    (candidate niche x area) so each worker's evidence is attributable to a
+    niche (the worker tags search_query = str(task["queries"]))."""
+    market = state["market"]
+    geography = state.get("geography") or "Argentina"
+    language = state.get("language") or "es"
+    language_context = "en español" if language.startswith("es") else "in English"
+
+    catalog = [dict(entry) for entry in NICHE_CATALOG]
+    plan = []
+    for entry in catalog:
+        niche = entry["niche"]
+        for area in NICHE_DISCOVERY_AREAS:
+            plan.append({
+                "area": area,
+                "niche": niche,
+                "queries": _niche_area_queries(
+                    niche, area, market, geography, language_context
+                ),
+            })
+
+    return {
+        "research_plan": plan,
+        "status": "researching",
+        "niche_catalog": catalog,
+    }
+
+
 def _build_variations(area: str, market: str, segment: str | None, geography: str) -> list[str]:
     """Deterministic query variations so one research run does not rely on a
     single phrasing (spec S2/B9). At most 2 per area, appended after the
@@ -41,6 +146,9 @@ def _build_demand_signal_queries(market: str, geography: str) -> list[str]:
 
 
 def build_research_plan(state: ResearchState) -> dict:
+    if (state.get("research_type") or "market_validation") == "niche_discovery":
+        return _build_niche_discovery_plan(state)
+
     market = state["market"]
     segment = state["target_segment"]
     geography = state.get("geography") or "Argentina"

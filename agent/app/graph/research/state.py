@@ -38,6 +38,8 @@ class ResearchState(TypedDict, total=False):
     language: str
     max_results_per_query: int
     use_data_connectors: bool
+    research_type: str
+    niche_catalog: list[dict[str, Any]]
     prior_research: dict[str, Any] | None
     prior_decisions: list[dict[str, Any]] | None
     validation_outcomes: list[dict[str, Any]] | None
