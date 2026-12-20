@@ -23,6 +23,14 @@ _PROVIDER = get_search_provider()
 
 # Constants for source classification
 COMMUNITY_DOMAINS = ("reddit.com", "twitter.com", "facebook.com", "linkedin.com")
+# Social/profile/podcast domains that yield low-signal noise (a single post, a
+# personal profile, or a podcast feed) instead of market evidence (S1). Matched
+# as exact host or host suffix so a short entry like "x.com" never flags an
+# unrelated host such as "fox.com".
+SOCIAL_NOISE_DOMAINS = (
+    "linkedin.com", "twitter.com", "x.com", "instagram.com",
+    "facebook.com", "tiktok.com", "substack.com",
+)
 # Bestseller markers in path/query for demand-signal tagging (B2/S1), matched
 # case/accent-insensitive via _strip_accents.
 DEMAND_SIGNAL_MARKERS = (
@@ -52,11 +60,23 @@ def _is_demand_signal_url(url: str) -> bool:
     return any(marker in haystack for marker in DEMAND_SIGNAL_MARKERS)
 
 
+def _is_noise_domain(domain: str) -> bool:
+    """Return True for social/profile/podcast domains that yield low-signal
+    noise (a single post, a personal profile, or a podcast feed) instead of
+    market evidence (S1). Matched as exact host or host suffix so a short entry
+    like "x.com" never flags an unrelated host such as "fox.com"."""
+    d = (domain or "").lower()
+    return any(d == bad or d.endswith("." + bad) for bad in SOCIAL_NOISE_DOMAINS)
+
+
 def _is_geo_relevant(text: str, geography: str | None) -> bool:
-    """Return True when the target geography is mentioned in the evidence text."""
+    """Return True when the target geography is mentioned as a whole word in the
+    evidence text. Word-boundary matching avoids tagging a larger word that
+    merely contains the geography name as a substring (S4)."""
     if not geography:
         return False
-    return _strip_accents(geography) in _strip_accents(text)
+    pattern = r"\b" + re.escape(_strip_accents(geography)) + r"\b"
+    return re.search(pattern, _strip_accents(text)) is not None
 
 
 def _market_relevant(text: str, market: str | None, target_segment: str | None) -> bool:
@@ -200,6 +220,10 @@ async def research_worker(state: ResearchState) -> dict:
         
         domain = urlparse(url).hostname or ""
         if not domain:
+            continue
+
+        # S1: drop social/profile/podcast noise before it becomes evidence.
+        if _is_noise_domain(domain):
             continue
         
         normalized_url = url.lower().strip("/").split("?")[0]
