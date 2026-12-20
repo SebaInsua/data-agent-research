@@ -292,6 +292,74 @@ def test_worker_confidence_combines_score_and_market_relevance(monkeypatch):
     assert by_url["https://ejemplo.com/blog"] == "low"
 
 
+def test_worker_evidence_carries_source_metadata_and_published_date(monkeypatch):
+    """S1: evidence items pass through commercial metadata and published_date."""
+
+    class MockProvider:
+        async def search(self, queries, max_results=5):
+            return [{
+                "url": "https://example.gumroad.com/l/curso-notion",
+                "title": "Curso de Notion",
+                "body": "Curso de Notion por 25 dolares con 1200 sales y 85 reviews en la plataforma Gumroad.",
+                "score": 0.9,
+                "published_date": "2024-05-01",
+                "commercial": {
+                    "marketplace": "Gumroad",
+                    "price": 25.0,
+                    "currency": "$",
+                    "sales_count": 1200,
+                    "reviews_count": 85,
+                },
+            }]
+
+    from app.nodes.research import worker as worker_module
+    monkeypatch.setattr(worker_module, "_PROVIDER", MockProvider())
+
+    result = asyncio.run(research_worker({
+        "current_task": {"area": "demand", "queries": ["curso notion"]},
+        "market": None,
+        "target_segment": None,
+    }))
+
+    assert len(result["evidence"]) == 1
+    evidence = result["evidence"][0]
+    assert evidence["source_metadata"] == {
+        "marketplace": "Gumroad",
+        "price": 25.0,
+        "currency": "$",
+        "sales_count": 1200,
+        "reviews_count": 85,
+    }
+    assert evidence["published_date"] == "2024-05-01"
+
+
+def test_worker_evidence_source_metadata_none_when_commercial_absent(monkeypatch):
+    """S1: when provider items have no 'commercial' key, source_metadata is None."""
+
+    class MockProvider:
+        async def search(self, queries, max_results=5):
+            return [{
+                "url": "https://ejemplo.com/articulo",
+                "title": "Articulo generico",
+                "body": "Contenido generico sin datos comerciales ni fecha de publicacion asociada.",
+                "score": 0.5,
+            }]
+
+    from app.nodes.research import worker as worker_module
+    monkeypatch.setattr(worker_module, "_PROVIDER", MockProvider())
+
+    result = asyncio.run(research_worker({
+        "current_task": {"area": "demand", "queries": ["test"]},
+        "market": None,
+        "target_segment": None,
+    }))
+
+    assert len(result["evidence"]) == 1
+    evidence = result["evidence"][0]
+    assert evidence["source_metadata"] is None
+    assert evidence["published_date"] is None
+
+
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v"])

@@ -194,6 +194,8 @@ async def research_worker(state: ResearchState) -> dict:
             "evidence_type": "search_result",
             "search_query": str(task["queries"]),
             "search_score": item.get("score"),
+            "source_metadata": item.get("commercial"),
+            "published_date": item.get("published_date"),
         })
 
     # Return evidence with consistent filtering (same threshold as above)

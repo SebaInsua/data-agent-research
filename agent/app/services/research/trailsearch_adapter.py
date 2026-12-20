@@ -4,6 +4,8 @@ import json
 
 import httpx
 
+from app.services.research.commercial_extraction import extract_commercial_info
+
 # Retry/backoff for SearXNG failures. Any failure of the search request (HTTP
 # errors, timeouts, transport errors, or infrastructure errors such as a closed
 # client or event loop) is treated as a provider outage and retried. Empty
@@ -96,12 +98,14 @@ class TrailSearchAdapter:
                     continue
                 seen_urls.add(url)
 
+                content_full = str(item.get("content", ""))
                 results.append({
                     "url": url,
                     "title": title[:200],
-                    "body": str(item.get("content", ""))[:500],
+                    "body": content_full[:500],
                     "score": item.get("score"),
                     "published_date": item.get("publishedDate"),
+                    "commercial": extract_commercial_info(content_full, url),
                 })
 
             return results, seen_urls

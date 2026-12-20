@@ -166,3 +166,73 @@ def test_search_retries_on_empty_results(fast_backoff):
     assert adapter.client.calls == 2
     assert len(results) >= 1
 
+
+# --- commercial extraction on parsed results (S1 / B1) ---
+_GUMROAD_RESULT_JSON = _json.dumps({
+    "query": "curso notion",
+    "results": [
+        {
+            "url": "https://example.gumroad.com/l/curso-notion",
+            "title": "Curso de Notion - guia completa",
+            "content": "Aprende Notion desde cero. Este producto cuesta $25 y ya tiene 1,200 sales y 85 reviews en Gumroad.",
+            "score": 0.9,
+            "publishedDate": "2024-05-01",
+            "engine": "bing",
+        }
+    ],
+    "unresponsive_engines": [],
+})
+
+
+def test_parse_search_response_attaches_commercial_metadata(fast_backoff):
+    """S1: parsed results carry a 'commercial' dict extracted from full content."""
+    script = [_FakeResponse(200, _GUMROAD_RESULT_JSON)]
+    adapter = _adapter_with(script)
+    results = _asyncio.run(adapter.search("curso notion"))
+    assert len(results) == 1
+    result = results[0]
+    assert "commercial" in result, "parsed result must include 'commercial' key"
+    assert result["commercial"] == {
+        "marketplace": "Gumroad",
+        "price": 25.0,
+        "currency": "$",
+        "sales_count": 1200,
+        "reviews_count": 85,
+    }
+
+
+def test_parse_search_response_preserves_existing_keys(fast_backoff):
+    """S1: existing keys (url, title, body, score, published_date) stay unchanged."""
+    script = [_FakeResponse(200, _GUMROAD_RESULT_JSON)]
+    adapter = _adapter_with(script)
+    results = _asyncio.run(adapter.search("curso notion"))
+    result = results[0]
+    assert result["url"] == "https://example.gumroad.com/l/curso-notion"
+    assert result["title"] == "Curso de Notion - guia completa"
+    assert result["body"].startswith("Aprende Notion desde cero.")
+    assert result["score"] == 0.9
+    assert result["published_date"] == "2024-05-01"
+
+
+def test_parse_search_response_unknown_marketplace_yields_none_commercial_fields(fast_backoff):
+    """S1: unknown host -> marketplace None; missing counts -> None."""
+    payload = _json.dumps({
+        "results": [
+            {
+                "url": "https://blog.generico.com/post",
+                "title": "Post generico sobre cursos online",
+                "content": "Un articulo sin precios ni ventas relevantes para el producto.",
+                "score": 0.5,
+            }
+        ]
+    })
+    script = [_FakeResponse(200, payload)]
+    adapter = _adapter_with(script)
+    results = _asyncio.run(adapter.search("cursos"))
+    commercial = results[0]["commercial"]
+    assert commercial["marketplace"] is None
+    assert commercial["price"] is None
+    assert commercial["currency"] is None
+    assert commercial["sales_count"] is None
+    assert commercial["reviews_count"] is None
+
