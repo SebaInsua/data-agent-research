@@ -119,7 +119,7 @@ Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido). Rama act
 
 **Pendiente (decisiones/listas del usuario; no avanzar sin OK):**
 1. **Delivery**: decisión del usuario (2026-12-20): **no pushear nada por ahora** — acumular mejoras y limpieza y subir una v1 directa después. Ramas `feat/repo-hygiene` y `feat/research-sellability-history` quedan locales; `main`=`origin/main`=`919b820`, tag `v1.0` intacto.
-2. **Migración 004**: el usuario la aplicó manualmente vía psql (2026-12-20); falta confirmar la tabla con un query de verificación.
+2. **Migración 004**: RESUELTA y verificada (2026-12-20). El usuario la aplicó vía psql y el query de verificación imprimió `research_candidates`. Dato clave: el runtime del backend usa `DATABASE_URL` (`backend/app/core/database.py`); `BACKEND_DATABASE_URL` es solo nomenclatura de la doc de migraciones. La tabla quedó en la base correcta desde el primer intento; no hubo tabla huérfana.
 3. **WIP sin commitear**: `.pi/extensions/hermes-worker/` (~488 líneas) + `README.md` (decisión del usuario).
 4. **Fase 5 opcional** (NO iniciada, anti-bloat): R3 factibilidad, R4 economía real, R6 audiencia/canal, R7 validación. Solo si se quiere economía decision-grade (Gumroad no da ventas).
 5. **SearXNG local**: la instancia :8081 devuelve resultados irrelevantes para algunas queries (medido 2026-12-20: query de freelancers argentina → resultados de Walmart); :8080 no sirve /search. Revisar configuración de engines antes de probes geográficos o corridas reales.
