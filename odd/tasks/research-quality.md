@@ -118,7 +118,7 @@ Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido). Rama act
 - **Fase 2** Hotmart gratis descartada (medido en vivo, no construir).
 
 **Pendiente (decisiones/listas del usuario; no avanzar sin OK):**
-1. **Delivery**: merge / squash / PR de las ramas `feat/repo-hygiene` y `feat/research-sellability-history` (decisión del usuario).
+1. **Delivery**: decisión del usuario (2026-12-20): **no pushear nada por ahora** — acumular mejoras y limpieza y subir una v1 directa después. Ramas `feat/repo-hygiene` y `feat/research-sellability-history` quedan locales; `main`=`origin/main`=`919b820`, tag `v1.0` intacto.
 2. **Migración 004**: el usuario la aplicó manualmente vía psql (2026-12-20); falta confirmar la tabla con un query de verificación.
 3. **WIP sin commitear**: `.pi/extensions/hermes-worker/` (~488 líneas) + `README.md` (decisión del usuario).
 4. **Fase 5 opcional** (NO iniciada, anti-bloat): R3 factibilidad, R4 economía real, R6 audiencia/canal, R7 validación. Solo si se quiere economía decision-grade (Gumroad no da ventas).
