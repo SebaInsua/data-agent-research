@@ -51,3 +51,44 @@ def test_execution_request_accepts_use_data_connectors():
         use_data_connectors=True,
     )
     assert req.use_data_connectors is True
+
+
+def test_execution_mapping_applies_use_data_connectors_default():
+    """The contract-v1 execution path maps the raw request body directly, which
+    bypasses pydantic field defaults. It must still apply the research schema's
+    default so real-data connectors run unless the caller explicitly disables
+    them (use_data_connectors=false)."""
+    from app.main import _map_request_body_to_research_state
+
+    body = {
+        "contract_version": "1.0",
+        "job_id": "j",
+        "attempt_id": "a",
+        "execution_id": "e",
+        "deadline_at": "2026-12-20T00:00:00Z",
+        "market": "plantillas de notion",
+        "target_segment": "freelancers",
+        "objective": "encontrar demanda",
+    }
+    state = _map_request_body_to_research_state(body)
+    assert state["use_data_connectors"] is True
+
+
+def test_execution_mapping_respects_explicit_false():
+    """An explicit use_data_connectors=false in the body must be honored (the
+    schema default only fills an absent field)."""
+    from app.main import _map_request_body_to_research_state
+
+    body = {
+        "contract_version": "1.0",
+        "job_id": "j",
+        "attempt_id": "a",
+        "execution_id": "e",
+        "deadline_at": "2026-12-20T00:00:00Z",
+        "market": "plantillas de notion",
+        "target_segment": "freelancers",
+        "objective": "encontrar demanda",
+        "use_data_connectors": False,
+    }
+    state = _map_request_body_to_research_state(body)
+    assert state["use_data_connectors"] is False

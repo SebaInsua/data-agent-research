@@ -163,6 +163,11 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         print(f"[ERROR] {error_msg}")
         raise ValueError(error_msg)
     
+    # Contract-v1 maps the raw request body directly, which bypasses pydantic
+    # field defaults. Apply the research schema's default so real-data connectors
+    # (Gumroad, Google Trends) run unless the caller explicitly disables them.
+    mapped_state.setdefault("use_data_connectors", True)
+
     print(f"[INFO] Mapped request_body to ResearchState: {len(mapped_state)} domain fields included; keys={list(mapped_state.keys())}")
     
     return mapped_state
