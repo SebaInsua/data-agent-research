@@ -45,6 +45,7 @@ class ResearchState(TypedDict, total=False):
     discarded: Annotated[dict[str, int], merge_counts]
     scores: list[dict[str, Any]]
     findings: list[str]
+    candidates: list[dict[str, Any]]
     limitations: list[str]
     report: dict[str, Any]
     status: str

@@ -53,6 +53,22 @@ class ResearchScore(BaseModel):
     evidence_count: int = Field(ge=0)
 
 
+class Candidate(BaseModel):
+    """Sellable candidate product derived from commercial evidence (B3/B4).
+
+    Additive to the report contract: all fields optional or defaulted where
+    data may be missing.
+    """
+    marketplace: str
+    title_stem: str
+    price: float | None = None
+    currency: str | None = None
+    sales_count: int | None = None
+    reviews_count: int | None = None
+    sellability: float = Field(ge=0, le=10)
+    evidence_urls: list[str] = Field(default_factory=list)
+
+
 class ResearchReport(BaseModel):
     research_id: str
     market: str
@@ -65,6 +81,8 @@ class ResearchReport(BaseModel):
     findings: list[str]
     limitations: list[str]
     evidence: list[ResearchEvidence]
+    # Additive (sellability scoring): default keeps existing serialization valid.
+    candidates: list[Candidate] = Field(default_factory=list)
 
 
 

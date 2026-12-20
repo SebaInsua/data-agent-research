@@ -70,6 +70,7 @@ def generate_report(state: ResearchState) -> dict:
         "discarded_count": sum(discarded.values()),
         "scores": state.get("scores", []),
         "findings": state.get("findings", []),
+        "candidates": state.get("candidates", []),
         "limitations": list(dict.fromkeys(limitations)),
         "evidence": evidence,
     }

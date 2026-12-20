@@ -1,5 +1,6 @@
 
 from app.graph.research.state import ResearchState
+from app.nodes.research.candidate_scoring import rank_candidates, saturation
 
 
 AREAS = {
@@ -177,6 +178,28 @@ def evaluate_opportunity(state: ResearchState) -> dict:
                 )
             claims.append((findings[-1], evidence_urls))
 
+    # Sellability scoring (B3) and saturation metric (B4): additive wiring.
+    # The three area scores above are untouched.
+    candidates = rank_candidates(evidence)
+    saturation_result = saturation(evidence)
+    top_scores = [candidate["sellability"] for candidate in candidates[:3]]
+    vendabilidad_score = (
+        round(sum(top_scores) / len(top_scores), 1) if top_scores else 0.0
+    )
+    candidate_marketplaces = {
+        candidate["marketplace"] for candidate in candidates
+    }
+    scores.append({
+        "criterion": "vendabilidad",
+        "score": vendabilidad_score,
+        "rationale": (
+            f"{len(candidates)} candidatos comerciales evaluados. "
+            f"Saturación: {saturation_result['saturation_level']}."
+        ),
+        "evidence_count": len(candidates),
+        "domains_count": len(candidate_marketplaces),
+    })
+
     # Final safety pass: reject any evidence-backed finding that cites no URL
     # from the collected evidence (absence findings are exempt).
     findings, discarded = _apply_citation_safety_pass(claims)
@@ -192,4 +215,5 @@ def evaluate_opportunity(state: ResearchState) -> dict:
         "scores": scores,
         "findings": findings,
         "limitations": limitations,
+        "candidates": candidates,
     }

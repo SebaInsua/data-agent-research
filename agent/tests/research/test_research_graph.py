@@ -53,4 +53,6 @@ def test_research_graph_runs_all_workers_and_builds_report():
         f"Expected status {expected_status}, got {result['report']['status']} (evidence_count={evidence_count})"
     
     # Verificar que hay scores para cada área
-    assert len(result["report"]["scores"]) == 3
+    assert [s["criterion"] for s in result["report"]["scores"]] == [
+        "demanda", "competencia", "problemas", "vendabilidad",
+    ]
