@@ -2,6 +2,34 @@
 from app.graph.research.state import ResearchState
 
 
+def _build_variations(area: str, market: str, segment: str | None, geography: str) -> list[str]:
+    """Deterministic query variations so one research run does not rely on a
+    single phrasing (spec S2/B9). At most 2 per area, appended after the
+    existing fixed queries. No randomness."""
+    if area == "demand":
+        return [
+            f'"digital products" demand trends buyers {market} {geography}',
+            f'"{market}" precio cuánto cuesta ofertas {geography}',
+        ]
+    if area == "competitors":
+        return [
+            f'site:gumroad.com OR site:etsy.com OR site:hotmart.com "{market}" precio comisiones {geography}',
+            f'"digital products" comparison alternatives best platforms for selling {market} {geography}',
+        ]
+    if area == "problems":
+        english_pain_point = f"entrepreneur problems selling online {geography}"
+        if segment:
+            return [
+                english_pain_point,
+                f'"{segment}" problems challenges struggles selling {geography}',
+            ]
+        return [
+            english_pain_point,
+            f'"{market}" seller problems challenges struggles {geography}',
+        ]
+    return []
+
+
 def build_research_plan(state: ResearchState) -> dict:
     market = state["market"]
     segment = state["target_segment"]
@@ -59,6 +87,14 @@ def build_research_plan(state: ResearchState) -> dict:
             ],
         },
     ]
+
+    # Append deterministic per-area variations after the fixed queries, keeping
+    # the original queries' exact text and order.
+    segment = state.get("target_segment")
+    for task in plan:
+        task["queries"] = list(task["queries"]) + _build_variations(
+            task["area"], market, segment, geography
+        )
 
     if state.get("prior_research"):
         # Continuation: deepen the prior research by validating real commercial
