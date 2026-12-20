@@ -1522,3 +1522,132 @@ def test_get_recent_research_candidates_empty_history_returns_empty_list():
 
     assert result == []
     assert len(cursor.executed_queries) == 1
+
+
+# =============================================================================
+# T2/S4 (R7 validation loop): research_validation_outcomes persistence
+# =============================================================================
+
+def _sample_outcome_row(outcome_id, job_id, **overrides):
+    row = {
+        "id": outcome_id,
+        "job_id": job_id,
+        "marketplace": "Gumroad",
+        "title_stem": "guia de finanzas personales",
+        "outcome_sales": 12,
+        "outcome_revenue": 299.9,
+        "outcome_notes": "3 sales in the first week",
+        "recorded_at": datetime(2026, 1, 15, 12, 0, 0),
+    }
+    row.update(overrides)
+    return row
+
+
+def test_store_validation_outcome_uses_upsert_and_returns_persisted_row():
+    """RED (T2/S4): upsert ON CONFLICT (job_id, marketplace, title_stem) DO UPDATE;
+    RETURNING the persisted row so the POST route can respond 201."""
+    from app.repositories.research_job_repository import store_validation_outcome
+
+    job_id = uuid4()
+    row = _sample_outcome_row(1, job_id)
+    cursor = FakeCursor(rows=[row])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = store_validation_outcome(
+        pool, job_id, "Gumroad", "guia de finanzas personales",
+        outcome_sales=12, outcome_revenue=299.9, outcome_notes="3 sales in the first week",
+    )
+
+    assert result == row, f"Expected the persisted row, got {result}"
+    assert len(cursor.executed_queries) == 1
+    query, params = cursor.executed_queries[0]
+    assert "INSERT INTO research_validation_outcomes" in query
+    assert "ON CONFLICT (job_id, marketplace, title_stem)" in query, \
+        "Upsert conflict target must match UNIQUE (job_id, marketplace, title_stem)"
+    assert "DO UPDATE" in query.upper(), "Must be upsert-safe (DO UPDATE), not fail on duplicates"
+    assert "RETURNING" in query.upper(), "Must RETURN the persisted row for the response"
+    assert params[:3] == (job_id, "Gumroad", "guia de finanzas personales")
+    assert params[3] == 12
+    assert params[4] == 299.9
+    assert params[5] == "3 sales in the first week"
+
+
+def test_store_validation_outcome_accepts_all_null_observations():
+    """RED (T2/S4): observed fields are optional — an outcome may be recorded
+    before any sales are observed (all None), and the upsert still runs."""
+    from app.repositories.research_job_repository import store_validation_outcome
+
+    job_id = uuid4()
+    row = _sample_outcome_row(7, job_id, outcome_sales=None, outcome_revenue=None, outcome_notes=None)
+    cursor = FakeCursor(rows=[row])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = store_validation_outcome(pool, job_id, "Gumroad", "guia", None, None, None)
+
+    assert result == row
+    assert cursor.executed_queries[0][1] == (job_id, "Gumroad", "guia", None, None, None)
+
+
+def test_store_validation_outcome_rejects_invalid_input():
+    """RED (T2/S4): repository conventions — invalid input raises ValueError
+    before any SQL runs."""
+    from app.repositories.research_job_repository import store_validation_outcome
+
+    invalid_cases = [
+        (("", "guia", None, None, None), "non-empty string"),
+        (("Gumroad", "   ", None, None, None), "non-empty string"),
+        ((None, "guia", None, None, None), "non-empty string"),
+        (("Gumroad", None, None, None, None), "non-empty string"),
+        (("Gumroad", "guia", -1, None, None), "outcome_sales"),
+        (("Gumroad", "guia", True, None, None), "outcome_sales"),
+        (("Gumroad", "guia", 1.5, None, None), "outcome_sales"),
+        (("Gumroad", "guia", "doce", None, None), "outcome_sales"),
+        (("Gumroad", "guia", None, -10.0, None), "outcome_revenue"),
+        (("Gumroad", "guia", None, True, None), "outcome_revenue"),
+        (("Gumroad", "guia", None, "caro", None), "outcome_revenue"),
+        (("Gumroad", "guia", None, None, 42), "outcome_notes"),
+    ]
+    for args, label in invalid_cases:
+        cursor = FakeCursor(rows=[])
+        pool = FakePool(FakeConnection(cursor))
+        with pytest.raises(ValueError, match=label):
+            store_validation_outcome(pool, uuid4(), *args)
+        assert len(cursor.executed_queries) == 0, f"Invalid input must not run SQL ({label})"
+
+
+def test_get_validation_outcomes_for_job_returns_rows_newest_first():
+    """RED (T2/S4): per-job read of stored validation outcomes, newest first
+    (recorded_at DESC) so the validation loop consumes fresh observations."""
+    from app.repositories.research_job_repository import get_validation_outcomes_for_job
+
+    job_id = uuid4()
+    rows = [
+        _sample_outcome_row(1, job_id),
+        _sample_outcome_row(2, job_id, marketplace="Etsy", outcome_sales=None),
+    ]
+    cursor = FakeCursor(rows=rows)
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_validation_outcomes_for_job(pool, job_id)
+
+    assert result == rows, f"Expected the stored outcome rows, got {result}"
+    assert len(cursor.executed_queries) == 1
+    query, params = cursor.executed_queries[0]
+    assert "FROM research_validation_outcomes" in query
+    assert "job_id = %s" in query, "Per-job read must filter by job_id"
+    assert params == (job_id,)
+    assert "ORDER BY" in query.upper() and "RECORDED_AT DESC" in query.upper(), \
+        "Validation loop needs newest-first ordering"
+
+
+def test_get_validation_outcomes_for_job_empty_history_returns_empty_list():
+    """RED (T2/S4): a job with no validation outcomes returns [], not an error."""
+    from app.repositories.research_job_repository import get_validation_outcomes_for_job
+
+    cursor = FakeCursor(rows=[])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_validation_outcomes_for_job(pool, uuid4())
+
+    assert result == []
+    assert len(cursor.executed_queries) == 1

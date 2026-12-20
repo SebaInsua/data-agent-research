@@ -355,6 +355,40 @@ class ResearchCandidateResponse(BaseModel):
     created_at: datetime
 
 
+class ValidationOutcomeCreateRequest(BaseModel):
+    """Request body to record a post-publish validation outcome (R7 loop, T2/S4).
+
+    Keyed by (job_id from the path, marketplace, title_stem). The optional
+    observed fields carry the real sales result fed back into research; they
+    stay NULL until the outcome is observed.
+    """
+
+    marketplace: str = Field(..., description="Marketplace the item was published on.")
+    title_stem: str = Field(..., description="Candidate title stem being validated.")
+    outcome_sales: int | None = Field(default=None, description="Observed post-publish sales count (non-negative).")
+    outcome_revenue: float | None = Field(default=None, description="Observed post-publish revenue (non-negative).")
+    outcome_notes: str | None = Field(default=None, description="Free-form observation notes.")
+
+
+class ValidationOutcomeResponse(BaseModel):
+    """Stored validation outcome row (R7 loop read path, T2/S4).
+
+    Projection of a `research_validation_outcomes` row (migration 005) returned
+    by the validation-outcome endpoints. Nullable observed fields stay NULL
+    until the outcome is observed. The candidates table remains the sellability
+    source of truth; this shape exposes what actually happened after publish.
+    """
+
+    outcome_id: int
+    job_id: UUID
+    marketplace: str
+    title_stem: str
+    outcome_sales: int | None = None
+    outcome_revenue: float | None = None
+    outcome_notes: str | None = None
+    recorded_at: datetime
+
+
 class ResearchDecisionCreateRequest(BaseModel):
     """Defect 4: Binds to UUID artifact_version_id, not numeric version.
     Defect 6: idempotency_key is now UUID type.

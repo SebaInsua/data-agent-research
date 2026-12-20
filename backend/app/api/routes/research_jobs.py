@@ -7,6 +7,8 @@ GET /research-jobs/{job_id} returns owner-scoped job state, lazily synchronized
 with the Agent, including the finalized report artifact when available.
 GET /research-jobs/{job_id}/candidates and GET /research-jobs/candidates/recent
 return the read-only scored candidate history (B8), per job and across jobs.
+POST/GET /research-jobs/{job_id}/validation-outcomes record and read real
+post-publish sales observations for the R7 validation loop (T2/S4).
 """
 from uuid import UUID, uuid4
 
@@ -23,6 +25,8 @@ from app.repositories.research_job_repository import (
     get_research_job_by_conversation_id,
     get_research_job_by_id,
     get_recent_research_candidates,
+    get_validation_outcomes_for_job,
+    store_validation_outcome,
     update_research_job_status,
 )
 from app.schemas.research_job import (
@@ -31,6 +35,8 @@ from app.schemas.research_job import (
     ResearchJobResponse,
     ResearchJobStatusResponse,
     ResearchJobUpdateRequest,
+    ValidationOutcomeCreateRequest,
+    ValidationOutcomeResponse,
 )
 from app.services import research_job_service
 from app.services.research_job_service import (
@@ -334,6 +340,121 @@ def get_research_job_candidates(
 
     candidates = get_research_candidates_for_job(db_pool, job_id)
     return [_map_candidate(candidate) for candidate in candidates]
+
+
+def _map_validation_outcome(outcome: dict[str, Any]) -> dict[str, Any]:
+    """Map a repository validation-outcome row to the ValidationOutcomeResponse shape."""
+    return {
+        "outcome_id": outcome["id"],
+        "job_id": outcome["job_id"],
+        "marketplace": outcome["marketplace"],
+        "title_stem": outcome["title_stem"],
+        "outcome_sales": outcome.get("outcome_sales"),
+        "outcome_revenue": outcome.get("outcome_revenue"),
+        "outcome_notes": outcome.get("outcome_notes"),
+        "recorded_at": outcome["recorded_at"],
+    }
+
+
+@router.post(
+    "/{job_id}/validation-outcomes",
+    response_model=ValidationOutcomeResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def record_validation_outcome(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    payload: ValidationOutcomeCreateRequest = Body(...),
+) -> dict[str, Any]:
+    """Record a real post-publish validation outcome for a ResearchJob (R7 loop, T2/S4).
+
+    Upsert-safe: re-recording the same (marketplace, title_stem) outcome updates
+    the stored row. Unlike candidate persistence during finalization (a
+    soft-fail projection in the service), this is a direct client write where
+    the observation is the request's whole purpose: persistence errors surface
+    as HTTP errors, so no service soft-fail layer applies here.
+
+    Raises:
+        HTTPException: 404 when the job does not exist or its conversation is
+            not owned; 422 on invalid outcome fields (repository validation).
+    """
+    db_pool = request.app.state.db_pool
+
+    job = get_research_job_by_id(db_pool, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    conversation = get_conversation(
+        pool=db_pool,
+        conversation_id=job["conversation_id"],
+        user_id=current_user["id"],
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró la conversación o no pertenece al usuario."},
+        )
+
+    try:
+        stored = store_validation_outcome(
+            pool=db_pool,
+            job_id=job_id,
+            marketplace=payload.marketplace,
+            title_stem=payload.title_stem,
+            outcome_sales=payload.outcome_sales,
+            outcome_revenue=payload.outcome_revenue,
+            outcome_notes=payload.outcome_notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": "validation_error", "message": str(exc)},
+        )
+
+    return _map_validation_outcome(stored)
+
+
+@router.get("/{job_id}/validation-outcomes", response_model=list[ValidationOutcomeResponse])
+def get_research_job_validation_outcomes(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Owner-scoped validation outcomes for one ResearchJob (R7 loop read path, T2/S4).
+
+    Read-only listing of the stored post-publish observations for this job,
+    newest first. A job without outcomes returns an empty list, not an error.
+
+    Raises:
+        HTTPException: 404 when the job does not exist or its conversation is
+            not owned.
+    """
+    db_pool = request.app.state.db_pool
+
+    job = get_research_job_by_id(db_pool, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    conversation = get_conversation(
+        pool=db_pool,
+        conversation_id=job["conversation_id"],
+        user_id=current_user["id"],
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró la conversación o no pertenece al usuario."},
+        )
+
+    outcomes = get_validation_outcomes_for_job(db_pool, job_id)
+    return [_map_validation_outcome(outcome) for outcome in outcomes]
 
 
 @router.patch("/{job_id}/status", response_model=ResearchJobResponse)

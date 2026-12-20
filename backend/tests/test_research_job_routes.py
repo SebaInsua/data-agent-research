@@ -1413,3 +1413,272 @@ class TestResearchCandidateHistoryRoutes:
             mock_get.assert_not_called()
         finally:
             client.app.dependency_overrides.clear()
+
+
+class TestResearchValidationOutcomeRoutes:
+    """T2/S4 (R7 validation loop): POST/GET /research-jobs/{job_id}/validation-outcomes."""
+
+    def _outcome_row(self, outcome_id, job_id, **overrides):
+        row = {
+            "id": outcome_id,
+            "job_id": job_id,
+            "marketplace": "Gumroad",
+            "title_stem": "guia de finanzas personales",
+            "outcome_sales": 12,
+            "outcome_revenue": 299.9,
+            "outcome_notes": "3 sales in the first week",
+            "recorded_at": datetime(2026, 1, 15, 12, 0, 0),
+        }
+        row.update(overrides)
+        return row
+
+    def test_owner_records_validation_outcome_returns_201_with_persisted_row(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Owner gets 201 with the persisted outcome row (id -> outcome_id)."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        job_id = uuid4()
+        conversation_id = uuid4()
+        row = self._outcome_row(1, job_id)
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id",
+                    return_value={"id": job_id, "conversation_id": conversation_id}),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "store_validation_outcome", return_value=row) as mock_store,
+            ):
+                response = client.post(
+                    f"/research-jobs/{job_id}/validation-outcomes",
+                    json={
+                        "marketplace": "Gumroad",
+                        "title_stem": "guia de finanzas personales",
+                        "outcome_sales": 12,
+                        "outcome_revenue": 299.9,
+                        "outcome_notes": "3 sales in the first week",
+                    },
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 201, response.text
+            body = response.json()
+            assert body["outcome_id"] == 1
+            assert body["job_id"] == str(job_id)
+            assert body["marketplace"] == "Gumroad"
+            assert body["title_stem"] == "guia de finanzas personales"
+            assert body["outcome_sales"] == 12
+            assert body["outcome_revenue"] == 299.9
+            assert body["outcome_notes"] == "3 sales in the first week"
+            mock_store.assert_called_once_with(
+                pool=mock_db_pool,
+                job_id=job_id,
+                marketplace="Gumroad",
+                title_stem="guia de finanzas personales",
+                outcome_sales=12,
+                outcome_revenue=299.9,
+                outcome_notes="3 sales in the first week",
+            )
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_post_validation_outcome_requires_authentication(self, client):
+        """No credentials -> 401 before any repository write."""
+        response = client.post(
+            f"/research-jobs/{uuid4()}/validation-outcomes",
+            json={"marketplace": "Gumroad", "title_stem": "guia"},
+        )
+        assert response.status_code == 401
+
+    def test_post_validation_outcome_returns_404_when_job_missing(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Unknown job -> 404 and the outcome is not stored."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=None),
+                patch.object(research_jobs, "store_validation_outcome") as mock_store,
+            ):
+                response = client.post(
+                    f"/research-jobs/{uuid4()}/validation-outcomes",
+                    json={"marketplace": "Gumroad", "title_stem": "guia"},
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 404, response.text
+            assert response.json()["detail"]["error"] == "resource_not_found"
+            mock_store.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_post_validation_outcome_returns_404_when_conversation_not_owned(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Job exists but conversation is not owned -> 404, no outcome stored."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id",
+                    return_value={"id": uuid4(), "conversation_id": uuid4()}),
+                patch.object(research_jobs, "get_conversation", return_value=None),
+                patch.object(research_jobs, "store_validation_outcome") as mock_store,
+            ):
+                response = client.post(
+                    f"/research-jobs/{uuid4()}/validation-outcomes",
+                    json={"marketplace": "Gumroad", "title_stem": "guia"},
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 404, response.text
+            assert response.json()["detail"]["error"] == "resource_not_found"
+            mock_store.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_post_validation_outcome_returns_422_on_invalid_outcome_fields(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Repository ValueError (e.g. negative sales) -> 422 validation_error."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id",
+                    return_value={"id": uuid4(), "conversation_id": uuid4()}),
+                patch.object(research_jobs, "get_conversation", return_value={"id": uuid4()}),
+                patch.object(research_jobs, "store_validation_outcome",
+                    side_effect=ValueError("outcome_sales must be a non-negative integer or None")),
+            ):
+                response = client.post(
+                    f"/research-jobs/{uuid4()}/validation-outcomes",
+                    json={"marketplace": "Gumroad", "title_stem": "guia", "outcome_sales": -5},
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 422, response.text
+            assert response.json()["detail"]["error"] == "validation_error"
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_owner_gets_validation_outcomes_for_job_with_expected_shape(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Owner gets 200 with mapped outcome rows (id -> outcome_id)."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        job_id = uuid4()
+        conversation_id = uuid4()
+        rows = [
+            self._outcome_row(1, job_id),
+            self._outcome_row(2, job_id, marketplace="Etsy", outcome_sales=None),
+        ]
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id",
+                    return_value={"id": job_id, "conversation_id": conversation_id}),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "get_validation_outcomes_for_job", return_value=rows) as mock_get,
+            ):
+                response = client.get(
+                    f"/research-jobs/{job_id}/validation-outcomes",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert isinstance(body, list)
+            assert len(body) == 2
+            assert body[0]["outcome_id"] == 1
+            assert body[0]["job_id"] == str(job_id)
+            assert body[0]["marketplace"] == "Gumroad"
+            assert body[0]["title_stem"] == "guia de finanzas personales"
+            assert body[0]["outcome_sales"] == 12
+            assert body[0]["outcome_revenue"] == 299.9
+            assert body[0]["outcome_notes"] == "3 sales in the first week"
+            assert body[1]["outcome_id"] == 2
+            assert body[1]["outcome_sales"] is None
+            mock_get.assert_called_once_with(mock_db_pool, job_id)
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_get_validation_outcomes_requires_authentication(self, client):
+        """No credentials -> 401 before any repository read."""
+        response = client.get(f"/research-jobs/{uuid4()}/validation-outcomes")
+        assert response.status_code == 401
+
+    def test_get_validation_outcomes_returns_404_when_job_missing(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Unknown job -> 404 and the outcome getter is not queried."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=None),
+                patch.object(research_jobs, "get_validation_outcomes_for_job") as mock_get,
+            ):
+                response = client.get(
+                    f"/research-jobs/{uuid4()}/validation-outcomes",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 404, response.text
+            assert response.json()["detail"]["error"] == "resource_not_found"
+            mock_get.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_get_validation_outcomes_returns_empty_list_for_job_without_outcomes(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Owned job with no outcomes yet -> 200 with an empty list, not an error."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id",
+                    return_value={"id": uuid4(), "conversation_id": uuid4()}),
+                patch.object(research_jobs, "get_conversation", return_value={"id": uuid4()}),
+                patch.object(research_jobs, "get_validation_outcomes_for_job", return_value=[]),
+            ):
+                response = client.get(
+                    f"/research-jobs/{uuid4()}/validation-outcomes",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 200, response.text
+            assert response.json() == []
+        finally:
+            client.app.dependency_overrides.clear()

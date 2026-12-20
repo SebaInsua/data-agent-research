@@ -1428,3 +1428,118 @@ def get_recent_conversation_decisions(
     return decisions
 
 
+# =============================================================================
+# T2/S4 (R7 validation loop): research_validation_outcomes persistence
+# =============================================================================
+
+_VALIDATION_OUTCOME_INSERT_SQL = """
+            INSERT INTO research_validation_outcomes
+                (job_id, marketplace, title_stem, outcome_sales, outcome_revenue, outcome_notes)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (job_id, marketplace, title_stem) DO UPDATE SET
+                outcome_sales = EXCLUDED.outcome_sales,
+                outcome_revenue = EXCLUDED.outcome_revenue,
+                outcome_notes = EXCLUDED.outcome_notes
+            RETURNING id, job_id, marketplace, title_stem, outcome_sales,
+                      outcome_revenue, outcome_notes, recorded_at
+"""
+
+
+def store_validation_outcome(
+    pool: ConnectionPool,
+    job_id: UUID,
+    marketplace: str,
+    title_stem: str,
+    outcome_sales: int | None,
+    outcome_revenue: float | None,
+    outcome_notes: str | None,
+) -> dict:
+    """Persist one post-publish validation outcome (R7 loop, T2/S4), upsert-safe.
+
+    One row per (job_id, marketplace, title_stem): re-recording the same
+    outcome updates the existing row instead of duplicating it (ON CONFLICT ...
+    DO UPDATE against the UNIQUE constraint in
+    backend/migrations/005_add_research_validation_outcomes.sql).
+
+    Validates the input before any SQL runs (repository convention: ValueError
+    on invalid input). Returns the persisted row dict (RETURNING), shaped for
+    the validation-outcome response model.
+
+    Unlike candidate persistence during finalization (soft-fail projection),
+    this is a direct write whose whole purpose is the observation: callers
+    decide failure semantics; the repository never swallows errors.
+    """
+    if not isinstance(marketplace, str) or not marketplace.strip():
+        raise ValueError("marketplace must be a non-empty string")
+
+    if not isinstance(title_stem, str) or not title_stem.strip():
+        raise ValueError("title_stem must be a non-empty string")
+
+    if outcome_sales is not None:
+        if (
+            isinstance(outcome_sales, bool)
+            or not isinstance(outcome_sales, int)
+            or outcome_sales < 0
+        ):
+            raise ValueError("outcome_sales must be a non-negative integer or None")
+
+    if outcome_revenue is not None:
+        if (
+            isinstance(outcome_revenue, bool)
+            or not isinstance(outcome_revenue, (int, float))
+            or outcome_revenue < 0
+        ):
+            raise ValueError("outcome_revenue must be a non-negative number or None")
+
+    if outcome_notes is not None and not isinstance(outcome_notes, str):
+        raise ValueError("outcome_notes must be a string or None")
+
+    with pool.connection() as connection:
+        cursor = connection.execute(
+            _VALIDATION_OUTCOME_INSERT_SQL,
+            (job_id, marketplace, title_stem, outcome_sales, outcome_revenue, outcome_notes),
+        )
+        row = cursor.fetchone()
+
+    if row is None:  # Defensive: RETURNING must always yield the upserted row.
+        raise ValueError("validation outcome was not persisted")
+    return dict(row)
+
+
+_VALIDATION_OUTCOME_SELECT_SQL_FIELDS = """
+                id, job_id, marketplace, title_stem, outcome_sales, outcome_revenue,
+                outcome_notes, recorded_at
+"""
+
+
+def get_validation_outcomes_for_job(
+    pool: ConnectionPool,
+    job_id: UUID,
+) -> list[dict]:
+    """Read the stored validation outcomes for one job (R7 loop read path, T2/S4).
+
+    Read-only counterpart of ``store_validation_outcome``: never writes or
+    deletes outcome rows. Orders newest first (recorded_at DESC) so the
+    validation loop consumes the freshest observations first.
+
+    Args:
+        pool: Database connection pool
+        job_id: Owning ResearchJob ID
+
+    Returns:
+        List of dicts with outcome fields; empty list when the job has no
+        stored outcomes (not an error).
+    """
+    with pool.connection() as connection:
+        cursor = connection.execute(
+            f"""
+            SELECT {_VALIDATION_OUTCOME_SELECT_SQL_FIELDS}
+            FROM research_validation_outcomes
+            WHERE job_id = %s
+            ORDER BY recorded_at DESC
+            """,
+            (job_id,),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
+
