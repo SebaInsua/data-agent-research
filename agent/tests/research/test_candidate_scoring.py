@@ -16,6 +16,7 @@ candidates list; the three existing area scores must not change.
 from app.nodes.research import evaluator
 from app.nodes.research.candidate_scoring import (
     build_candidates,
+    demand_signals,
     rank_candidates,
     saturation,
     sellability,
@@ -487,3 +488,212 @@ def test_candidate_provenance_schema_field_is_additive_with_default():
     candidate = Candidate(marketplace="Gumroad", title_stem="curso",
                           sellability=5.0)
     assert candidate.provenance is None
+
+
+# ---------------------------------------------------------------------------
+# T1 / S2+S5: real demand signals feed the demand component, honest provenance
+# ---------------------------------------------------------------------------
+
+def _trends_item(average):
+    """Trends connector-shaped evidence with a real interest number."""
+    return {
+        "area": "demand",
+        "source": "google_trends:explore",
+        "url": "https://trends.google.com/trends/explore?q=reposteria",
+        "title": "Google Trends: reposteria",
+        "observation": "Google Trends evidence body long enough to filter",
+        "source_type": "trend_signal",
+        "source_metadata": {
+            "provider": "google_trends",
+            "interest_summary": {"latest": average, "average": average,
+                                 "periods": 12},
+        },
+    }
+
+
+def _wikipedia_item(total_views):
+    """Wikipedia connector-shaped evidence with real pageview numbers."""
+    return {
+        "area": "demand",
+        "source": "wikipedia_pageviews:Reposteria",
+        "url": "https://es.wikipedia.org/wiki/Reposteria",
+        "title": "Wikipedia pageviews: Reposteria",
+        "observation": "Wikipedia evidence body long enough to filter",
+        "source_type": "pageviews",
+        "source_metadata": {
+            "provider": "wikipedia_pageviews",
+            "total_views": total_views,
+        },
+    }
+
+
+def _degraded_demand_note(source_type, reason):
+    """Degraded connector note (Trends 400 / Wikipedia 404-403 in this env)."""
+    return {
+        "area": "demand",
+        "source": f"connector:{source_type}",
+        "url": "",
+        "title": f"{source_type}: unavailable",
+        "observation": "source unavailable; no real data collected",
+        "source_type": source_type,
+        "data_mode": "degraded",
+        "source_metadata": {
+            "provider": source_type, "degraded": True, "reason": reason,
+        },
+    }
+
+
+def _gumroad_total_item(url, title, total, price=25.0, sales=100, reviews=0):
+    """Gumroad connector-shaped evidence carrying marketplace_total."""
+    return {
+        "area": "demand",
+        "source": "gumroad:discover",
+        "url": url,
+        "title": title,
+        "observation": "Gumroad evidence body long enough for filtering",
+        "source_type": "gumroad",
+        "source_metadata": {
+            "provider": "gumroad",
+            "marketplace_total": total,
+            "commercial": {
+                "marketplace": "Gumroad", "price": price, "currency": "USD",
+                "sales_count": sales, "reviews_count": reviews,
+            },
+        },
+    }
+
+
+def test_demand_signals_extract_real_trends_and_wikipedia_numbers():
+    signal = demand_signals([_trends_item(80.0), _wikipedia_item(5000)])
+    assert signal["provenance"] == "real"
+    assert signal["observed_count"] == 2
+    # Trends 80/100 = 0.8 is the strongest observed signal.
+    assert signal["value"] == 0.8
+
+
+def test_demand_signals_degraded_sources_mark_degraded_and_contribute_zero():
+    evidence = [
+        _degraded_demand_note("trend_signal", "HTTPError"),
+        _degraded_demand_note("pageviews", "wikipedia_pageviews_unavailable"),
+    ]
+    signal = demand_signals(evidence)
+    assert signal["provenance"] == "degraded"
+    assert signal["value"] == 0.0
+    assert signal["observed_count"] == 0
+    assert signal["degraded_sources"] == ["pageviews", "trend_signal"]
+
+
+def test_demand_signals_without_demand_evidence_are_unavailable():
+    plain = {
+        "area": "demand", "url": "https://blog.example/d",
+        "source_type": "web", "source_metadata": None,
+    }
+    signal = demand_signals([plain])
+    assert signal["provenance"] == "unavailable"
+    assert signal["value"] == 0.0
+
+
+def test_demand_signals_numberless_search_items_contribute_nothing_fabricated():
+    # Worker-tagged demand_signal search items carry no observed numbers;
+    # S5 forbids fabricating a value from mere presence.
+    item = {
+        "area": "demand",
+        "url": "https://trends.google.com/trends/explore?q=x",
+        "source_type": "demand_signal",
+        "source_metadata": None,
+    }
+    signal = demand_signals([item])
+    assert signal["provenance"] == "unavailable"
+    assert signal["value"] == 0.0
+
+
+def test_rank_candidates_demand_component_includes_real_demand_signals():
+    evidence = [
+        _item("https://gumroad.example/p/1", "Curso",
+              commercial=_commercial("Gumroad", price=25.0, sales=100,
+                                     reviews=0)),
+        _trends_item(80.0),
+    ]
+    ranked = rank_candidates(evidence)
+    candidate = ranked[0]
+    # base demand 100/500 = 0.2 + observed 0.8 -> capped 1.0
+    assert candidate["demand"] == 1.0
+    assert candidate["provenance"]["demand_signal"] == "real"
+    # 1.0 * 1.0 * 0.5 (margin) * 1.0 (legality) * 10 = 5.0
+    assert candidate["sellability"] == 5.0
+
+
+def test_degraded_demand_signals_contribute_no_fabricated_value():
+    evidence = [
+        _item("https://gumroad.example/p/1", "Curso",
+              commercial=_commercial("Gumroad", price=25.0, sales=100,
+                                     reviews=0)),
+        _degraded_demand_note("trend_signal", "HTTPError"),
+    ]
+    ranked = rank_candidates(evidence)
+    candidate = ranked[0]
+    # Demand stays at the observed base 0.2; the degraded source adds nothing.
+    assert candidate["demand"] == 0.2
+    assert candidate["provenance"]["demand_signal"] == "degraded"
+    # 0.2 * 1.0 * 0.5 * 1.0 * 10 = 1.0
+    assert candidate["sellability"] == 1.0
+
+
+def test_sellability_demand_signal_parameter_is_additive():
+    candidate = {
+        "marketplace": "Gumroad", "title_stem": "alpha", "price": 25.0,
+        "sales_count": 100, "reviews_count": 0,
+    }
+    sat = {"duplicates_by_stem": {"alpha": 1}}
+    # Without the parameter the base demand 0.2 stands: 0.2*1.0*0.5*1.0*10.
+    assert sellability(candidate, sat) == 1.0
+    # With a real signal 0.5: demand 0.7 -> 3.5.
+    assert sellability(candidate, sat,
+                       {"provenance": "real", "value": 0.5}) == 3.5
+    # Degraded/unavailable signals contribute nothing.
+    assert sellability(candidate, sat,
+                       {"provenance": "degraded", "value": 0.0}) == 1.0
+
+
+# ---------------------------------------------------------------------------
+# T1 / S3+S5: Gumroad marketplace_total in the competition/saturation metric
+# ---------------------------------------------------------------------------
+
+def test_saturation_reports_observed_marketplace_totals_with_real_provenance():
+    result = saturation([_gumroad_total_item("https://gumroad.com/l/1",
+                                             "Curso", 421)])
+    assert result["marketplace_totals_by_marketplace"] == {"Gumroad": 421}
+    assert result["marketplace_total_provenance"] == "real"
+
+
+def test_saturation_marketplace_totals_unavailable_without_observation():
+    result = saturation([_item("https://gumroad.example/p/1", "Curso",
+                               commercial=_commercial("Gumroad"))])
+    assert result["marketplace_totals_by_marketplace"] == {}
+    assert result["marketplace_total_provenance"] == "unavailable"
+
+
+def test_observed_marketplace_total_penalizes_competition_factor():
+    evidence = [_gumroad_total_item("https://gumroad.com/l/1", "Curso", 200)]
+    ranked = rank_candidates(evidence)
+    candidate = ranked[0]
+    # duplicates 1 -> base competition 1.0; MARKETPLACE_TOTAL_CAP 200 ->
+    # 200/(200+200) = 0.5 observed-breadth penalty.
+    assert candidate["competition_factor"] == 0.5
+    assert candidate["provenance"]["competition"] == "real"
+    assert candidate["marketplace_total"] == 200
+    # demand 100/500 = 0.2 * 0.5 * 0.5 (margin) * 1.0 * 10 = 0.5
+    assert candidate["sellability"] == 0.5
+
+
+def test_without_marketplace_total_competition_factor_stays_derived():
+    evidence = [
+        _item("https://gumroad.example/p/1", "Curso",
+              commercial=_commercial("Gumroad", price=25.0, sales=100,
+                                     reviews=0)),
+    ]
+    ranked = rank_candidates(evidence)
+    candidate = ranked[0]
+    assert candidate["competition_factor"] == 1.0
+    assert candidate["provenance"]["competition"] == "derived"
+    assert candidate["marketplace_total"] is None

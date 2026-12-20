@@ -2,7 +2,11 @@
 import unicodedata
 
 from app.graph.research.state import ResearchState
-from app.nodes.research.candidate_scoring import rank_candidates, saturation
+from app.nodes.research.candidate_scoring import (
+    demand_signals,
+    rank_candidates,
+    saturation,
+)
 
 
 AREAS = {
@@ -273,6 +277,10 @@ def evaluate_opportunity(state: ResearchState) -> dict:
         # Deterministic re-rank with the same key after penalties.
         candidates.sort(key=lambda item: (-item["sellability"], item["title_stem"]))
     saturation_result = saturation(evidence)
+    # T1 / S2+S5 (additive): observed demand-signal provenance surfaced in the
+    # vendabilidad rationale; real numbers already feed the demand component
+    # via rank_candidates, degraded sources contribute nothing fabricated.
+    demand_signal = demand_signals(evidence)
     top_scores = [candidate["sellability"] for candidate in candidates[:3]]
     vendabilidad_score = (
         round(sum(top_scores) / len(top_scores), 1) if top_scores else 0.0
@@ -289,6 +297,15 @@ def evaluate_opportunity(state: ResearchState) -> dict:
         f"Saturación: {saturation_result['saturation_level']}. "
         f"{multi_validated_count}/{len(candidates)} candidatos validados en 2+ marketplaces."
     )
+    if demand_signal["provenance"] == "real":
+        vendability_rationale += (
+            f" Señales de demanda observadas: {demand_signal['observed_count']}."
+        )
+    elif demand_signal["provenance"] == "degraded":
+        vendability_rationale += (
+            " Señales de demanda degradadas: sin valores observados; "
+            "no se fabrica ningún valor."
+        )
     if penalized_markets:
         vendability_rationale += (
             f" penalizado por rechazo previo: {', '.join(penalized_markets)}."

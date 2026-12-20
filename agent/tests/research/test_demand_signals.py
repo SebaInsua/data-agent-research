@@ -187,3 +187,81 @@ def test_evaluator_demand_rationale_omits_clause_without_demand_signals():
     result = evaluator.evaluate_opportunity({"evidence": evidence})
     demand = next(s for s in result["scores"] if s["criterion"] == "demanda")
     assert "señales de demanda" not in demand["rationale"]
+
+
+# ---------------------------------------------------------------------------
+# T1 / S2+S5 — evaluator: demand-signal provenance in vendabilidad rationale
+# ---------------------------------------------------------------------------
+
+def _commercial_demand_item():
+    return {
+        "area": "demand",
+        "source": "gumroad:discover",
+        "url": "https://gumroad.com/l/curso",
+        "title": "Curso de ejemplo",
+        "observation": "Gumroad evidence body long enough for filtering",
+        "confidence": "high",
+        "source_type": "gumroad",
+        "source_metadata": {
+            "commercial": {
+                "marketplace": "Gumroad", "price": 25.0, "currency": "USD",
+                "sales_count": 100, "reviews_count": 0,
+            },
+        },
+    }
+
+
+def _trends_evidence_item(average=80.0):
+    return {
+        "area": "demand",
+        "source": "google_trends:explore",
+        "url": "https://trends.google.com/trends/explore?q=reposteria",
+        "title": "Google Trends: reposteria",
+        "observation": "Google Trends evidence body long enough to filter",
+        "source_type": "trend_signal",
+        "source_metadata": {
+            "provider": "google_trends",
+            "interest_summary": {"latest": average, "average": average,
+                                 "periods": 12},
+        },
+    }
+
+
+def _degraded_trends_note(reason="HTTPError"):
+    return {
+        "area": "demand",
+        "source": "connector:trend_signal",
+        "url": "",
+        "title": "trend_signal: unavailable",
+        "observation": "source unavailable; no real data collected",
+        "source_type": "trend_signal",
+        "data_mode": "degraded",
+        "source_metadata": {"provider": "google_trends", "degraded": True,
+                            "reason": reason},
+    }
+
+
+def test_vendabilidad_rationale_mentions_observed_demand_signals():
+    evidence = [_commercial_demand_item(), _trends_evidence_item(80.0)]
+    result = evaluator.evaluate_opportunity({"evidence": evidence})
+    vendabilidad = result["scores"][-1]
+    assert "Señales de demanda observadas: 1." in vendabilidad["rationale"]
+    # The candidate carries the demand-signal provenance.
+    assert result["candidates"][0]["provenance"]["demand_signal"] == "real"
+
+
+def test_vendabilidad_rationale_marks_degraded_demand_signals():
+    evidence = [_commercial_demand_item(),
+                _degraded_trends_note("HTTPError")]
+    result = evaluator.evaluate_opportunity({"evidence": evidence})
+    vendabilidad = result["scores"][-1]
+    assert "degradadas" in vendabilidad["rationale"]
+    assert "no se fabrica ningún valor" in vendabilidad["rationale"]
+    assert result["candidates"][0]["provenance"]["demand_signal"] == "degraded"
+
+
+def test_vendabilidad_rationale_omits_demand_signal_clause_without_signals():
+    evidence = [_commercial_demand_item()]
+    result = evaluator.evaluate_opportunity({"evidence": evidence})
+    vendabilidad = result["scores"][-1]
+    assert "Señales de demanda" not in vendabilidad["rationale"]
