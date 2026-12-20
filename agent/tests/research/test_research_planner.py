@@ -26,10 +26,13 @@ def test_plan_has_three_areas_in_order():
 
 def test_each_area_keeps_baseline_queries_plus_at_most_two_variations():
     plan = _plan(dict(BASE_STATE))
+    # B2/S1 adds 2 demand-signal queries to the demand area only; every area
+    # keeps baseline + at most 2 variations (demand: +2 more).
+    allowances = {"demand": 4, "competitors": 2, "problems": 2}
     for area, baseline in BASELINE_COUNTS.items():
         count = len(plan[area])
-        assert baseline <= count <= baseline + 2, (
-            f"{area}: expected {baseline}..{baseline + 2} queries, got {count}"
+        assert baseline <= count <= baseline + allowances[area], (
+            f"{area}: expected {baseline}..{baseline + allowances[area]} queries, got {count}"
         )
 
 
@@ -85,8 +88,9 @@ def test_continuation_appends_validation_queries_to_demand_only():
     assert not any("validación demanda comercial" in q for q in plan["competitors"])
     assert not any("validación demanda comercial" in q for q in plan["problems"])
 
-    # demand: baseline + 2 variations + 3 validation; others: baseline + 2 variations.
-    assert len(demand) == BASELINE_COUNTS["demand"] + 2 + 3
+    # demand: baseline + 2 variations + 2 demand-signal (B2) + 3 validation;
+    # others: baseline + 2 variations.
+    assert len(demand) == BASELINE_COUNTS["demand"] + 2 + 2 + 3
     assert len(plan["competitors"]) <= BASELINE_COUNTS["competitors"] + 2
     assert len(plan["problems"]) <= BASELINE_COUNTS["problems"] + 2
 

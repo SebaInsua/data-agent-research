@@ -217,17 +217,24 @@ def rank_candidates(evidence):
     candidates = build_candidates(evidence)
     saturation_result = saturation(evidence)
 
+    duplicates_by_stem = saturation_result.get("duplicates_by_stem", {})
+
     ranked = []
     for candidate in candidates:
         demand, competition_factor, margin_factor, legality = _components(
             candidate, saturation_result
         )
+        # B7/S2: multi-marketplace validation — count of DISTINCT marketplaces
+        # whose evidence shares this candidate's title stem (>= 2 validated).
+        validated_marketplaces = duplicates_by_stem.get(candidate["title_stem"], 1)
         ranked.append({
             **candidate,
             "demand": round(demand, 3),
             "competition_factor": round(competition_factor, 3),
             "margin_factor": round(margin_factor, 3),
             "legality": round(legality, 3),
+            "validated_marketplaces": validated_marketplaces,
+            "multi_marketplace_validated": validated_marketplaces >= 2,
             "sellability": round(
                 demand * competition_factor * margin_factor * legality * 10, 1
             ),

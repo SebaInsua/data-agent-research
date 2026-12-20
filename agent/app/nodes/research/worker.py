@@ -18,6 +18,11 @@ _PROVIDER = get_search_provider()
 
 # Constants for source classification
 COMMUNITY_DOMAINS = ("reddit.com", "twitter.com", "facebook.com", "linkedin.com")
+# Bestseller markers in path/query for demand-signal tagging (B2/S1), matched
+# case/accent-insensitive via _strip_accents.
+DEMAND_SIGNAL_MARKERS = (
+    "best-sellers", "bestsellers", "mas-vendidos", "mas vendidos",
+)
 EXPERIENCE_PATTERN = re.compile(r"(?i)\b(experience|worked|employed|hired)\b.*?(resume|cv|portfolio)")
 SEGMENT_PATTERN = re.compile(r"industry|market|company|platform|software|tool|service")
 PROBLEM_PATTERN = re.compile(r"(?i)(problems|issues|challenges)\b")
@@ -56,6 +61,18 @@ def _strip_accents(text: str) -> str:
     decomposed = unicodedata.normalize("NFD", text)
     without_marks = "".join(c for c in decomposed if not unicodedata.combining(c))
     return without_marks.lower()
+
+
+def _is_demand_signal_url(url: str) -> bool:
+    """Return True when the URL points at a demand-signal source (B2/S1):
+    the trends.google.com hostname, or a bestseller marker in the path/query.
+    Deterministic and case/accent-insensitive."""
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").lower()
+    if hostname == "trends.google.com" or hostname.endswith(".trends.google.com"):
+        return True
+    haystack = _strip_accents(f"{parsed.path}?{parsed.query}")
+    return any(marker in haystack for marker in DEMAND_SIGNAL_MARKERS)
 
 
 def _is_geo_relevant(text: str, geography: str | None) -> bool:
@@ -190,7 +207,9 @@ async def research_worker(state: ResearchState) -> dict:
                 if _is_geo_relevant(f"{title} {observation}", geography)
                 else None
             ),
-            "source_type": "web",
+            "source_type": (
+                "demand_signal" if _is_demand_signal_url(url) else "web"
+            ),
             "evidence_type": "search_result",
             "search_query": str(task["queries"]),
             "search_score": item.get("score"),

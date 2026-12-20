@@ -142,6 +142,15 @@ def evaluate_opportunity(state: ResearchState) -> dict:
                 f"No se encontraron evidencias para {criterion}."
             )
 
+        # B2/S1 (additive): demand area rationale mentions the count of
+        # demand_signal evidence items; no score formula change.
+        if area == "demand":
+            demand_signal_count = sum(
+                1 for item in items if item.get("source_type") == "demand_signal"
+            )
+            if demand_signal_count > 0:
+                rationale += f" Evidencias de señales de demanda: {demand_signal_count}."
+
         scores.append({
             "criterion": criterion,
             "score": final_score,
@@ -189,12 +198,17 @@ def evaluate_opportunity(state: ResearchState) -> dict:
     candidate_marketplaces = {
         candidate["marketplace"] for candidate in candidates
     }
+    # B7/S2 (additive): how many candidates are validated in 2+ marketplaces.
+    multi_validated_count = sum(
+        1 for candidate in candidates if candidate["multi_marketplace_validated"]
+    )
     scores.append({
         "criterion": "vendabilidad",
         "score": vendabilidad_score,
         "rationale": (
             f"{len(candidates)} candidatos comerciales evaluados. "
-            f"Saturación: {saturation_result['saturation_level']}."
+            f"Saturación: {saturation_result['saturation_level']}. "
+            f"{multi_validated_count}/{len(candidates)} candidatos validados en 2+ marketplaces."
         ),
         "evidence_count": len(candidates),
         "domains_count": len(candidate_marketplaces),

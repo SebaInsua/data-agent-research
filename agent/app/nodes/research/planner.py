@@ -30,6 +30,16 @@ def _build_variations(area: str, market: str, segment: str | None, geography: st
     return []
 
 
+def _build_demand_signal_queries(market: str, geography: str) -> list[str]:
+    """Deterministic demand-signal queries (B2/S1): one Google Trends-oriented
+    and one marketplace bestseller-oriented. Demand area only, appended after
+    the existing fixed queries and variations (max +2). No randomness."""
+    return [
+        f'tendencias de búsqueda "{market}" site:trends.google.com {geography}',
+        f'"{market}" más vendidos best sellers {geography}',
+    ]
+
+
 def build_research_plan(state: ResearchState) -> dict:
     market = state["market"]
     segment = state["target_segment"]
@@ -95,6 +105,13 @@ def build_research_plan(state: ResearchState) -> dict:
         task["queries"] = list(task["queries"]) + _build_variations(
             task["area"], market, segment, geography
         )
+
+    # B2: independent demand signals for the demand area only (additive, +2).
+    for task in plan:
+        if task["area"] == "demand":
+            task["queries"] = list(task["queries"]) + _build_demand_signal_queries(
+                market, geography
+            )
 
     if state.get("prior_research"):
         # Continuation: deepen the prior research by validating real commercial

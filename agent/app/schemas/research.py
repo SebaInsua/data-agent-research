@@ -67,6 +67,9 @@ class Candidate(BaseModel):
     reviews_count: int | None = None
     sellability: float = Field(ge=0, le=10)
     evidence_urls: list[str] = Field(default_factory=list)
+    # Additive (B7 multi-marketplace validation): defaults keep serialization valid.
+    validated_marketplaces: int = 1
+    multi_marketplace_validated: bool = False
 
 
 class ResearchReport(BaseModel):

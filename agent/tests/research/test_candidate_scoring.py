@@ -358,3 +358,62 @@ def test_research_report_candidates_is_additive_with_defaults():
     )
     report_with = ResearchReport(**base, candidates=[candidate])
     assert report_with.candidates[0].sellability == 5.0
+
+
+# ---------------------------------------------------------------------------
+# T2 / S2 (B7): multi-marketplace validation — additive fields
+# ---------------------------------------------------------------------------
+
+def test_rank_candidates_exposes_multi_marketplace_validation():
+    evidence = [
+        _item("https://gumroad.example/p/1", "Curso de Repostería",
+              commercial=_commercial("Gumroad", price=25.0, sales=500,
+                                     reviews=2000)),
+        _item("https://etsy.example/p/2", "curso de reposteria",
+              commercial=_commercial("Etsy", price=25.0, sales=500,
+                                     reviews=2000)),
+        _item("https://hotmart.example/p/3", "Otro producto",
+              commercial=_commercial("Hotmart", price=25.0, sales=500,
+                                     reviews=2000)),
+    ]
+    ranked = rank_candidates(evidence)
+    by_stem = {c["title_stem"]: c for c in ranked}
+
+    # Stem present in 2 distinct marketplaces -> validated in both.
+    shared = by_stem["curso de reposteria"]
+    assert shared["validated_marketplaces"] == 2
+    assert shared["multi_marketplace_validated"] is True
+
+    # Single marketplace -> not multi-marketplace validated.
+    single = by_stem["otro producto"]
+    assert single["validated_marketplaces"] == 1
+    assert single["multi_marketplace_validated"] is False
+
+
+def test_candidate_schema_validation_fields_are_additive_with_defaults():
+    from app.schemas.research import Candidate
+
+    candidate = Candidate(marketplace="Gumroad", title_stem="curso",
+                          sellability=5.0)
+    assert candidate.validated_marketplaces == 1
+    assert candidate.multi_marketplace_validated is False
+
+
+def test_evaluator_vendabilidad_rationale_mentions_validated_count():
+    evidence = [
+        _item("https://gumroad.example/p/1", "Curso",
+              commercial=_commercial("Gumroad", price=25.0, sales=500,
+                                     reviews=2000)),
+        _item("https://etsy.example/p/2", "Curso",
+              commercial=_commercial("Etsy", price=25.0, sales=500,
+                                     reviews=2000)),
+        _item("https://hotmart.example/p/3", "Otro",
+              commercial=_commercial("Hotmart", price=25.0, sales=500,
+                                     reviews=2000)),
+    ]
+    result = evaluator.evaluate_opportunity({"evidence": evidence})
+    vendabilidad = result["scores"][-1]
+    # 3 candidates: "curso" sold in Gumroad + Etsy (2 validated),
+    # "otro" only in Hotmart -> 2/3 validated in 2+ marketplaces.
+    assert "2/3 candidatos validados en 2+ marketplaces." \
+        in vendabilidad["rationale"]
