@@ -6,7 +6,7 @@ persists the report through the atomic finalization path.
 GET /research-jobs/{job_id} returns owner-scoped job state, lazily synchronized
 with the Agent, including the finalized report artifact when available.
 """
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import logging
 from fastapi import APIRouter, Depends, Request, HTTPException, status, Body, Query
@@ -15,6 +15,8 @@ from typing import Any
 from app.api.dependencies import get_current_user
 from app.repositories.conversation_repository import get_conversation
 from app.repositories.research_job_repository import (
+    create_research_decision,
+    get_research_artifact_version,
     get_research_job_by_conversation_id,
     get_research_job_by_id,
     update_research_job_status,
@@ -327,6 +329,32 @@ def decide_research_job(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
         )
+
+    # B6a: persist the decision row AFTER the CAS status update succeeded.
+    # Trade-off: the status transition is already committed at this point; a
+    # persistence failure here is logged and never rolls back the transition
+    # (the response stays 200), so the decision row can lag the status.
+    version = job_row.get("current_version")
+    if version:
+        try:
+            artifact = get_research_artifact_version(pool=db_pool, job_id=job_id, version=version)
+            if artifact is None:
+                logger.warning(
+                    "No artifact version %s for job %s; decision row not persisted", version, job_id
+                )
+            else:
+                create_research_decision(
+                    pool=db_pool,
+                    decision_id=uuid4(),
+                    job_id=job_id,
+                    artifact_version_id=artifact["id"],
+                    decision=payload.status,
+                    actor_user_id=current_user["id"],
+                    content_digest=artifact["content_digest"],
+                    idempotency_key=uuid4(),
+                )
+        except Exception:  # noqa: BLE001 - must not roll back a committed status update
+            logger.exception("Decision persistence failed for job %s", job_id)
 
     return {
         "job_id": job_row["id"],

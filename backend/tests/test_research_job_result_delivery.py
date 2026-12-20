@@ -803,3 +803,80 @@ class TestPostStartsPoller:
         finally:
             route_client.app.dependency_overrides.clear()
             route_app.state.data_agent_client = None
+
+class TestSyncPersistsCandidates:
+    """T1/B8: report candidates are persisted on sync after atomic finalize."""
+
+    def test_succeeded_report_candidates_are_persisted_on_sync(self):
+        from app.services import research_job_service
+
+        job = _job(status="researching", current_version=None)
+        attempt = _attempt(status="running", job_id=job["id"], agent_research_id=str(uuid4()))
+        candidates = [
+            {"marketplace": "Gumroad", "title_stem": "guia de finanzas", "sellability": 6.2},
+        ]
+        report = {"summary": "hallazgos", "candidates": candidates}
+        client = FakeAgentClient(response=_agent_response("succeeded", attempt["agent_research_id"], result=report))
+
+        with (
+            patch.object(research_job_service, "get_research_job_by_id", side_effect=[job, {**job, "status": "review_required", "current_version": 1}]),
+            patch.object(research_job_service, "get_latest_research_job_attempt", return_value=attempt),
+            patch.object(research_job_service, "atomic_finalize_attempt_result", return_value=_artifact(job["id"], attempt["id"])) as finalize,
+            patch.object(research_job_service, "store_research_candidates", return_value=1) as store,
+        ):
+            result = research_job_service.sync_research_job_with_agent(
+                db_pool=MagicMock(), data_agent_client=client, job_id=job["id"]
+            )
+
+        assert finalize.call_count == 1
+        store.assert_called_once()
+        kwargs = store.call_args.kwargs
+        assert kwargs["job_id"] == job["id"]
+        assert kwargs["execution_id"] == attempt["agent_research_id"]
+        assert kwargs["candidates"] == candidates
+        assert result["status"] == "review_required"
+
+    def test_report_without_candidates_key_stores_no_rows_and_never_fails(self):
+        """Missing candidates key: no persistence call, finalization unaffected."""
+        from app.services import research_job_service
+
+        job = _job(status="researching", current_version=None)
+        attempt = _attempt(status="running", job_id=job["id"], agent_research_id=str(uuid4()))
+        report = {"summary": "hallazgos"}  # no candidates
+        client = FakeAgentClient(response=_agent_response("succeeded", attempt["agent_research_id"], result=report))
+
+        with (
+            patch.object(research_job_service, "get_research_job_by_id", side_effect=[job, {**job, "status": "review_required", "current_version": 1}]),
+            patch.object(research_job_service, "get_latest_research_job_attempt", return_value=attempt),
+            patch.object(research_job_service, "atomic_finalize_attempt_result", return_value=_artifact(job["id"], attempt["id"])) as finalize,
+            patch.object(research_job_service, "store_research_candidates") as store,
+        ):
+            result = research_job_service.sync_research_job_with_agent(
+                db_pool=MagicMock(), data_agent_client=client, job_id=job["id"]
+            )
+
+        assert finalize.call_count == 1
+        store.assert_not_called()
+        assert result["status"] == "review_required"
+
+    def test_candidate_store_failure_does_not_fail_finalization(self):
+        """Soft-fail: persistence errors are logged, finalization and sync succeed."""
+        from app.services import research_job_service
+
+        job = _job(status="researching", current_version=None)
+        attempt = _attempt(status="running", job_id=job["id"], agent_research_id=str(uuid4()))
+        report = {"summary": "hallazgos", "candidates": [{"marketplace": "Gumroad", "title_stem": "x", "sellability": 5.0}]}
+        client = FakeAgentClient(response=_agent_response("succeeded", attempt["agent_research_id"], result=report))
+
+        with (
+            patch.object(research_job_service, "get_research_job_by_id", side_effect=[job, {**job, "status": "review_required", "current_version": 1}]),
+            patch.object(research_job_service, "get_latest_research_job_attempt", return_value=attempt),
+            patch.object(research_job_service, "atomic_finalize_attempt_result", return_value=_artifact(job["id"], attempt["id"])) as finalize,
+            patch.object(research_job_service, "store_research_candidates", side_effect=RuntimeError("db down")),
+        ):
+            result = research_job_service.sync_research_job_with_agent(
+                db_pool=MagicMock(), data_agent_client=client, job_id=job["id"]
+            )
+
+        assert finalize.call_count == 1
+        assert result["status"] == "review_required"

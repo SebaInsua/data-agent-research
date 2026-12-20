@@ -1156,8 +1156,11 @@ def create_research_decision(
         
         artifact_id, artifact_version, job_status, job_current_version, conversation_user_id, stored_digest = result
         
-        # Job must be review_required
-        if job_status != 'review_required':
+        # Job must be review_required — or already in the exact decision state.
+        # The status route persists this row AFTER the CAS transition moved the
+        # job to approved/rejected (B6a); one-decision-per-artifact stays
+        # enforced by the unique constraint on artifact_version_id.
+        if job_status not in ('review_required', decision):
             raise ValueError(f"Job must be review_required, got {job_status}")
         
         # Artifact version must match job's current_version exactly
@@ -1199,5 +1202,147 @@ def create_research_decision(
                      'comment', 'created_at']
             return {fields[i]: ret[i] for i in range(len(fields))}
         return None
+
+
+_CANDIDATE_INSERT_SQL = """
+            INSERT INTO research_candidates
+                (job_id, execution_id, marketplace, title_stem, price, currency,
+                 sales_count, reviews_count, sellability, validated_marketplaces,
+                 multi_marketplace_validated, evidence_urls)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (job_id, marketplace, title_stem) DO UPDATE SET
+                execution_id = EXCLUDED.execution_id,
+                price = EXCLUDED.price,
+                currency = EXCLUDED.currency,
+                sales_count = EXCLUDED.sales_count,
+                reviews_count = EXCLUDED.reviews_count,
+                sellability = EXCLUDED.sellability,
+                validated_marketplaces = EXCLUDED.validated_marketplaces,
+                multi_marketplace_validated = EXCLUDED.multi_marketplace_validated,
+                evidence_urls = EXCLUDED.evidence_urls
+            RETURNING job_id
+"""
+
+
+def store_research_candidates(
+    pool: ConnectionPool,
+    job_id: UUID,
+    execution_id: str | None,
+    candidates: list[dict],
+) -> int:
+    """Persist research candidates for a job (B8), upsert-safe.
+
+    One row per (job_id, marketplace, title_stem): re-delivering the same
+    report updates the existing row instead of duplicating it
+    (ON CONFLICT ... DO UPDATE against the UNIQUE constraint in
+    backend/migrations/004_add_research_candidates.sql).
+
+    Validates the candidate list before any SQL runs (repository convention:
+    ValueError on invalid input). Returns the count of stored rows (each
+    candidate maps to exactly one inserted or updated row).
+
+    The report blob remains the source of truth; this table is a projection
+    for cross-run candidate history. Callers that must not fail finalization
+    on persistence errors are expected to catch exceptions (soft-fail).
+    """
+    if not isinstance(candidates, list):
+        raise ValueError("candidates must be a list of dicts")
+
+    rows = []
+    for index, candidate in enumerate(candidates):
+        if not isinstance(candidate, dict):
+            raise ValueError(f"candidate at index {index} must be a dict")
+
+        marketplace = candidate.get("marketplace")
+        if not isinstance(marketplace, str) or not marketplace.strip():
+            raise ValueError(f"candidate at index {index} must have a non-empty marketplace")
+
+        title_stem = candidate.get("title_stem")
+        if not isinstance(title_stem, str) or not title_stem.strip():
+            raise ValueError(f"candidate at index {index} must have a non-empty title_stem")
+
+        sellability = candidate.get("sellability")
+        if (
+            isinstance(sellability, bool)
+            or not isinstance(sellability, (int, float))
+            or not (0 <= sellability <= 10)
+        ):
+            raise ValueError(
+                f"candidate at index {index} sellability must be a number in 0-10"
+            )
+
+        evidence_urls = candidate.get("evidence_urls")
+        if evidence_urls is None:
+            evidence_urls = []
+        if not isinstance(evidence_urls, list):
+            raise ValueError(f"candidate at index {index} evidence_urls must be a list")
+
+        validated_marketplaces = candidate.get("validated_marketplaces")
+        if validated_marketplaces is None:
+            validated_marketplaces = 1
+
+        rows.append((
+            job_id,
+            execution_id,
+            marketplace,
+            title_stem,
+            candidate.get("price"),
+            candidate.get("currency"),
+            candidate.get("sales_count"),
+            candidate.get("reviews_count"),
+            sellability,
+            validated_marketplaces,
+            bool(candidate.get("multi_marketplace_validated")),
+            Jsonb(evidence_urls),
+        ))
+
+    if not rows:
+        return 0
+
+    stored = 0
+    with pool.connection() as connection:
+        for params in rows:
+            cursor = connection.execute(_CANDIDATE_INSERT_SQL, params)
+            if cursor.fetchone() is not None:
+                stored += 1
+    return stored
+
+
+_RECENT_DECISIONS_LIMIT_MAX = 50
+
+
+def get_recent_conversation_decisions(
+    pool: ConnectionPool,
+    conversation_id: UUID,
+    limit: int = 20,
+) -> list[dict]:
+    """Recent research decisions for a conversation (B6b), newest first.
+
+    Shaped for the agent wire contract: [{"decision": ..., "market": ...}],
+    where market is the job's request_json market (text or None). Bounded by
+    limit, capped at 50 rows.
+    """
+    bounded_limit = max(1, min(int(limit), _RECENT_DECISIONS_LIMIT_MAX))
+    with pool.connection() as connection:
+        cursor = connection.execute(
+            """
+            SELECT d.decision, j.request_json->>'market' AS market
+            FROM research_decisions d
+            JOIN research_jobs j ON j.id = d.job_id
+            WHERE j.conversation_id = %s
+            ORDER BY d.created_at DESC
+            LIMIT %s
+            """,
+            (conversation_id, bounded_limit),
+        )
+        rows = cursor.fetchall()
+
+    decisions = []
+    for row in rows:
+        if isinstance(row, dict):
+            decisions.append({"decision": row["decision"], "market": row["market"]})
+        else:
+            decisions.append({"decision": row[0], "market": row[1]})
+    return decisions
 
 

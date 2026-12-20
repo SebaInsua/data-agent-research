@@ -885,3 +885,296 @@ class TestResearchJobDecision:
             mock_update.assert_not_called()
         finally:
             client.app.dependency_overrides.clear()
+
+
+class TestResearchJobDecisionPersistence:
+    """T2/B6a: a research_decisions row is persisted after a successful CAS
+    status update; CAS/409/422 semantics stay unchanged."""
+
+    def _artifact(self, job_id, version=1):
+        now = datetime.now(timezone.utc)
+        return {
+            "id": uuid4(),
+            "job_id": job_id,
+            "version": version,
+            "schema_version": "1.0",
+            "report_status": "completed",
+            "report_jsonb": {"summary": "ok"},
+            "content_digest": "d" * 64,
+            "created_at": now,
+        }
+
+    def _job_row(self, job_id, conversation_id, status, version=1):
+        now = datetime.now(timezone.utc)
+        return {
+            "id": job_id,
+            "conversation_id": conversation_id,
+            "request_json": {"market": "fintech"},
+            "status": status,
+            "current_version": version,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def test_approve_persists_decision_row_after_cas_success(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_review = self._job_row(job_id, conversation_id, "review_required")
+        job_approved = self._job_row(job_id, conversation_id, "approved", version=1)
+        artifact = self._artifact(job_id, version=1)
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", side_effect=[job_review, job_approved]),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status", return_value=True),
+                patch.object(research_jobs, "get_research_artifact_version", return_value=artifact) as mock_artifact,
+                patch.object(research_jobs, "create_research_decision", return_value={"id": uuid4(), "decision": "approved"}) as mock_decision,
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "approved", "current_status": "review_required"},
+                )
+
+            assert response.status_code == 200, response.text
+            mock_artifact.assert_called_once_with(pool=mock_db_pool, job_id=job_id, version=1)
+            kwargs = mock_decision.call_args.kwargs
+            assert kwargs["job_id"] == job_id
+            assert kwargs["artifact_version_id"] == artifact["id"]
+            assert kwargs["decision"] == "approved"
+            assert kwargs["actor_user_id"] == mock_current_user["id"]
+            assert kwargs["content_digest"] == artifact["content_digest"]
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_reject_persists_decision_row_after_cas_success(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_review = self._job_row(job_id, conversation_id, "review_required")
+        job_rejected = self._job_row(job_id, conversation_id, "rejected", version=1)
+        artifact = self._artifact(job_id, version=1)
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", side_effect=[job_review, job_rejected]),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status", return_value=True),
+                patch.object(research_jobs, "get_research_artifact_version", return_value=artifact),
+                patch.object(research_jobs, "create_research_decision", return_value={"id": uuid4(), "decision": "rejected"}) as mock_decision,
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "rejected", "current_status": "review_required"},
+                )
+
+            assert response.status_code == 200, response.text
+            assert mock_decision.call_args.kwargs["decision"] == "rejected"
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_decision_persistence_failure_does_not_roll_back_status_update(self, client, mock_db_pool, mock_current_user):
+        """Trade-off: the status update is committed before persistence; a
+        persistence failure is logged and the response stays 200."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_review = self._job_row(job_id, conversation_id, "review_required")
+        job_approved = self._job_row(job_id, conversation_id, "approved", version=1)
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", side_effect=[job_review, job_approved]),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status", return_value=True) as mock_update,
+                patch.object(research_jobs, "get_research_artifact_version", return_value=self._artifact(job_id)),
+                patch.object(research_jobs, "create_research_decision", side_effect=RuntimeError("db down")),
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "approved", "current_status": "review_required"},
+                )
+
+            assert response.status_code == 200, response.text
+            assert response.json()["status"] == "approved"
+            mock_update.assert_called_once()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_missing_artifact_skips_decision_persistence(self, client, mock_db_pool, mock_current_user):
+        """No finalized artifact (current_version None): status update succeeds,
+        no decision row is persisted."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_review = self._job_row(job_id, conversation_id, "review_required")
+        job_approved = self._job_row(job_id, conversation_id, "approved", version=None)
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", side_effect=[job_review, job_approved]),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status", return_value=True),
+                patch.object(research_jobs, "get_research_artifact_version") as mock_artifact,
+                patch.object(research_jobs, "create_research_decision") as mock_decision,
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "approved", "current_status": "review_required"},
+                )
+
+            assert response.status_code == 200, response.text
+            mock_artifact.assert_not_called()
+            mock_decision.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_failed_cas_does_not_persist_decision(self, client, mock_db_pool, mock_current_user):
+        """CAS miss (409): no decision row is persisted."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_row = self._job_row(job_id, conversation_id, "review_required")
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job_row),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "update_research_job_status", return_value=False),
+                patch.object(research_jobs, "create_research_decision") as mock_decision,
+            ):
+                response = client.patch(
+                    f"/research-jobs/{job_id}/status",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"job_id": str(job_id), "status": "approved", "current_status": "researching"},
+                )
+
+            assert response.status_code == 409, response.text
+            mock_decision.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+
+class TestResearchJobRoutePriorDecisions:
+    """T3/B6b: continuation dispatch carries prior_decisions; first runs omit it."""
+
+    def _stub_data_agent(self, client, mock_db_pool):
+        client.app.state.db_pool = mock_db_pool
+        client.app.state.data_agent_client = MagicMock()
+        client.app.state.data_agent_client.submit_research_execution.side_effect = (
+            lambda payload, idempotency_key: httpx.Response(
+                202, json={"contract_version": "1.0", "execution_id": payload["execution_id"],
+                           "job_id": payload["job_id"], "attempt_id": payload["attempt_id"], "state": "accepted"},
+            )
+        )
+
+    def test_continuation_dispatch_includes_prior_decisions(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.services import research_job_service
+
+        conversation_id = uuid4()
+        prev_id = uuid4()
+        job_id = uuid4()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        self._stub_data_agent(client, mock_db_pool)
+        decisions = [
+            {"decision": "rejected", "market": "fintech"},
+            {"decision": "approved", "market": None},
+        ]
+
+        try:
+            with (
+                patch.object(research_job_service, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_job_service, "get_research_job_by_id",
+                    return_value={"id": prev_id, "conversation_id": conversation_id}),
+                patch.object(research_job_service, "get_research_job_result",
+                    return_value={"job": {"id": prev_id}, "result": {"report_jsonb": {
+                        "executive_summary": "s", "findings": ["f"], "scores": [], "limitations": [], "evidence_count": 1}}}),
+                patch.object(research_job_service, "get_recent_conversation_decisions", return_value=decisions) as mock_decisions,
+                patch.object(research_job_service, "create_research_job", return_value={
+                    "id": job_id, "conversation_id": conversation_id, "request_json": {"market": "fintech"},
+                    "status": "submitted", "current_version": None, "created_at": datetime.now(), "updated_at": datetime.now()}),
+                patch.object(research_job_service, "create_research_job_attempt", return_value={"status": "prepared"}),
+                patch.object(research_job_service, "record_initial_agent_dispatch",
+                    return_value={"attempt_status": "running", "job_status": "researching"}),
+            ):
+                response = client.post(
+                    "/research-jobs",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"conversation_id": str(conversation_id), "market": "fintech",
+                          "target_segment": "urban users", "objective": "Identify adoption barriers",
+                          "geography": "Argentina", "language": "es", "max_results_per_query": 5,
+                          "previous_job_id": str(prev_id)},
+                )
+
+            assert response.status_code == 201, response.text
+            mock_decisions.assert_called_once_with(pool=mock_db_pool, conversation_id=conversation_id)
+            payload = client.app.state.data_agent_client.submit_research_execution.call_args.args[0]
+            assert payload.get("prior_decisions") == decisions
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_first_run_dispatch_omits_prior_decisions(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.services import research_job_service
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        self._stub_data_agent(client, mock_db_pool)
+
+        try:
+            with (
+                patch.object(research_job_service, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_job_service, "create_research_job", return_value={
+                    "id": job_id, "conversation_id": conversation_id, "request_json": {"market": "fintech"},
+                    "status": "submitted", "current_version": None, "created_at": datetime.now(), "updated_at": datetime.now()}),
+                patch.object(research_job_service, "create_research_job_attempt", return_value={"status": "prepared"}),
+                patch.object(research_job_service, "record_initial_agent_dispatch",
+                    return_value={"attempt_status": "running", "job_status": "researching"}),
+                patch.object(research_job_service, "get_recent_conversation_decisions") as mock_decisions,
+            ):
+                response = client.post(
+                    "/research-jobs",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"conversation_id": str(conversation_id), "market": "fintech",
+                          "target_segment": "urban users", "objective": "Identify adoption barriers",
+                          "geography": "Argentina", "language": "es", "max_results_per_query": 5},
+                )
+
+            assert response.status_code == 201, response.text
+            mock_decisions.assert_not_called()
+            payload = client.app.state.data_agent_client.submit_research_execution.call_args.args[0]
+            assert "prior_decisions" not in payload
+        finally:
+            client.app.dependency_overrides.clear()

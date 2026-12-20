@@ -1274,3 +1274,143 @@ def test_atomic_finalize_uses_captured_values_in_final_cas_non_null():
     assert nonnull_params[3] == 5, f"Param[3] captured_current_version must be 5, got {nonnull_params[3]}"
     assert nonnull_params[4] == 6, f"Param[4] new_version mismatch: expected {expected_nonnull_params[4]}, got {nonnull_params[4]}"
 
+
+
+# =============================================================================
+# T1/B8: research_candidates persistence + T3/B6b decision history read
+# =============================================================================
+
+def _sample_candidate(**overrides):
+    candidate = {
+        "marketplace": "Gumroad",
+        "title_stem": "guia de finanzas personales",
+        "price": 25.0,
+        "currency": "USD",
+        "sales_count": 120,
+        "reviews_count": 40,
+        "sellability": 7.4,
+        "validated_marketplaces": 2,
+        "multi_marketplace_validated": True,
+        "evidence_urls": ["https://example.com/a"],
+    }
+    candidate.update(overrides)
+    return candidate
+
+
+def test_store_research_candidates_uses_upsert_and_returns_stored_count():
+    """RED: upsert-safe INSERT ... ON CONFLICT (job_id, marketplace, title_stem)
+    DO UPDATE per candidate; returns the count of stored rows; evidence_urls
+    bound via Jsonb."""
+    from app.repositories.research_job_repository import store_research_candidates
+    from psycopg.types.json import Jsonb
+
+    job_id = uuid4()
+    execution_id = "exec-123"
+    cursor = FakeCursor(rows=[{"job_id": job_id}, {"job_id": job_id}])
+    pool = FakePool(FakeConnection(cursor))
+
+    stored = store_research_candidates(
+        pool, job_id, execution_id,
+        [_sample_candidate(), _sample_candidate(marketplace="Etsy")],
+    )
+
+    assert stored == 2, f"Expected 2 stored rows, got {stored}"
+    assert len(cursor.executed_queries) == 2, "One upsert statement per candidate"
+    for query, params in cursor.executed_queries:
+        assert "INSERT INTO research_candidates" in query
+        assert "ON CONFLICT (job_id, marketplace, title_stem)" in query, \
+            "Upsert conflict target must match UNIQUE (job_id, marketplace, title_stem)"
+        assert "DO UPDATE" in query.upper(), "Must be upsert-safe (DO UPDATE), not fail on duplicates"
+        assert "::jsonb" not in query, "SQL should NOT use ::jsonb cast in query string"
+        assert "%s" in query
+
+        # job_id and execution_id are the first two parameters of every statement
+        assert params[0] == job_id, f"First param must be job_id, got {params[0]}"
+        assert params[1] == execution_id, f"Second param must be execution_id, got {params[1]}"
+
+        # evidence_urls bound through Jsonb wrapper (repo convention)
+        jsonb_params = [p for p in params if isinstance(p, Jsonb)]
+        assert len(jsonb_params) == 1, f"Expected one Jsonb wrapper per candidate, got {jsonb_params}"
+    assert cursor.executed_queries[0][1][11].obj == ["https://example.com/a"]
+
+
+def test_store_research_candidates_empty_list_returns_zero_without_query():
+    """RED: empty candidate list stores nothing and executes no SQL."""
+    from app.repositories.research_job_repository import store_research_candidates
+
+    cursor = FakeCursor(rows=[])
+    pool = FakePool(FakeConnection(cursor))
+
+    stored = store_research_candidates(pool, uuid4(), None, [])
+
+    assert stored == 0
+    assert len(cursor.executed_queries) == 0, "No SQL must run for an empty candidate list"
+
+
+def test_store_research_candidates_rejects_invalid_candidates():
+    """RED: repository conventions — invalid input raises ValueError before any SQL."""
+    from app.repositories.research_job_repository import store_research_candidates
+
+    invalid_cases = [
+        ("not-a-list", "candidates must be a list"),
+        ([["Gumroad"]], "must be a dict"),
+        ([{"title_stem": "x", "sellability": 5.0}], "non-empty marketplace"),
+        ([{"marketplace": "Gumroad", "sellability": 5.0}], "non-empty title_stem"),
+        ([{"marketplace": "Gumroad", "title_stem": "x"}], "sellability must be a number"),
+        ([{"marketplace": "Gumroad", "title_stem": "x", "sellability": 11}], "sellability must be a number"),
+        ([{"marketplace": "Gumroad", "title_stem": "x", "sellability": -1}], "sellability must be a number"),
+        ([{"marketplace": "Gumroad", "title_stem": "x", "sellability": "alta"}], "sellability must be a number"),
+        ([{"marketplace": "", "title_stem": "x", "sellability": 5.0}], "non-empty marketplace"),
+    ]
+    for candidates, label in invalid_cases:
+        cursor = FakeCursor(rows=[])
+        pool = FakePool(FakeConnection(cursor))
+        with pytest.raises(ValueError, match=label):
+            store_research_candidates(pool, uuid4(), None, candidates)
+        assert len(cursor.executed_queries) == 0, f"Invalid input must not run SQL ({label})"
+
+
+def test_get_recent_conversation_decisions_returns_decision_market_pairs():
+    """RED (T3/B6b): bounded read of recent decisions for a conversation,
+    shaped for the agent wire contract: [{"decision": ..., "market": ...}]."""
+    from app.repositories.research_job_repository import get_recent_conversation_decisions
+
+    conversation_id = uuid4()
+    cursor = FakeCursor(rows=[("rejected", "fintech"), ("approved", None)])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_recent_conversation_decisions(pool, conversation_id)
+
+    assert result == [
+        {"decision": "rejected", "market": "fintech"},
+        {"decision": "approved", "market": None},
+    ]
+    assert len(cursor.executed_queries) == 1
+    query, params = cursor.executed_queries[0]
+    assert "research_decisions" in query
+    assert "research_jobs" in query, "market comes from the job's request_json"
+    assert "LIMIT" in query.upper(), "The read must be bounded"
+    assert isinstance(params[-1], int), f"Limit must be a bounded integer, got {params[-1]}"
+    assert params[-1] <= 50, "Limit must stay bounded (<= 50)"
+
+
+def test_decision_precheck_accepts_job_already_transitioned_to_decision_state():
+    """RED (T2/B6a): the route persists the decision row AFTER the CAS moved
+    the job to the decision status, so the precheck must accept
+    job_status == decision (one-decision-per-artifact stays enforced by the
+    unique constraint)."""
+    from app.repositories.research_job_repository import create_research_decision
+
+    artifact_id, job_id, user_id = uuid4(), uuid4(), uuid4()
+    cursor = FakeCursor(rows=[
+        (artifact_id, 2, "approved", 2, user_id, "digest-1"),  # precheck row
+        (artifact_id, job_id, artifact_id, "approved", user_id, "digest-1", uuid4(), None, None),
+    ])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = create_research_decision(
+        pool, uuid4(), job_id, artifact_id, "approved", user_id, "digest-1", uuid4()
+    )
+
+    assert result is not None, "Decision must be persisted when job already holds the decision status"
+    assert result["decision"] == "approved"

@@ -25,6 +25,12 @@ def read_migration_sql():
     project_root = Path(__file__).parent.parent.parent
     return (project_root / "migrations" / "002_backend_research_jobs.sql").read_text()
 
+
+def read_candidate_migration_sql():
+    """Read the candidate persistence migration (backend/migrations/004)."""
+    project_root = Path(__file__).parent.parent.parent
+    return (project_root / "backend" / "migrations" / "004_add_research_candidates.sql").read_text()
+
 def extract_table_section(sql, table_name):
     """Extract CREATE TABLE block for given table from SQL."""
     comment_idx = sql.find(f'TABLE: {table_name}')
@@ -629,3 +635,105 @@ def test_07_additional_constraints():
     )
     assert has_length_pattern is not None, \
         "Must have length(btrim(schema_version)) > 0 CHECK pattern in research_artifact_versions section"
+
+
+# =============================================================================
+# TEST 8: research_candidates migration (004_add_research_candidates.sql)
+# =============================================================================
+
+# =============================================================================
+# TEST 8: research_candidates migration (004_add_research_candidates.sql)
+# =============================================================================
+
+def test_08_research_candidates_migration_structure():
+    """RED: Verify the 004 migration creates research_candidates with exact schema.
+
+    - Transaction envelope BEGIN/COMMIT and Backend psql invocation guidance.
+    - Fail-if-exists creation: bare CREATE TABLE (no IF NOT EXISTS), no ALTER/DROP.
+    - Columns: id bigserial PK, job_id UUID FK research_jobs(id), execution_id,
+      marketplace NOT NULL, title_stem NOT NULL, price NUMERIC NULL, currency,
+      sales_count INTEGER NULL, reviews_count INTEGER NULL, sellability NUMERIC
+      NOT NULL CHECK 0-10, validated_marketplaces INTEGER NOT NULL DEFAULT 1,
+      multi_marketplace_validated BOOLEAN NOT NULL DEFAULT false,
+      evidence_urls JSONB NOT NULL DEFAULT '[]', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW().
+    - UNIQUE (job_id, marketplace, title_stem) for upsert-safe dedupe.
+    - Index on job_id.
+    """
+    sql = read_candidate_migration_sql()
+
+    # Transaction envelope + Backend invocation guidance (002/003 style)
+    assert re.search(r'^\s*BEGIN', sql, re.MULTILINE), "Must begin with BEGIN"
+    assert 'COMMIT;' in sql.rstrip(), "Must end with COMMIT;"
+    assert 'BACKEND_DATABASE_URL' in sql, "Must mention BACKEND_DATABASE_URL"
+    assert 'psql "$BACKEND_DATABASE_URL" -v ON_ERROR_STOP=1' in sql, \
+        "Must have exact psql invocation: psql \"$BACKEND_DATABASE_URL\" -v ON_ERROR_STOP=1"
+
+    # Fail-if-exists: bare CREATE TABLE, no idempotent guard, no destructive DDL
+    assert re.search(r'CREATE TABLE research_candidates\s*\(', sql), \
+        "Must create research_candidates with bare CREATE TABLE (fail-if-exists)"
+    assert 'CREATE TABLE IF NOT EXISTS research_candidates' not in sql, \
+        "research_candidates must use fail-if-exists creation (no IF NOT EXISTS)"
+    assert 'ALTER TABLE' not in sql.upper(), "Migration must not ALTER any existing tables"
+    assert 'DROP TABLE' not in sql.upper(), "Migration must not DROP any tables"
+    assert 'DROP INDEX' not in sql.upper(), "Migration must not DROP any indexes"
+
+    # id bigserial primary key
+    assert re.search(r'id\s+BIGSERIAL\s+PRIMARY\s+KEY', sql, re.IGNORECASE), \
+        "Must have id BIGSERIAL PRIMARY KEY"
+
+    # job_id UUID FK to research_jobs(id) — research_jobs.id is UUID in migration 002
+    assert re.search(
+        r'job_id\s+UUID\s+NOT\s+NULL\s*REFERENCES\s+research_jobs\s*\(\s*id\s*\)',
+        sql, re.IGNORECASE
+    ), "Must have job_id UUID NOT NULL REFERENCES research_jobs(id)"
+
+    # execution_id (nullable correlation to the agent execution)
+    assert re.search(r'execution_id\s+TEXT', sql, re.IGNORECASE), \
+        "Must have execution_id column"
+
+    # marketplace and title_stem NOT NULL (composite unique key members)
+    assert re.search(r'marketplace\s+TEXT\s+NOT\s+NULL', sql, re.IGNORECASE), \
+        "Must have marketplace TEXT NOT NULL"
+    assert re.search(r'title_stem\s+TEXT\s+NOT\s+NULL', sql, re.IGNORECASE), \
+        "Must have title_stem TEXT NOT NULL"
+
+    # nullable commercial metrics
+    assert re.search(r'price\s+NUMERIC(?!\s+NOT\s+NULL)', sql, re.IGNORECASE), \
+        "Must have nullable price NUMERIC"
+    assert re.search(r'currency\s+TEXT', sql, re.IGNORECASE), "Must have currency column"
+    assert re.search(r'sales_count\s+INTEGER', sql, re.IGNORECASE), "Must have sales_count INTEGER"
+    assert re.search(r'reviews_count\s+INTEGER', sql, re.IGNORECASE), "Must have reviews_count INTEGER"
+
+    # sellability NOT NULL with 0-10 CHECK
+    assert re.search(r'sellability\s+NUMERIC\s+NOT\s+NULL', sql, re.IGNORECASE), \
+        "Must have sellability NUMERIC NOT NULL"
+    assert re.search(r'CHECK\s*\(\s*sellability\s*>=\s*0\s+AND\s*sellability\s*<=\s*10\s*\)',
+                     sql, re.IGNORECASE), \
+        "Must have CHECK (sellability >= 0 AND sellability <= 10)"
+
+    # validated_marketplaces / multi_marketplace_validated defaults
+    assert re.search(r'validated_marketplaces\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+1',
+                     sql, re.IGNORECASE), \
+        "Must have validated_marketplaces INTEGER NOT NULL DEFAULT 1"
+    assert re.search(r'multi_marketplace_validated\s+BOOLEAN\s+NOT\s+NULL\s+DEFAULT\s+(FALSE|false)',
+                     sql, re.IGNORECASE), \
+        "Must have multi_marketplace_validated BOOLEAN NOT NULL DEFAULT false"
+
+    # evidence_urls JSONB NOT NULL DEFAULT '[]'
+    assert re.search(r"evidence_urls\s+JSONB\s+NOT\s+NULL\s+DEFAULT\s+'\[\]'", sql, re.IGNORECASE), \
+        "Must have evidence_urls JSONB NOT NULL DEFAULT '[]'"
+
+    # created_at timestamptz NOT NULL DEFAULT now()
+    assert re.search(r'created_at\s+TIMESTAMPTZ\s+NOT\s+NULL\s+DEFAULT\s+(NOW\(\)|now\(\))',
+                     sql, re.IGNORECASE), \
+        "Must have created_at TIMESTAMPTZ NOT NULL DEFAULT now()"
+
+    # UNIQUE (job_id, marketplace, title_stem) — upsert conflict target
+    assert re.search(r'UNIQUE\s*\(\s*job_id\s*,\s*marketplace\s*,\s*title_stem\s*\)',
+                     sql, re.IGNORECASE), \
+        "Must have UNIQUE (job_id, marketplace, title_stem)"
+
+    # Index on job_id for per-job lookups
+    assert re.search(r'CREATE\s+INDEX\s+(IF\s+NOT\s+EXISTS\s+)?idx_research_candidates_job\s*\n?\s*ON\s+research_candidates\s*\(\s*job_id\s*\)',
+                     sql, re.IGNORECASE), \
+        "Must have index idx_research_candidates_job ON research_candidates(job_id)"

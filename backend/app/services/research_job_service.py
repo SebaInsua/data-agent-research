@@ -19,10 +19,12 @@ from app.repositories.research_job_repository import (
     create_research_job,
     create_research_job_attempt,
     get_latest_research_job_attempt,
+    get_recent_conversation_decisions,
     get_research_artifact_version,
     get_research_job_attempts_for_job,
     get_research_job_by_id,
     record_initial_agent_dispatch,
+    store_research_candidates,
     transition_attempt_to_reconciliation,
     update_research_job_attempt_status,
     update_research_job_status,
@@ -186,6 +188,14 @@ def create_research_job_from_initial_request(
     }
     if prior_research is not None:
         payload["prior_research"] = prior_research
+        # B6b: additive prior_decisions for continuation runs (absent on first
+        # runs). Best-effort: a read failure is logged and the field omitted.
+        try:
+            payload["prior_decisions"] = get_recent_conversation_decisions(
+                pool=db_pool, conversation_id=conversation_id
+            )
+        except Exception:  # noqa: BLE001 - continuation context is best-effort
+            logger.exception("Prior decisions read failed for conversation %s", conversation_id)
     canonical_payload = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     request_digest = sha256(canonical_payload.encode("utf-8")).hexdigest()
     create_research_job_attempt(
@@ -262,6 +272,33 @@ def _mark_attempt_and_job_failed(db_pool: ConnectionPool, job: dict, attempt: di
         status="failed",
         current_status=job["status"],
     )
+
+
+def _persist_candidates_best_effort(
+    db_pool: ConnectionPool,
+    job_id: UUID,
+    attempt: dict,
+    report: dict,
+) -> None:
+    """Persist report candidates (B8) without ever failing finalization.
+
+    Soft-fail by design: the report blob remains the source of truth, so a
+    persistence error is logged and swallowed.
+    """
+    candidates = report.get("candidates")
+    if not candidates:
+        return
+    try:
+        store_research_candidates(
+            pool=db_pool,
+            job_id=job_id,
+            execution_id=attempt.get("agent_research_id"),
+            candidates=candidates,
+        )
+    except Exception:  # noqa: BLE001 - candidate persistence must never fail finalization
+        logger.exception(
+            "Candidate persistence failed for job %s; report blob remains source of truth", job_id
+        )
 
 
 def sync_research_job_with_agent(
@@ -343,7 +380,7 @@ def sync_research_job_with_agent(
             report_status = result.get("report_status")
             if report_status not in RESEARCH_ARTIFACT_REPORT_STATUSES:
                 report_status = "completed"
-            atomic_finalize_attempt_result(
+            finalized = atomic_finalize_attempt_result(
                 db_pool,
                 attempt_id=attempt["id"],
                 artifact_id=uuid4(),
@@ -354,6 +391,8 @@ def sync_research_job_with_agent(
                 schema_version=_REPORT_SCHEMA_VERSION,
                 report_status=report_status,
             )
+            if finalized:
+                _persist_candidates_best_effort(db_pool, job["id"], attempt, result)
         else:
             _mark_attempt_and_job_failed(
                 db_pool,
