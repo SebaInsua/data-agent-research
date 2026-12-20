@@ -38,6 +38,7 @@ class ResearchState(TypedDict, total=False):
     language: str
     max_results_per_query: int
     prior_research: dict[str, Any] | None
+    prior_decisions: list[dict[str, Any]] | None
     research_plan: list[dict[str, Any]]
     current_task: dict[str, Any]
     evidence: Annotated[list[dict[str, Any]], merge_evidence]

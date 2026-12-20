@@ -83,6 +83,9 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         - max_results_per_query (optional, default 5): int, ge=1, le=10
         - prior_research (optional): dict | None — continuation context from a previous job
           ({previous_job_id, executive_summary, findings, scores, limitations, evidence_count})
+        - prior_decisions (optional): list[dict] — prior review decisions for the
+          conversation's jobs, used to re-weight candidates on continuation runs
+          ([{"decision": "approved"|"rejected", "market": str | None}])
 
     EXCLUDED fields (contract envelope metadata):
         - contract_version: API contract version metadata
@@ -113,6 +116,7 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         'language',         # required, default "es"
         'max_results_per_query',  # optional, default 5
         'prior_research',        # optional continuation context (dict | None)
+        'prior_decisions',       # optional prior decisions for evaluator re-weighting (list[dict])
     }
     
     CONTRACT_ENVELOPE_FIELDS = {

@@ -1,4 +1,6 @@
 
+import unicodedata
+
 from app.graph.research.state import ResearchState
 from app.nodes.research.candidate_scoring import rank_candidates, saturation
 
@@ -54,6 +56,78 @@ def _apply_citation_safety_pass(claims):
         else:
             discarded += 1
     return kept, discarded
+
+
+# Candidate history re-weighting (B6b): a rejected prior decision penalizes
+# matching candidates by × 0.7 sellability per matching rejected decision.
+REJECTION_PENALTY_FACTOR = 0.7
+
+
+def _normalize_match_token(text):
+    """Lowercase, strip accents/punctuation for case/accent-insensitive matching."""
+    decomposed = unicodedata.normalize("NFD", (text or "").lower())
+    without_marks = "".join(
+        char for char in decomposed if not unicodedata.combining(char)
+    )
+    collapsed = "".join(
+        char for char in without_marks if char.isalnum() or char.isspace()
+    )
+    return " ".join(collapsed.split())
+
+
+def _matches_rejection(candidate, token):
+    """True when the candidate matches a rejected market token: title_stem
+    containment or marketplace equality (both case/accent-insensitive)."""
+    if not token:
+        return False
+    stem = _normalize_match_token(candidate.get("title_stem"))
+    if token in stem:
+        return True
+    marketplace = _normalize_match_token(candidate.get("marketplace"))
+    return bool(marketplace) and marketplace == token
+
+
+def _apply_prior_decision_penalties(candidates, prior_decisions):
+    """Re-weight candidates from prior review decisions (B6b, additive).
+
+    Only rejected decisions with a non-null market token penalize: each
+    matching candidate gets sellability × 0.7 (rounded to 0.1, clamped 0-10)
+    per matching rejected decision, applied sequentially in decision order.
+    Approved decisions add no penalty. Absent/empty decisions leave candidates
+    unchanged (backward compatible, deterministic).
+
+    Returns (candidates, matched_markets) where matched_markets is the unique
+    list of raw market tokens that penalized at least one candidate, in
+    decision order (for the rationale clause).
+    """
+    if not prior_decisions:
+        return candidates, []
+
+    matched_markets = []
+    for decision in prior_decisions:
+        if not isinstance(decision, dict) or decision.get("decision") != "rejected":
+            continue
+        market = decision.get("market")
+        if not isinstance(market, str) or not market.strip():
+            continue
+        token = _normalize_match_token(market)
+        if not token:
+            continue
+        penalized_any = False
+        for candidate in candidates:
+            if _matches_rejection(candidate, token):
+                base = candidate.get("sellability") or 0
+                penalized = max(0.0, min(10.0, base * REJECTION_PENALTY_FACTOR))
+                candidate["sellability"] = round(penalized, 1)
+                penalized_any = True
+        if penalized_any:
+            matched_markets.append(market.strip())
+
+    unique_markets = []
+    for market in matched_markets:
+        if market not in unique_markets:
+            unique_markets.append(market)
+    return candidates, unique_markets
 
 
 def evaluate_opportunity(state: ResearchState) -> dict:
@@ -190,6 +264,14 @@ def evaluate_opportunity(state: ResearchState) -> dict:
     # Sellability scoring (B3) and saturation metric (B4): additive wiring.
     # The three area scores above are untouched.
     candidates = rank_candidates(evidence)
+    # B6b (additive): re-weight from prior review decisions; absent decisions
+    # leave candidates exactly as ranked (backward compatible).
+    candidates, penalized_markets = _apply_prior_decision_penalties(
+        candidates, state.get("prior_decisions")
+    )
+    if penalized_markets:
+        # Deterministic re-rank with the same key after penalties.
+        candidates.sort(key=lambda item: (-item["sellability"], item["title_stem"]))
     saturation_result = saturation(evidence)
     top_scores = [candidate["sellability"] for candidate in candidates[:3]]
     vendabilidad_score = (
@@ -202,14 +284,19 @@ def evaluate_opportunity(state: ResearchState) -> dict:
     multi_validated_count = sum(
         1 for candidate in candidates if candidate["multi_marketplace_validated"]
     )
+    vendability_rationale = (
+        f"{len(candidates)} candidatos comerciales evaluados. "
+        f"Saturación: {saturation_result['saturation_level']}. "
+        f"{multi_validated_count}/{len(candidates)} candidatos validados en 2+ marketplaces."
+    )
+    if penalized_markets:
+        vendability_rationale += (
+            f" penalizado por rechazo previo: {', '.join(penalized_markets)}."
+        )
     scores.append({
         "criterion": "vendabilidad",
         "score": vendabilidad_score,
-        "rationale": (
-            f"{len(candidates)} candidatos comerciales evaluados. "
-            f"Saturación: {saturation_result['saturation_level']}. "
-            f"{multi_validated_count}/{len(candidates)} candidatos validados en 2+ marketplaces."
-        ),
+        "rationale": vendability_rationale,
         "evidence_count": len(candidates),
         "domains_count": len(candidate_marketplaces),
     })
