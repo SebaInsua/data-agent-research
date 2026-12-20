@@ -42,6 +42,7 @@ export function ResearchReportView({ result }: { result: ResearchArtifactResult 
   const evidence = asList(report.evidence)
   const limitations = asList(report.limitations)
   const continuation = asRecord(report.continuation)
+  const nicheRanking = asList(report.niche_ranking)
   const evidenceCount = asNumber(report.evidence_count) ?? evidence.length
 
   const statusLabel = STATUS_LABELS[result.report_status] ?? result.report_status
@@ -59,6 +60,46 @@ export function ResearchReportView({ result }: { result: ResearchArtifactResult 
         <p className="research-objective">
           <strong>Objetivo:</strong> {objective}
         </p>
+      )}
+
+      {nicheRanking.length > 0 && (
+        <section className="research-niche-ranking">
+          <h5>Nichos más rentables</h5>
+          {nicheRanking.map((item, index) => {
+            const record = asRecord(item)
+            if (!record) return null
+            const rank = asNumber(record.rank)
+            const niche = asString(record.niche)
+            const score = asNumber(record.score)
+            const scoreBasis = asString(record.score_basis)
+            const suggestedProduct = asString(record.suggested_product)
+            const price = asNumber(record.price)
+            const currency = asString(record.currency)
+            const itemEvidenceCount = asNumber(record.evidence_count)
+            return (
+              <div className="niche-card" key={rank ?? index}>
+                <div className="score-card-header">
+                  <strong className="score-criterion">#{rank ?? index + 1} {niche ?? 'Nicho'}</strong>
+                  {score !== null && <span className="score-value">{score.toFixed(1)}</span>}
+                  {scoreBasis && (
+                    <span className="score-evidence">
+                      {scoreBasis === 'sellability' ? 'sellability' : 'soporte de evidencia'}
+                    </span>
+                  )}
+                </div>
+                {suggestedProduct && <p className="score-rationale">Producto sugerido: {suggestedProduct}</p>}
+                {(price !== null || itemEvidenceCount !== null) && (
+                  <small className="evidence-meta">
+                    {[
+                      price !== null ? `${currency ? `${currency} ` : ''}${price}` : null,
+                      itemEvidenceCount !== null ? `${itemEvidenceCount} evidencias` : null,
+                    ].filter(Boolean).join(' · ')}
+                  </small>
+                )}
+              </div>
+            )
+          })}
+        </section>
       )}
 
       {scores.length > 0 && (

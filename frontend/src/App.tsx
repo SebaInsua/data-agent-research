@@ -69,6 +69,7 @@ function App() {
   const [researchObjective, setResearchObjective] = useState('')
   const [researchGeography, setResearchGeography] = useState('')
   const [previousResearchJobId, setPreviousResearchJobId] = useState<string | null>(null)
+  const [researchType, setResearchType] = useState<'market_validation' | 'niche_discovery'>('market_validation')
 
   async function api(path: string, options: RequestInit = {}) {
     const headers = new Headers(options.headers)
@@ -235,6 +236,7 @@ function App() {
     setResearchTargetSegment(typeof request.target_segment === 'string' ? request.target_segment : '')
     setResearchObjective(typeof request.objective === 'string' ? request.objective : '')
     setResearchGeography(typeof request.geography === 'string' ? request.geography : '')
+    setResearchType(request.research_type === 'niche_discovery' ? 'niche_discovery' : 'market_validation')
     setPreviousResearchJobId(job.job_id)
     setError('')
   }
@@ -255,12 +257,13 @@ function App() {
       const response = await api('/research-jobs', { method: 'POST', body: JSON.stringify({
         conversation_id: targetConversationId, market, target_segment: targetSegment, objective,
         geography: researchGeography.trim() || null, language: 'es', max_results_per_query: 5,
+        research_type: researchType,
         ...(previousResearchJobId ? { previous_job_id: previousResearchJobId } : {}),
       }) })
       const data = await response.json()
       // Clear the form only once the submission succeeded; on failure the
       // user's input must survive so they can retry (advisory R2-002).
-      setResearchMarket(''); setResearchTargetSegment(''); setResearchObjective(''); setResearchGeography('')
+      setResearchMarket(''); setResearchTargetSegment(''); setResearchObjective(''); setResearchGeography(''); setResearchType('market_validation')
       setResearchJobStatus(null); setResearchPollError(null)
       setActiveResearchJobId(data.job_id)
       setPreviousResearchJobId(null)
@@ -377,12 +380,21 @@ function App() {
       <footer className="input-area">
         {selectedFiles.length > 0 && <div className="selected-files">{selectedFiles.map(file => <span key={file.file_id}>{file.filename}<button onClick={() => setSelectedFiles(items => items.filter(item => item.file_id !== file.file_id))}>×</button></span>)}</div>}
         <form className="research-form" onSubmit={submitResearch}>
-          <label>Mercado<input type="text" value={researchMarket} onChange={e => setResearchMarket(e.target.value)} placeholder="p. ej., fintech en Argentina" disabled={loading} /></label>
-          <label>Segmento objetivo<input type="text" value={researchTargetSegment} onChange={e => setResearchTargetSegment(e.target.value)} placeholder="p. ej., usuarios de billeteras digitales" disabled={loading} /></label>
-          <label>Objetivo<textarea value={researchObjective} onChange={e => setResearchObjective(e.target.value)} placeholder="¿Qué querés averiguar?" rows={2} disabled={loading} /></label>
+          <label>Tipo de investigación
+            <select value={researchType} onChange={e => setResearchType(e.target.value as 'market_validation' | 'niche_discovery')} disabled={loading}>
+              <option value="market_validation">Producto / mercado específico</option>
+              <option value="niche_discovery">Descubrimiento de nichos</option>
+            </select>
+          </label>
+          <label>{researchType === 'niche_discovery' ? 'Categoría base' : 'Mercado'}<input type="text" value={researchMarket} onChange={e => setResearchMarket(e.target.value)} placeholder={researchType === 'niche_discovery' ? 'p. ej., productos digitales, plantillas, educación' : 'p. ej., fintech en Argentina'} disabled={loading} /></label>
+          <label>Segmento objetivo<input type="text" value={researchTargetSegment} onChange={e => setResearchTargetSegment(e.target.value)} placeholder={researchType === 'niche_discovery' ? 'p. ej., creadores de contenido, estudiantes' : 'p. ej., usuarios de billeteras digitales'} disabled={loading} /></label>
+          <label>Objetivo<textarea value={researchObjective} onChange={e => setResearchObjective(e.target.value)} placeholder={researchType === 'niche_discovery' ? '¿Qué nichos rentables buscás y para qué tipo de producto digital?' : '¿Qué querés averiguar?'} rows={2} disabled={loading} /></label>
           <label>Geografía (opcional)<input type="text" value={researchGeography} onChange={e => setResearchGeography(e.target.value)} placeholder="p. ej., Argentina" disabled={loading} /></label>
           <button type="submit" disabled={loading}>{loading ? 'Registrando...' : previousResearchJobId ? 'Profundizar investigación' : 'Registrar investigación'}</button>
         </form>
+        {researchType === 'niche_discovery' && (
+          <p className="deepen-hint">El agente genera los nichos candidatos por vos, investiga cada uno y devuelve un ranking de los más rentables con un producto digital sugerido.</p>
+        )}
         {previousResearchJobId && (
           <p className="deepen-hint">Profundizando la investigación anterior: se conservan los hallazgos previos y se diferencian los nuevos.</p>
         )}
