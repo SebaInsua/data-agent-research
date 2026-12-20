@@ -134,6 +134,67 @@ def _apply_prior_decision_penalties(candidates, prior_decisions):
     return candidates, unique_markets
 
 
+def _apply_validation_feedback(candidates, outcomes):
+    """Annotate candidates from real post-publish validation outcomes (R7 loop,
+    T3/S4, additive annotation-only).
+
+    ANNOTATION-ONLY: the sellability formula and the ranking are untouched —
+    no pinned number shifts. Candidates are matched to outcomes on normalized
+    (marketplace, title_stem) via _normalize_match_token (case/accent
+    insensitive); both parts must match. An outcome with outcome_sales present
+    and > 0 annotates {recorded_sales, recorded_revenue, signal:
+    "validated_demand", provenance: "real"}; outcome_sales == 0 annotates
+    {signal: "no_observed_demand", provenance: "real"}. Outcomes with
+    outcome_sales None (recorded before any observation) annotate nothing.
+    Absent/empty outcomes leave candidates unchanged (backward compatible).
+
+    Declared boundary: outcomes arrive conversation-scoped and only on
+    continuation runs (PUSH precedent of prior_decisions); cross-conversation
+    and cross-run matching is out of scope.
+    """
+    if not outcomes:
+        return candidates
+
+    outcomes_by_key = {}
+    for outcome in outcomes:
+        if not isinstance(outcome, dict):
+            continue
+        marketplace = _normalize_match_token(outcome.get("marketplace"))
+        title_stem = _normalize_match_token(outcome.get("title_stem"))
+        if not marketplace or not title_stem:
+            continue
+        key = (marketplace, title_stem)
+        if key not in outcomes_by_key:
+            # Outcomes arrive newest-first: keep the freshest observation.
+            outcomes_by_key[key] = outcome
+
+    for candidate in candidates:
+        key = (
+            _normalize_match_token(candidate.get("marketplace")),
+            _normalize_match_token(candidate.get("title_stem")),
+        )
+        outcome = outcomes_by_key.get(key)
+        if outcome is None:
+            continue
+        outcome_sales = outcome.get("outcome_sales")
+        if isinstance(outcome_sales, bool) or not isinstance(outcome_sales, int):
+            continue  # No observable sales yet: nothing to annotate, nothing fabricated.
+        if outcome_sales > 0:
+            candidate["validation_feedback"] = {
+                "recorded_sales": outcome_sales,
+                "recorded_revenue": outcome.get("outcome_revenue"),
+                "signal": "validated_demand",
+                "provenance": "real",
+            }
+        else:
+            candidate["validation_feedback"] = {
+                "signal": "no_observed_demand",
+                "provenance": "real",
+            }
+
+    return candidates
+
+
 def evaluate_opportunity(state: ResearchState) -> dict:
     evidence = state.get("evidence", [])
     scores = []
@@ -276,6 +337,12 @@ def evaluate_opportunity(state: ResearchState) -> dict:
     if penalized_markets:
         # Deterministic re-rank with the same key after penalties.
         candidates.sort(key=lambda item: (-item["sellability"], item["title_stem"]))
+    # T3/S4 (additive, annotation-only): real post-publish validation outcomes
+    # annotate matching candidates; the sellability formula and ranking are
+    # untouched. Absent/empty outcomes leave candidates unchanged.
+    candidates = _apply_validation_feedback(
+        candidates, state.get("validation_outcomes")
+    )
     saturation_result = saturation(evidence)
     # T1 / S2+S5 (additive): observed demand-signal provenance surfaced in the
     # vendabilidad rationale; real numbers already feed the demand component

@@ -40,6 +40,7 @@ class ResearchState(TypedDict, total=False):
     use_data_connectors: bool
     prior_research: dict[str, Any] | None
     prior_decisions: list[dict[str, Any]] | None
+    validation_outcomes: list[dict[str, Any]] | None
     research_plan: list[dict[str, Any]]
     current_task: dict[str, Any]
     evidence: Annotated[list[dict[str, Any]], merge_evidence]

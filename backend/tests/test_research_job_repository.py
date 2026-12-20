@@ -1651,3 +1651,66 @@ def test_get_validation_outcomes_for_job_empty_history_returns_empty_list():
 
     assert result == []
     assert len(cursor.executed_queries) == 1
+
+
+def test_get_recent_validation_outcomes_returns_wire_shape_newest_first_bounded():
+    """RED (T3/S4): bounded, conversation-scoped read of validation outcomes
+    shaped for the agent wire contract (frozen contract): each dict is
+    {marketplace, title_stem, outcome_sales, outcome_revenue, recorded_at},
+    newest first, capped at 20 rows."""
+    from app.repositories.research_job_repository import get_recent_validation_outcomes
+
+    conversation_id = uuid4()
+    rows = [
+        ("Gumroad", "guia de finanzas personales", 12, 299.9, datetime(2026, 1, 15, 12, 0, 0)),
+        ("Hotmart", "curso de inversion", None, None, datetime(2026, 1, 10, 9, 0, 0)),
+    ]
+    cursor = FakeCursor(rows=rows)
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_recent_validation_outcomes(pool, conversation_id)
+
+    assert result == [
+        {"marketplace": "Gumroad", "title_stem": "guia de finanzas personales",
+         "outcome_sales": 12, "outcome_revenue": 299.9, "recorded_at": rows[0][4]},
+        {"marketplace": "Hotmart", "title_stem": "curso de inversion",
+         "outcome_sales": None, "outcome_revenue": None, "recorded_at": rows[1][4]},
+    ], f"Expected the frozen wire shape, newest first, got {result}"
+    assert len(cursor.executed_queries) == 1
+    query, params = cursor.executed_queries[0]
+    assert "research_validation_outcomes" in query
+    assert "research_jobs" in query, "conversation scoping comes from the jobs join"
+    assert "conversation_id = %s" in query, "must filter by conversation_id"
+    assert "ORDER BY" in query.upper() and "RECORDED_AT DESC" in query.upper(), \
+        "Validation loop needs newest-first ordering"
+    assert "LIMIT" in query.upper(), "The read must be bounded"
+    assert params[0] == conversation_id
+    assert isinstance(params[-1], int), f"Limit must be a bounded integer, got {params[-1]}"
+    assert params[-1] <= 20, "Limit must stay capped at 20 (frozen contract)"
+
+
+def test_get_recent_validation_outcomes_oversized_limit_clamps_to_cap():
+    """RED (T3/S4): an oversized limit clamps to the 20-row cap."""
+    from app.repositories.research_job_repository import get_recent_validation_outcomes
+
+    cursor = FakeCursor(rows=[])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_recent_validation_outcomes(pool, uuid4(), limit=999)
+
+    assert result == []
+    assert cursor.executed_queries[0][1][-1] == 20
+
+
+def test_get_recent_validation_outcomes_empty_history_returns_empty_list():
+    """RED (T3/S4): a conversation with no validation outcomes returns [],
+    not an error."""
+    from app.repositories.research_job_repository import get_recent_validation_outcomes
+
+    cursor = FakeCursor(rows=[])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_recent_validation_outcomes(pool, uuid4())
+
+    assert result == []
+    assert len(cursor.executed_queries) == 1

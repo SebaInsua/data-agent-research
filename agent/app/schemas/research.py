@@ -83,6 +83,10 @@ class Candidate(BaseModel):
     audience_channels: dict[str, Any] | None = Field(
         default=None, description="Audiencia/canal (R6): keywords de canal en la evidencia"
     )
+    # Additive (Fase 5 / T3 R7): real post-publish validation feedback annotation.
+    validation_feedback: dict[str, Any] | None = Field(
+        default=None, description="Validación R7: señal de demanda real post-publicación"
+    )
 
 
 class ResearchReport(BaseModel):

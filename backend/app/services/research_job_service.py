@@ -20,6 +20,7 @@ from app.repositories.research_job_repository import (
     create_research_job_attempt,
     get_latest_research_job_attempt,
     get_recent_conversation_decisions,
+    get_recent_validation_outcomes,
     get_research_artifact_version,
     get_research_job_attempts_for_job,
     get_research_job_by_id,
@@ -196,6 +197,14 @@ def create_research_job_from_initial_request(
             )
         except Exception:  # noqa: BLE001 - continuation context is best-effort
             logger.exception("Prior decisions read failed for conversation %s", conversation_id)
+        # T3/S4: additive validation_outcomes for continuation runs (absent on
+        # first runs). Best-effort: a read failure is logged and the field omitted.
+        try:
+            payload["validation_outcomes"] = get_recent_validation_outcomes(
+                pool=db_pool, conversation_id=conversation_id
+            )
+        except Exception:  # noqa: BLE001 - continuation context is best-effort
+            logger.exception("Validation outcomes read failed for conversation %s", conversation_id)
     canonical_payload = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     request_digest = sha256(canonical_payload.encode("utf-8")).hexdigest()
     create_research_job_attempt(

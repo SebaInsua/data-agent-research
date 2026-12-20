@@ -86,6 +86,11 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         - prior_decisions (optional): list[dict] — prior review decisions for the
           conversation's jobs, used to re-weight candidates on continuation runs
           ([{"decision": "approved"|"rejected", "market": str | None}])
+        - validation_outcomes (optional): list[dict] — real post-publish validation
+          outcomes for the conversation's jobs, used to annotate candidates on
+          continuation runs ([{"marketplace": str, "title_stem": str,
+          "outcome_sales": int | None, "outcome_revenue": float | None,
+          "recorded_at": str | None}], newest-first, capped at 20)
 
     EXCLUDED fields (contract envelope metadata):
         - contract_version: API contract version metadata
@@ -117,6 +122,7 @@ def _map_request_body_to_research_state(request_body: dict) -> dict:
         'max_results_per_query',  # optional, default 5
         'prior_research',        # optional continuation context (dict | None)
         'prior_decisions',       # optional prior decisions for evaluator re-weighting (list[dict])
+        'validation_outcomes',   # optional real post-publish validation outcomes for evaluator annotation (list[dict])
         'use_data_connectors',   # optional: activate real-data connectors (Gumroad, etc.)
     }
     

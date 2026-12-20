@@ -1543,3 +1543,70 @@ def get_validation_outcomes_for_job(
         return [dict(row) for row in cursor.fetchall()]
 
 
+_RECENT_VALIDATION_LIMIT_MAX = 20
+
+
+def get_recent_validation_outcomes(
+    pool: ConnectionPool,
+    conversation_id: UUID,
+    limit: int = 20,
+) -> list[dict]:
+    """Recent validation outcomes across a conversation's jobs (R7 loop read path, T3/S4).
+
+    Read-path counterpart of the validation loop: newest first
+    (ORDER BY recorded_at DESC) across all jobs of ``conversation_id``,
+    mirroring ``get_recent_conversation_decisions``. Shaped for the agent wire
+    contract (frozen): each dict is {"marketplace", "title_stem",
+    "outcome_sales", "outcome_revenue", "recorded_at"}, bounded by ``limit``
+    and capped at 20 rows. Read-only.
+
+    Declared boundary: outcomes are conversation-scoped and only delivered on
+    continuation dispatches; cross-conversation/cross-run matching is out of
+    scope.
+
+    Args:
+        pool: Database connection pool
+        conversation_id: Conversation whose jobs' outcomes are listed
+        limit: Maximum rows to return (clamped to 1..20)
+
+    Returns:
+        List of dicts with the frozen wire shape, newest first; empty list when
+        no outcomes exist yet.
+    """
+    bounded_limit = max(1, min(int(limit), _RECENT_VALIDATION_LIMIT_MAX))
+    with pool.connection() as connection:
+        cursor = connection.execute(
+            """
+            SELECT vo.marketplace, vo.title_stem, vo.outcome_sales,
+                   vo.outcome_revenue, vo.recorded_at
+            FROM research_validation_outcomes vo
+            JOIN research_jobs j ON j.id = vo.job_id
+            WHERE j.conversation_id = %s
+            ORDER BY vo.recorded_at DESC
+            LIMIT %s
+            """,
+            (conversation_id, bounded_limit),
+        )
+        rows = cursor.fetchall()
+
+    outcomes = []
+    for row in rows:
+        if isinstance(row, dict):
+            outcomes.append({
+                "marketplace": row["marketplace"],
+                "title_stem": row["title_stem"],
+                "outcome_sales": row["outcome_sales"],
+                "outcome_revenue": row["outcome_revenue"],
+                "recorded_at": row["recorded_at"],
+            })
+        else:
+            outcomes.append({
+                "marketplace": row[0],
+                "title_stem": row[1],
+                "outcome_sales": row[2],
+                "outcome_revenue": row[3],
+                "recorded_at": row[4],
+            })
+    return outcomes
+
+
