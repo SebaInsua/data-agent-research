@@ -1178,3 +1178,238 @@ class TestResearchJobRoutePriorDecisions:
             assert "prior_decisions" not in payload
         finally:
             client.app.dependency_overrides.clear()
+
+
+class TestResearchCandidateHistoryRoutes:
+    """T2/S4 (B8 read path): GET candidates per job and recent-across-jobs listing."""
+
+    def _candidate_row(self, candidate_id, job_id, **overrides):
+        row = {
+            "id": candidate_id,
+            "job_id": job_id,
+            "execution_id": "exec-123",
+            "marketplace": "Gumroad",
+            "title_stem": "guia de finanzas personales",
+            "price": 25.0,
+            "currency": "USD",
+            "sales_count": 120,
+            "reviews_count": 40,
+            "sellability": 7.4,
+            "validated_marketplaces": 2,
+            "multi_marketplace_validated": True,
+            "evidence_urls": ["https://example.com/a"],
+            "created_at": datetime(2026, 1, 1, 12, 0, 0),
+        }
+        row.update(overrides)
+        return row
+
+    def test_owner_gets_candidates_for_job_with_expected_shape(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Owner gets 200 with mapped candidate rows (id -> candidate_id)."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        job_id = uuid4()
+        conversation_id = uuid4()
+        rows = [
+            self._candidate_row(1, job_id, sellability=8.0),
+            self._candidate_row(2, job_id, sellability=5.0, marketplace="Etsy"),
+        ]
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id",
+                    return_value={"id": job_id, "conversation_id": conversation_id}),
+                patch.object(research_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(research_jobs, "get_research_candidates_for_job", return_value=rows) as mock_get,
+            ):
+                response = client.get(
+                    f"/research-jobs/{job_id}/candidates",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert isinstance(body, list)
+            assert len(body) == 2
+            assert body[0]["candidate_id"] == 1
+            assert body[0]["job_id"] == str(job_id)
+            assert body[0]["marketplace"] == "Gumroad"
+            assert body[0]["title_stem"] == "guia de finanzas personales"
+            assert body[0]["sellability"] == 8.0
+            assert body[0]["price"] == 25.0
+            assert body[0]["currency"] == "USD"
+            assert body[0]["sales_count"] == 120
+            assert body[0]["reviews_count"] == 40
+            assert body[0]["validated_marketplaces"] == 2
+            assert body[0]["multi_marketplace_validated"] is True
+            assert body[0]["evidence_urls"] == ["https://example.com/a"]
+            assert body[0]["execution_id"] == "exec-123"
+            assert body[1]["candidate_id"] == 2
+            mock_get.assert_called_once_with(mock_db_pool, job_id)
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_candidates_requires_authentication(self, client):
+        """No credentials -> 401 before any repository read."""
+        response = client.get(f"/research-jobs/{uuid4()}/candidates")
+        assert response.status_code == 401
+
+    def test_candidates_returns_404_when_job_missing(self, client, mock_db_pool, mock_current_user):
+        """Unknown job -> 404 and the candidate getter is not queried."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=None),
+                patch.object(research_jobs, "get_research_candidates_for_job") as mock_get,
+            ):
+                response = client.get(
+                    f"/research-jobs/{uuid4()}/candidates",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 404, response.text
+            assert response.json()["detail"]["error"] == "resource_not_found"
+            mock_get.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_candidates_returns_404_when_conversation_not_owned(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Job exists but conversation is not owned -> 404, no candidate read."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id",
+                    return_value={"id": uuid4(), "conversation_id": uuid4()}),
+                patch.object(research_jobs, "get_conversation", return_value=None),
+                patch.object(research_jobs, "get_research_candidates_for_job") as mock_get,
+            ):
+                response = client.get(
+                    f"/research-jobs/{uuid4()}/candidates",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 404, response.text
+            assert response.json()["detail"]["error"] == "resource_not_found"
+            mock_get.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_candidates_returns_empty_list_for_job_without_history(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Owned job with no candidates yet -> 200 with an empty list, not an error."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id",
+                    return_value={"id": uuid4(), "conversation_id": uuid4()}),
+                patch.object(research_jobs, "get_conversation", return_value={"id": uuid4()}),
+                patch.object(research_jobs, "get_research_candidates_for_job", return_value=[]),
+            ):
+                response = client.get(
+                    f"/research-jobs/{uuid4()}/candidates",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 200, response.text
+            assert response.json() == []
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_owner_gets_recent_candidates_across_jobs_scoped_to_user(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """Recent-across-jobs listing: 200, user-scoped, bounded limit, newest first."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        rows = [
+            self._candidate_row(1, uuid4(), sellability=9.0),
+            self._candidate_row(2, uuid4(), sellability=6.0),
+        ]
+
+        try:
+            with patch.object(research_jobs, "get_recent_research_candidates", return_value=rows) as mock_get:
+                response = client.get(
+                    "/research-jobs/candidates/recent?limit=10",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert len(body) == 2
+            assert body[0]["candidate_id"] == 1
+            assert body[0]["job_id"] == str(rows[0]["job_id"])
+            assert body[1]["candidate_id"] == 2
+            mock_get.assert_called_once_with(mock_db_pool, mock_current_user["id"], limit=10)
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_recent_candidates_returns_empty_list_when_no_history(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """No candidates yet -> 200 with an empty list, not an error."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with patch.object(research_jobs, "get_recent_research_candidates", return_value=[]):
+                response = client.get(
+                    "/research-jobs/candidates/recent",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 200, response.text
+            assert response.json() == []
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_recent_candidates_rejects_out_of_range_limit(
+        self, client, mock_db_pool, mock_current_user
+    ):
+        """limit outside 1..50 -> 422 before any repository read."""
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        try:
+            with patch.object(research_jobs, "get_recent_research_candidates") as mock_get:
+                response = client.get(
+                    "/research-jobs/candidates/recent?limit=0",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+
+            assert response.status_code == 422, response.text
+            mock_get.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()

@@ -329,6 +329,32 @@ class ResearchJobStatusResponse(BaseModel):
     result: ResearchArtifactVersionResponse | None = None
 
 
+class ResearchCandidateResponse(BaseModel):
+    """Scored candidate history row (B8 read path, T2/S4).
+
+    Projection of a `research_candidates` row (migration 004) returned by the
+    read-only candidate-history endpoints. The report blob remains the source
+    of truth; this shape exposes the stored scored candidate for trend
+    comparison across research runs. Nullable commercial metrics stay NULL
+    when the report lacked them.
+    """
+
+    candidate_id: int
+    job_id: UUID
+    execution_id: str | None = None
+    marketplace: str
+    title_stem: str
+    price: float | None = None
+    currency: str | None = None
+    sales_count: int | None = None
+    reviews_count: int | None = None
+    sellability: float
+    validated_marketplaces: int
+    multi_marketplace_validated: bool
+    evidence_urls: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+
 class ResearchDecisionCreateRequest(BaseModel):
     """Defect 4: Binds to UUID artifact_version_id, not numeric version.
     Defect 6: idempotency_key is now UUID type.

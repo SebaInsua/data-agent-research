@@ -5,6 +5,8 @@ then starts a contract-v1 Data Agent execution and a bounded background poller t
 persists the report through the atomic finalization path.
 GET /research-jobs/{job_id} returns owner-scoped job state, lazily synchronized
 with the Agent, including the finalized report artifact when available.
+GET /research-jobs/{job_id}/candidates and GET /research-jobs/candidates/recent
+return the read-only scored candidate history (B8), per job and across jobs.
 """
 from uuid import UUID, uuid4
 
@@ -17,11 +19,14 @@ from app.repositories.conversation_repository import get_conversation
 from app.repositories.research_job_repository import (
     create_research_decision,
     get_research_artifact_version,
+    get_research_candidates_for_job,
     get_research_job_by_conversation_id,
     get_research_job_by_id,
+    get_recent_research_candidates,
     update_research_job_status,
 )
 from app.schemas.research_job import (
+    ResearchCandidateResponse,
     ResearchJobInitialCreateRequest,
     ResearchJobResponse,
     ResearchJobStatusResponse,
@@ -249,6 +254,86 @@ def get_research_job(
         "attempts": [_map_attempt(attempt) for attempt in assembled["attempts"]],
         "result": _map_artifact(assembled["result"]) if assembled["result"] else None,
     }
+
+
+def _map_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Map a repository candidate row to the ResearchCandidateResponse shape."""
+    return {
+        "candidate_id": candidate["id"],
+        "job_id": candidate["job_id"],
+        "execution_id": candidate.get("execution_id"),
+        "marketplace": candidate["marketplace"],
+        "title_stem": candidate["title_stem"],
+        "price": candidate.get("price"),
+        "currency": candidate.get("currency"),
+        "sales_count": candidate.get("sales_count"),
+        "reviews_count": candidate.get("reviews_count"),
+        "sellability": candidate["sellability"],
+        "validated_marketplaces": candidate.get("validated_marketplaces", 1),
+        "multi_marketplace_validated": bool(candidate.get("multi_marketplace_validated", False)),
+        "evidence_urls": candidate.get("evidence_urls") or [],
+        "created_at": candidate["created_at"],
+    }
+
+
+@router.get("/candidates/recent", response_model=list[ResearchCandidateResponse])
+def get_recent_candidate_history(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    limit: int = Query(default=20, ge=1, le=50, description="Max candidates to return, newest first (1..50)."),
+) -> list[dict[str, Any]]:
+    """Recent scored candidates across the owner's research jobs (B8, T2/S4).
+
+    Trend-comparison read path over the stored candidate history: newest
+    first, bounded by ``limit``. Owner scoping is enforced in the repository
+    via the user's conversations. Empty history returns an empty list.
+
+    Raises:
+        HTTPException: 422 when ``limit`` is outside 1..50.
+    """
+    db_pool = request.app.state.db_pool
+    candidates = get_recent_research_candidates(db_pool, current_user["id"], limit=limit)
+    return [_map_candidate(candidate) for candidate in candidates]
+
+
+@router.get("/{job_id}/candidates", response_model=list[ResearchCandidateResponse])
+def get_research_job_candidates(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Owner-scoped scored candidate history for one ResearchJob (B8, T2/S4).
+
+    Read-only projection of the stored candidates for this job, best scored
+    first. A job without stored candidates returns an empty list, not an
+    error. The report blob remains the source of truth.
+
+    Raises:
+        HTTPException: 404 when the job does not exist or its conversation is
+            not owned.
+    """
+    db_pool = request.app.state.db_pool
+
+    job = get_research_job_by_id(db_pool, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    conversation = get_conversation(
+        pool=db_pool,
+        conversation_id=job["conversation_id"],
+        user_id=current_user["id"],
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró la conversación o no pertenece al usuario."},
+        )
+
+    candidates = get_research_candidates_for_job(db_pool, job_id)
+    return [_map_candidate(candidate) for candidate in candidates]
 
 
 @router.patch("/{job_id}/status", response_model=ResearchJobResponse)

@@ -1308,6 +1308,88 @@ def store_research_candidates(
     return stored
 
 
+_CANDIDATE_SELECT_SQL_FIELDS = """
+                id, job_id, execution_id, marketplace, title_stem, price, currency,
+                sales_count, reviews_count, sellability, validated_marketplaces,
+                multi_marketplace_validated, evidence_urls, created_at
+"""
+
+
+def get_research_candidates_for_job(
+    pool: ConnectionPool,
+    job_id: UUID,
+) -> list[dict]:
+    """Read the scored candidates stored for one job (B8 read path, T2/S4).
+
+    Read-only counterpart of ``store_research_candidates``: never writes or
+    deletes candidate rows. Orders best candidates first (sellability DESC,
+    then created_at DESC) so a client can rank a job's history directly.
+
+    Args:
+        pool: Database connection pool
+        job_id: Owning ResearchJob ID
+
+    Returns:
+        List of dicts with candidate fields; empty list when the job has no
+        stored candidates (not an error).
+    """
+    with pool.connection() as connection:
+        cursor = connection.execute(
+            f"""
+            SELECT {_CANDIDATE_SELECT_SQL_FIELDS}
+            FROM research_candidates
+            WHERE job_id = %s
+            ORDER BY sellability DESC, created_at DESC
+            """,
+            (job_id,),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
+
+_RECENT_CANDIDATES_LIMIT_MAX = 50
+
+
+def get_recent_research_candidates(
+    pool: ConnectionPool,
+    user_id: UUID,
+    limit: int = 20,
+) -> list[dict]:
+    """Recent scored candidates across the owner's research jobs (B8, T2/S4).
+
+    Trend-comparison read: newest first (ORDER BY created_at DESC) across all
+    jobs of conversations owned by ``user_id`` (owner scoping enforced by the
+    conversations join). Bounded by ``limit``, capped at 50 rows, mirroring
+    ``get_recent_conversation_decisions``. Read-only.
+
+    Args:
+        pool: Database connection pool
+        user_id: Authenticated user whose jobs' candidates are listed
+        limit: Maximum rows to return (clamped to 1..50)
+
+    Returns:
+        List of dicts with candidate fields, newest first; empty list when no
+        candidates exist yet.
+    """
+    bounded_limit = max(1, min(int(limit), _RECENT_CANDIDATES_LIMIT_MAX))
+    with pool.connection() as connection:
+        cursor = connection.execute(
+            """
+            SELECT c.id, c.job_id, c.execution_id, c.marketplace, c.title_stem,
+                   c.price, c.currency, c.sales_count, c.reviews_count,
+                   c.sellability, c.validated_marketplaces,
+                   c.multi_marketplace_validated, c.evidence_urls, c.created_at
+            FROM research_candidates c
+            JOIN research_jobs j ON j.id = c.job_id
+            JOIN conversations conv ON conv.id = j.conversation_id
+            WHERE conv.user_id = %s
+            ORDER BY c.created_at DESC
+            LIMIT %s
+            """,
+            (user_id, bounded_limit),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
+
 _RECENT_DECISIONS_LIMIT_MAX = 50
 
 

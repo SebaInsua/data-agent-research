@@ -1414,3 +1414,111 @@ def test_decision_precheck_accepts_job_already_transitioned_to_decision_state():
 
     assert result is not None, "Decision must be persisted when job already holds the decision status"
     assert result["decision"] == "approved"
+
+
+# =============================================================================
+# T2/S4 (B8 read path): research_candidates getters — read-only history
+# =============================================================================
+
+def _sample_candidate_row(candidate_id, job_id, **overrides):
+    row = {
+        "id": candidate_id,
+        "job_id": job_id,
+        "execution_id": "exec-123",
+        "marketplace": "Gumroad",
+        "title_stem": "guia de finanzas personales",
+        "price": 25.0,
+        "currency": "USD",
+        "sales_count": 120,
+        "reviews_count": 40,
+        "sellability": 7.4,
+        "validated_marketplaces": 2,
+        "multi_marketplace_validated": True,
+        "evidence_urls": ["https://example.com/a"],
+        "created_at": datetime(2026, 1, 1, 12, 0, 0),
+    }
+    row.update(overrides)
+    return row
+
+
+def test_get_research_candidates_for_job_returns_scored_candidates():
+    """RED (T2/S4): per-job read of stored candidates, highest sellability first."""
+    from app.repositories.research_job_repository import get_research_candidates_for_job
+
+    job_id = uuid4()
+    rows = [
+        _sample_candidate_row(1, job_id, sellability=8.0),
+        _sample_candidate_row(2, job_id, sellability=5.0, marketplace="Etsy"),
+    ]
+    cursor = FakeCursor(rows=rows)
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_research_candidates_for_job(pool, job_id)
+
+    assert result == rows, f"Expected the stored candidate rows, got {result}"
+    assert len(cursor.executed_queries) == 1
+    query, params = cursor.executed_queries[0]
+    assert "FROM research_candidates" in query
+    assert "job_id = %s" in query, "Per-job read must filter by job_id"
+    assert params == (job_id,)
+    assert "ORDER BY SELLABILITY DESC" in query.upper(), "Scored history ranks best candidates first"
+
+
+def test_get_research_candidates_for_job_empty_history_returns_empty_list():
+    """RED (T2/S4): a job with no candidates returns [], not an error."""
+    from app.repositories.research_job_repository import get_research_candidates_for_job
+
+    cursor = FakeCursor(rows=[])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_research_candidates_for_job(pool, uuid4())
+
+    assert result == []
+    assert len(cursor.executed_queries) == 1
+
+
+def test_get_recent_research_candidates_scoped_to_user_bounded_newest_first():
+    """RED (T2/S4): recent-across-jobs listing owner-scoped by user, newest first,
+    bounded by limit (capped at 50, mirroring the decisions history read)."""
+    from app.repositories.research_job_repository import get_recent_research_candidates
+
+    user_id = uuid4()
+    rows = [
+        _sample_candidate_row(1, uuid4(), sellability=9.0),
+        _sample_candidate_row(2, uuid4(), sellability=6.0),
+    ]
+    cursor = FakeCursor(rows=rows)
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_recent_research_candidates(pool, user_id, limit=20)
+
+    assert result == rows
+    assert len(cursor.executed_queries) == 1
+    query, params = cursor.executed_queries[0]
+    assert "FROM research_candidates" in query
+    assert "research_jobs" in query and "conversations" in query, \
+        "Cross-job listing must join through jobs/conversations to scope ownership"
+    assert user_id in params, "Owner scoping must bind the user id"
+    assert "ORDER BY" in query.upper() and "CREATED_AT DESC" in query.upper(), \
+        "Trend comparison needs newest-first ordering"
+    assert "LIMIT" in query.upper(), "The read must be bounded"
+    assert isinstance(params[-1], int), f"Limit must be a bounded integer, got {params[-1]}"
+    assert params[-1] <= 50, "Limit must stay bounded (<= 50)"
+
+    # Over-limit request is clamped, not rejected
+    cursor2 = FakeCursor(rows=[])
+    get_recent_research_candidates(FakePool(FakeConnection(cursor2)), user_id, limit=999)
+    assert cursor2.executed_queries[0][1][-1] <= 50
+
+
+def test_get_recent_research_candidates_empty_history_returns_empty_list():
+    """RED (T2/S4): no candidates yet returns [], not an error."""
+    from app.repositories.research_job_repository import get_recent_research_candidates
+
+    cursor = FakeCursor(rows=[])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_recent_research_candidates(pool, uuid4())
+
+    assert result == []
+    assert len(cursor.executed_queries) == 1
