@@ -226,8 +226,14 @@ def test_vendabilidad_score_reflects_penalized_candidates():
     expected_score = round(sum(top_scores) / len(top_scores), 1)
     assert _vendability(result["scores"])["score"] == expected_score
 
-    # Gumroad was penalized below Hotmart's untouched score: ordering follows.
-    assert candidates[0]["marketplace"] == "Hotmart"
+    # Under the real-economics margin (R4/S2): Gumroad baseline 5.9 penalized
+    # ×0.7 -> 4.1 still tops the ranking; Hotmart has no documented platform
+    # fee, so its degraded margin contributes 0.0 (S6: nothing fabricated).
+    # Ordering follows the penalized sellabilities (desc, title_stem asc).
+    assert candidates[0]["marketplace"] == "Gumroad"
+    assert candidates[0]["sellability"] == 4.1
+    assert candidates[1]["marketplace"] == "Hotmart"
+    assert candidates[1]["sellability"] == 0.0
     assert all(candidate["sellability"] <= 10.0 for candidate in candidates)
 
 

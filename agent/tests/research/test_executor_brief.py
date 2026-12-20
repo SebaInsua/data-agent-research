@@ -172,6 +172,44 @@ def test_empty_report_does_not_crash():
 
 
 # ---------------------------------------------------------------------------
+# Phase 5 T1 (S3 / R6): audience_channel advisory section, derived provenance
+# ---------------------------------------------------------------------------
+
+def test_audience_channel_section_is_advisory_and_derived():
+    brief = build_executor_brief(rich_report())
+    section = brief["audience_channel"]
+    # The rich_report evidence mentions reddit (url) and a forum (title).
+    assert section["provenance"] == "derived"
+    names = [channel["name"] for channel in section["channels"]]
+    assert "reddit" in names
+    assert "forums" in names
+    assert section["total_mentions"] >= 2
+    assert section["top_channels"] == [c["name"] for c in section["channels"]][:3]
+    # Advisory marker: the section is a recommendation, not measured data.
+    assert "derivado" in section["advisory"].lower()
+
+
+def test_audience_channel_without_signals_is_empty_not_fabricated():
+    report = rich_report()
+    report["evidence"] = [
+        {"area": "demand", "url": "https://shop.example/p/1",
+         "title": "Producto", "observation": "sin senal de canal"},
+    ]
+    brief = build_executor_brief(report)
+    section = brief["audience_channel"]
+    assert section["channels"] == []
+    assert section["total_mentions"] == 0
+    assert section["provenance"] == "derived"
+
+
+def test_audience_channel_markdown_rendering_is_present():
+    brief = build_executor_brief(rich_report())
+    md = render_brief_markdown(brief)
+    assert "audiencia" in md.lower()
+    assert "reddit" in md.lower()
+
+
+# ---------------------------------------------------------------------------
 # S3: markdown rendering for the executor agent
 # ---------------------------------------------------------------------------
 

@@ -45,7 +45,6 @@ TITLE_STEM_LENGTH = 40
 # Demand/margin normalization constants (documented formula, B3).
 DEMAND_SALES_CAP = 500
 DEMAND_REVIEWS_CAP = 2000
-MARGIN_PRICE_CAP = 50
 
 # Demand-signal normalization constants (S2/B2): Trends interest is a 0-100
 # index; Wikipedia pageviews are normalized against this documented cap.
@@ -61,6 +60,41 @@ DEMAND_SIGNAL_SOURCE_TYPES = frozenset({"trend_signal", "pageviews"})
 
 UNKNOWN_MARKETPLACE_LEGALITY = 0.4
 UNKNOWN_PRICE_MARGIN = 0.5
+
+# Real platform fees (R4 / S2): documented public fee constants, provenance
+# "derived" (published fee schedules, not observed transactions). Keyed by
+# lowercase marketplace name; lookup is case-insensitive. Marketplaces not
+# listed here have unknown fees: economics marks them "unavailable" and the
+# degraded margin contributes 0.0 — nothing is fabricated.
+PLATFORM_FEES = {
+    "gumroad": {"rate": 0.10, "fixed": 0.0},
+}
+
+# Feasibility (R3 / S1): deterministic buildability scoring over measurable
+# signals only. Base is neutral (5.0) because creation effort is not
+# observable from current sources and is declared as a limitation instead.
+FEASIBILITY_BASE_SCORE = 5.0
+FEASIBILITY_REAL_PRICE_BONUS = 2.0
+FEASIBILITY_LOW_SATURATION_BONUS = 2.0
+FEASIBILITY_HIGH_SATURATION_PENALTY = 2.0
+FEASIBILITY_MULTI_MARKETPLACE_BONUS = 1.0
+FEASIBILITY_LIMITATIONS = [
+    "complexity/tooling/time not observable from current sources",
+]
+
+# Audience/channel keywords (R6 / S3): scanned case-insensitively over
+# title+observation+url of the evidence items. "twitter/x" matches both the
+# word "twitter" and the x.com domain; "forums" matches foro/foros/forum.
+CHANNEL_KEYWORDS = {
+    "reddit": ("reddit",),
+    "instagram": ("instagram",),
+    "tiktok": ("tiktok",),
+    "youtube": ("youtube",),
+    "twitter/x": ("twitter", "x.com"),
+    "facebook": ("facebook",),
+    "discord": ("discord",),
+    "forums": ("foro", "foros", "forum", "forums"),
+}
 
 
 def _commercial_of(item):
@@ -319,6 +353,130 @@ def saturation(evidence):
     }
 
 
+def economics(candidate):
+    """Real economics model (R4 / S2): net revenue and margin from real price.
+
+    Returns {price, currency, platform_fee_rate, net_after_fees, margin,
+    cost_basis: 0.0, provenance} or None when price is None (no fabricated
+    economics). cost_basis is 0.0 because no cost data source exists yet;
+    margin = net_after_fees / price. Platform fees come from PLATFORM_FEES
+    (documented public constants, provenance "derived"). Marketplaces with no
+    documented fee get provenance "unavailable" with None fee/net/margin —
+    the degraded margin then contributes 0.0 to the score (S5/S6).
+    """
+    price = candidate.get("price")
+    if price is None:
+        return None
+    marketplace = (candidate.get("marketplace") or "").lower()
+    fees = PLATFORM_FEES.get(marketplace)
+    cost_basis = 0.0
+    if fees is None:
+        return {
+            "price": price,
+            "currency": candidate.get("currency"),
+            "platform_fee_rate": None,
+            "net_after_fees": None,
+            "margin": None,
+            "cost_basis": cost_basis,
+            "provenance": "unavailable",
+        }
+    net_after_fees = round(price * (1.0 - fees["rate"]) - fees["fixed"], 2)
+    margin = round(net_after_fees / price, 4) if price else 0.0
+    return {
+        "price": price,
+        "currency": candidate.get("currency"),
+        "platform_fee_rate": fees["rate"],
+        "net_after_fees": net_after_fees,
+        "margin": margin,
+        "cost_basis": cost_basis,
+        "provenance": "derived",
+    }
+
+
+def feasibility(candidate, competition_context=None):
+    """Buildability score 0-10 over measurable signals only (R3 / S1).
+
+    competition_context is the saturation() result (saturation_level and
+    duplicates_by_stem). Documented deterministic rules over the observable
+    signals — real price present, saturation level, multi-marketplace
+    validation — on a neutral base of FEASIBILITY_BASE_SCORE (creation effort
+    is not observable from current sources and is declared as a limitation,
+    never fabricated). Provenance "derived".
+    """
+    context = competition_context or {}
+    factors = []
+    score = FEASIBILITY_BASE_SCORE
+
+    if candidate.get("price") is not None:
+        score += FEASIBILITY_REAL_PRICE_BONUS
+        factors.append(
+            f"Precio real observado: ancla de valor clara "
+            f"(+{FEASIBILITY_REAL_PRICE_BONUS})."
+        )
+
+    level = context.get("saturation_level")
+    if level == "low":
+        score += FEASIBILITY_LOW_SATURATION_BONUS
+        factors.append(
+            f"Saturación baja: oportunidad abierta "
+            f"(+{FEASIBILITY_LOW_SATURATION_BONUS})."
+        )
+    elif level == "high":
+        score -= FEASIBILITY_HIGH_SATURATION_PENALTY
+        factors.append(
+            f"Saturación alta: mercado saturado "
+            f"(-{FEASIBILITY_HIGH_SATURATION_PENALTY})."
+        )
+
+    duplicates = (context.get("duplicates_by_stem") or {}).get(
+        candidate.get("title_stem"), 1
+    )
+    if duplicates >= 2:
+        score += FEASIBILITY_MULTI_MARKETPLACE_BONUS
+        factors.append(
+            f"Validado en {duplicates} marketplaces (+"
+            f"{FEASIBILITY_MULTI_MARKETPLACE_BONUS})."
+        )
+
+    return {
+        "score": max(0.0, min(10.0, round(score, 1))),
+        "factors": factors,
+        "limitations": list(FEASIBILITY_LIMITATIONS),
+        "provenance": "derived",
+    }
+
+
+def audience_channels(evidence_items):
+    """Audience/channel signals (R6 / S3): keyword scan over evidence.
+
+    Scans CHANNEL_KEYWORDS case-insensitively over title+observation+url of
+    each evidence item; `mentions` counts evidence items mentioning the
+    channel. Returns {channels: [{name, mentions}] sorted by mentions desc
+    then name asc, total_mentions, provenance: "derived"}. Only derived from
+    collected evidence; channels without mentions are omitted, never invented.
+    """
+    mentions = {name: 0 for name in CHANNEL_KEYWORDS}
+    for item in evidence_items or []:
+        text = " ".join(
+            str(item.get(key) or "") for key in ("title", "observation", "url")
+        ).lower()
+        if not text.strip():
+            continue
+        for name, keywords in CHANNEL_KEYWORDS.items():
+            if any(keyword in text for keyword in keywords):
+                mentions[name] += 1
+    channels = [
+        {"name": name, "mentions": count}
+        for name, count in mentions.items() if count > 0
+    ]
+    channels.sort(key=lambda channel: (-channel["mentions"], channel["name"]))
+    return {
+        "channels": channels,
+        "total_mentions": sum(channel["mentions"] for channel in channels),
+        "provenance": "derived",
+    }
+
+
 def _components(candidate, saturation_result, demand_signal=None):
     """The four 0-1 components of the composite score (B3 formula).
 
@@ -331,6 +489,11 @@ def _components(candidate, saturation_result, demand_signal=None):
     observed-breadth penalty MARKETPLACE_TOTAL_CAP / (CAP + marketplace_total)
     when this candidate's marketplace has an observed `marketplace_total`
     (S3/B4, provenance "real"); otherwise the heuristic stands alone.
+
+    margin_factor (R4 / S2): from real economics — with a real price and a
+    documented platform fee, clamp(margin, 0.0, 1.0); with a price but no
+    documented fee, the degraded margin contributes 0.0; without price, the
+    UNKNOWN_PRICE_MARGIN fallback stands (provenance unavailable).
     """
     sales = candidate.get("sales_count") or 0
     reviews = candidate.get("reviews_count") or 0
@@ -351,11 +514,16 @@ def _components(candidate, saturation_result, demand_signal=None):
     if marketplace_total is not None:
         competition_factor *= MARKETPLACE_TOTAL_CAP / (MARKETPLACE_TOTAL_CAP + marketplace_total)
 
-    price = candidate.get("price")
-    if price is not None:
-        margin_factor = min(1.0, price / MARGIN_PRICE_CAP)
-    else:
+    econ = economics(candidate)
+    if econ is None:
+        # No price: neutral fallback, provenance unavailable.
         margin_factor = UNKNOWN_PRICE_MARGIN
+    elif econ["provenance"] == "unavailable":
+        # Price observed but marketplace fee unknown: nothing fabricated,
+        # the degraded margin contributes 0.0 (S5/S6).
+        margin_factor = 0.0
+    else:
+        margin_factor = max(0.0, min(1.0, econ["margin"]))
 
     legality = (
         1.0 if candidate.get("marketplace") in KNOWN_MARKETPLACES
@@ -389,6 +557,11 @@ def rank_candidates(evidence):
     when backed by observed numbers, "derived" for the existing heuristic,
     or "degraded" when the source was blocked. Deterministic: no randomness,
     no time.
+
+    Phase 5 (T1, additive): each ranked candidate also carries `economics`
+    (R4/S2), `feasibility` (R3/S1) and `audience_channels` (R6/S3, scanned
+    over the evidence items sharing its title stem), each with honest
+    provenance.
     """
     candidates = build_candidates(evidence)
     saturation_result = saturation(evidence)
@@ -396,6 +569,10 @@ def rank_candidates(evidence):
     marketplace_totals = saturation_result.get("marketplace_totals_by_marketplace") or {}
 
     duplicates_by_stem = saturation_result.get("duplicates_by_stem", {})
+
+    items_by_stem = {}
+    for item in evidence or []:
+        items_by_stem.setdefault(_title_stem(item.get("title")), []).append(item)
 
     ranked = []
     for candidate in candidates:
@@ -406,8 +583,14 @@ def rank_candidates(evidence):
         # whose evidence shares this candidate's title stem (>= 2 validated).
         validated_marketplaces = duplicates_by_stem.get(candidate["title_stem"], 1)
         marketplace_total = marketplace_totals.get(candidate["marketplace"])
+        econ = economics(candidate)
         ranked.append({
             **candidate,
+            "economics": econ,
+            "feasibility": feasibility(candidate, saturation_result),
+            "audience_channels": audience_channels(
+                items_by_stem.get(candidate["title_stem"], [])
+            ),
             "demand": round(demand, 3),
             "competition_factor": round(competition_factor, 3),
             "margin_factor": round(margin_factor, 3),
@@ -419,6 +602,7 @@ def rank_candidates(evidence):
                 **candidate["provenance"],
                 "demand_signal": demand_signal["provenance"],
                 "competition": "real" if marketplace_total is not None else "derived",
+                "economics": econ["provenance"] if econ else "unavailable",
             },
             "sellability": round(
                 demand * competition_factor * margin_factor * legality * 10, 1

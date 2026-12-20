@@ -13,6 +13,8 @@ implements the digital product. Two kinds of fields, kept strictly apart:
 """
 from statistics import median
 
+from app.nodes.research.candidate_scoring import audience_channels
+
 __all__ = ["build_executor_brief", "render_brief_markdown"]
 
 
@@ -173,6 +175,25 @@ def _advisory_success_criteria():
     ]
 
 
+def _build_audience_channel(evidence):
+    """Advisory audience/channel section (Fase 5 / T1, R6 / S3).
+
+    Derived from a keyword scan over the collected evidence (title +
+    observation + url); provenance "derived", never measured data.
+    """
+    result = audience_channels(evidence)
+    return {
+        "channels": result["channels"],
+        "total_mentions": result["total_mentions"],
+        "top_channels": [c["name"] for c in result["channels"]][:3],
+        "provenance": result["provenance"],
+        "advisory": (
+            "Canales de distribución sugeridos por keywords en la evidencia "
+            "recolectada; derivado, no medido."
+        ),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -189,6 +210,7 @@ def build_executor_brief(report) -> dict:
     price_band = _build_price_band(evidence, candidates)
     competition = _build_competition(evidence, candidates)
     demand_signals = _build_demand_signals(evidence)
+    audience_channel = _build_audience_channel(evidence)
 
     concept = {
         "title_stem": (top or {}).get("title_stem") or "",
@@ -205,6 +227,7 @@ def build_executor_brief(report) -> dict:
         "price_band": price_band,
         "competition": competition,
         "demand_signals": demand_signals,
+        "audience_channel": audience_channel,
         "differentiation": _advisory_differentiation(price_band, competition),
         "mvp_scope": _advisory_mvp_scope(concept),
         "success_criteria": _advisory_success_criteria(),
@@ -215,8 +238,9 @@ def build_executor_brief(report) -> dict:
                 "demand_signals": "real" if demand_signals else "unavailable",
             },
             "advisory_note": (
-                "Los campos 'differentiation', 'mvp_scope' y 'success_criteria' son "
-                "recomendaciones advisory derivadas de los datos medidos; no son datos medidos."
+                "Los campos 'differentiation', 'mvp_scope', 'success_criteria' y "
+                "'audience_channel' son recomendaciones advisory derivadas de los "
+                "datos medidos; no son datos medidos."
             ),
         },
         "warnings": list(report.get("limitations") or []),
@@ -261,6 +285,19 @@ def render_brief_markdown(brief) -> str:
         lines.append("**Señales de demanda:**")
         for signal in brief["demand_signals"]:
             lines.append(f"- {signal}")
+
+    audience = brief.get("audience_channel") or {}
+    if audience.get("channels"):
+        channel_names = ", ".join(
+            f"{c['name']} ({c['mentions']})" for c in audience["channels"]
+        )
+        lines.append(
+            f"**Canales de audiencia (advisory, derivado):** {channel_names}"
+        )
+    else:
+        lines.append(
+            "**Canales de audiencia:** sin señales en la evidencia recolectada."
+        )
 
     lines.append("")
     lines.append("## Recomendaciones (advisory, no medidas)")

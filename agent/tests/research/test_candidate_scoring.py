@@ -175,8 +175,10 @@ def test_sellability_exact_numbers_single_marketplace():
     }
     sat = {"duplicates_by_stem": {"alpha": 1}}
     # demand = min(1, 500/500 + 2000/2000) = 1.0; competition = 1.0;
-    # margin = 25/50 = 0.5; legality = 1.0 -> 1.0*1.0*0.5*1.0*10 = 5.0
-    assert sellability(candidate, sat) == 5.0
+    # margin from real economics (R4): Gumroad fee rate 0.10, cost basis 0.0
+    # -> margin = (25*0.9 - 0)/25 = 0.9; legality = 1.0
+    # -> 1.0*1.0*0.9*1.0*10 = 9.0
+    assert sellability(candidate, sat) == 9.0
 
 
 def test_sellability_duplicate_stem_halves_competition_factor():
@@ -185,8 +187,9 @@ def test_sellability_duplicate_stem_halves_competition_factor():
         "sales_count": 500, "reviews_count": 2000,
     }
     sat = {"duplicates_by_stem": {"alpha": 2}}
-    # competition = 1/(1+(2-1)) = 0.5 -> 1.0*0.5*0.5*1.0*10 = 2.5
-    assert sellability(candidate, sat) == 2.5
+    # competition = 1/(1+(2-1)) = 0.5; margin 0.9 (Gumroad fee 0.10)
+    # -> 1.0*0.5*0.9*1.0*10 = 4.5
+    assert sellability(candidate, sat) == 4.5
 
 
 def test_sellability_unknown_price_neutral_unknown_marketplace_penalized():
@@ -195,7 +198,8 @@ def test_sellability_unknown_price_neutral_unknown_marketplace_penalized():
         "price": None, "sales_count": 500, "reviews_count": 2000,
     }
     sat = {"duplicates_by_stem": {"beta": 1}}
-    # demand 1.0 * competition 1.0 * margin 0.5 (neutral) * legality 0.4 * 10
+    # No price -> UNKNOWN_PRICE_MARGIN 0.5 fallback (provenance unavailable,
+    # R4): demand 1.0 * competition 1.0 * margin 0.5 * legality 0.4 * 10 = 2.0
     assert sellability(candidate, sat) == 2.0
 
 
@@ -225,16 +229,18 @@ def test_rank_candidates_sorts_by_score_desc_with_stem_tiebreak():
                                      reviews=2000)),
     ]
     ranked = rank_candidates(evidence)
-    # gamma: margin 1.0 -> 10.0; alpha/beta: margin 0.5 -> 5.0 each,
-    # tie broken by title_stem ascending ("alpha curso" < "beta curso").
+    # beta (Gumroad, price 25): margin 0.9 from the documented Gumroad fee
+    # (rate 0.10) -> 9.0. alpha (Etsy) and gamma (Hotmart): marketplace fee
+    # unknown -> degraded margin contributes 0.0 (nothing fabricated,
+    # S5/S6) -> 0.0 each, tie broken by title_stem ascending.
     assert [c["title_stem"] for c in ranked] == [
-        "gamma curso", "alpha curso", "beta curso",
+        "beta curso", "alpha curso", "gamma curso",
     ]
     top = ranked[0]
-    assert top["sellability"] == 10.0
+    assert top["sellability"] == 9.0
     assert top["demand"] == 1.0
     assert top["competition_factor"] == 1.0
-    assert top["margin_factor"] == 1.0
+    assert top["margin_factor"] == 0.9
     assert top["legality"] == 1.0
     # Every ranked candidate carries the score components for transparency.
     for candidate in ranked:
@@ -265,14 +271,16 @@ def test_evaluator_adds_vendabilidad_score_and_candidates_list():
     assert criteria == ["demanda", "competencia", "problemas", "vendabilidad"]
 
     vendabilidad = result["scores"][-1]
-    assert vendabilidad["score"] == 5.0
+    # Gumroad price 25: real-economics margin 0.9 (fee rate 0.10)
+    # -> 1.0*1.0*0.9*1.0*10 = 9.0 (R4).
+    assert vendabilidad["score"] == 9.0
     assert vendabilidad["evidence_count"] == 1
     assert vendabilidad["domains_count"] == 1
     assert "1" in vendabilidad["rationale"]
     assert "low" in vendabilidad["rationale"]
 
     assert len(result["candidates"]) == 1
-    assert result["candidates"][0]["sellability"] == 5.0
+    assert result["candidates"][0]["sellability"] == 9.0
 
     # Existing area scores unchanged for the same fixture:
     # demanda: 1 item, confidence high, target_market ->
@@ -288,21 +296,22 @@ def test_evaluator_vendabilidad_is_mean_of_top_three_candidates():
     evidence = [
         _item("https://hotmart.example/p/gamma", "Gamma",
               commercial=_commercial("Hotmart", price=50.0, sales=500,
-                                     reviews=2000)),          # 10.0
+                                     reviews=2000)),  # fee unknown -> 0.0
         _item("https://gumroad.example/p/alpha", "Alpha",
               commercial=_commercial("Gumroad", price=25.0, sales=500,
-                                     reviews=2000)),          # 5.0
+                                     reviews=2000)),  # margin 0.9 -> 9.0
         _item("https://kiwify.example/p/delta", "Delta",
               commercial=_commercial("Kiwify", price=10.0, sales=100,
-                                     reviews=400)),           # 0.8
+                                     reviews=400)),   # fee unknown -> 0.0
         _item("https://etsy.example/p/omega", "Omega",
-              commercial=_commercial("Etsy")),                # 0.0
+              commercial=_commercial("Etsy", sales=500, reviews=2000)),
+              # no price -> UNKNOWN_PRICE_MARGIN 0.5 -> 5.0
     ]
     result = evaluator.evaluate_opportunity({"evidence": evidence})
     vendabilidad = result["scores"][-1]
     assert vendabilidad["criterion"] == "vendabilidad"
-    # top-3: 10.0, 5.0, 0.8 -> mean 15.8/3 = 5.2666... -> 5.3
-    assert vendabilidad["score"] == 5.3
+    # top-3: 9.0, 5.0, 0.0 -> mean 14.0/3 = 4.6666... -> 4.7
+    assert vendabilidad["score"] == 4.7
     assert vendabilidad["evidence_count"] == 4
     # distinct marketplaces among candidates: Gumroad, Hotmart, Kiwify, Etsy
     assert vendabilidad["domains_count"] == 4
@@ -619,8 +628,8 @@ def test_rank_candidates_demand_component_includes_real_demand_signals():
     # base demand 100/500 = 0.2 + observed 0.8 -> capped 1.0
     assert candidate["demand"] == 1.0
     assert candidate["provenance"]["demand_signal"] == "real"
-    # 1.0 * 1.0 * 0.5 (margin) * 1.0 (legality) * 10 = 5.0
-    assert candidate["sellability"] == 5.0
+    # 1.0 * 1.0 * 0.9 (margin from Gumroad fee 0.10) * 1.0 * 10 = 9.0
+    assert candidate["sellability"] == 9.0
 
 
 def test_degraded_demand_signals_contribute_no_fabricated_value():
@@ -635,8 +644,8 @@ def test_degraded_demand_signals_contribute_no_fabricated_value():
     # Demand stays at the observed base 0.2; the degraded source adds nothing.
     assert candidate["demand"] == 0.2
     assert candidate["provenance"]["demand_signal"] == "degraded"
-    # 0.2 * 1.0 * 0.5 * 1.0 * 10 = 1.0
-    assert candidate["sellability"] == 1.0
+    # 0.2 * 1.0 * 0.9 (Gumroad fee 0.10) * 1.0 * 10 = 1.8
+    assert candidate["sellability"] == 1.8
 
 
 def test_sellability_demand_signal_parameter_is_additive():
@@ -645,14 +654,14 @@ def test_sellability_demand_signal_parameter_is_additive():
         "sales_count": 100, "reviews_count": 0,
     }
     sat = {"duplicates_by_stem": {"alpha": 1}}
-    # Without the parameter the base demand 0.2 stands: 0.2*1.0*0.5*1.0*10.
-    assert sellability(candidate, sat) == 1.0
-    # With a real signal 0.5: demand 0.7 -> 3.5.
+    # Without the parameter the base demand 0.2 stands: 0.2*1.0*0.9*1.0*10.
+    assert sellability(candidate, sat) == 1.8
+    # With a real signal 0.5: demand 0.7 -> 6.3.
     assert sellability(candidate, sat,
-                       {"provenance": "real", "value": 0.5}) == 3.5
+                       {"provenance": "real", "value": 0.5}) == 6.3
     # Degraded/unavailable signals contribute nothing.
     assert sellability(candidate, sat,
-                       {"provenance": "degraded", "value": 0.0}) == 1.0
+                       {"provenance": "degraded", "value": 0.0}) == 1.8
 
 
 # ---------------------------------------------------------------------------
@@ -682,8 +691,8 @@ def test_observed_marketplace_total_penalizes_competition_factor():
     assert candidate["competition_factor"] == 0.5
     assert candidate["provenance"]["competition"] == "real"
     assert candidate["marketplace_total"] == 200
-    # demand 100/500 = 0.2 * 0.5 * 0.5 (margin) * 1.0 * 10 = 0.5
-    assert candidate["sellability"] == 0.5
+    # demand 100/500 = 0.2 * 0.5 * 0.9 (Gumroad fee 0.10) * 1.0 * 10 = 0.9
+    assert candidate["sellability"] == 0.9
 
 
 def test_without_marketplace_total_competition_factor_stays_derived():

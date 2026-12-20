@@ -73,6 +73,16 @@ class Candidate(BaseModel):
     multi_marketplace_validated: bool = False
     # Additive (Fase 3 / R5): per-field data provenance (real/derived/unavailable).
     provenance: dict[str, Any] | None = None
+    # Additive (Fase 5 / T1): research dimensions with honest provenance.
+    economics: dict[str, Any] | None = Field(
+        default=None, description="Economía real (R4): price, fees, margin; None sin precio"
+    )
+    feasibility: dict[str, Any] | None = Field(
+        default=None, description="Factibilidad (R3): score 0-10 sobre señales medibles"
+    )
+    audience_channels: dict[str, Any] | None = Field(
+        default=None, description="Audiencia/canal (R6): keywords de canal en la evidencia"
+    )
 
 
 class ResearchReport(BaseModel):
