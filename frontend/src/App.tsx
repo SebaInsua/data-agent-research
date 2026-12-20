@@ -246,8 +246,6 @@ function App() {
     const objective = researchObjective.trim()
     if (!market || !targetSegment || !objective) { setError('Por favor completá los campos obligatorios.'); return }
     setLoading(true); setError('')
-    setResearchMarket(''); setResearchTargetSegment(''); setResearchObjective(''); setResearchGeography('')
-    setResearchJobStatus(null); setResearchPollError(null)
     try {
       let targetConversationId = conversationId
       if (!targetConversationId) {
@@ -260,6 +258,10 @@ function App() {
         ...(previousResearchJobId ? { previous_job_id: previousResearchJobId } : {}),
       }) })
       const data = await response.json()
+      // Clear the form only once the submission succeeded; on failure the
+      // user's input must survive so they can retry (advisory R2-002).
+      setResearchMarket(''); setResearchTargetSegment(''); setResearchObjective(''); setResearchGeography('')
+      setResearchJobStatus(null); setResearchPollError(null)
       setActiveResearchJobId(data.job_id)
       setPreviousResearchJobId(null)
       await loadConversations().catch(() => {})
