@@ -7,6 +7,11 @@ import asyncio
 from app.graph.research.state import ResearchState
 from app.services.research.search_provider import ProviderError, get_search_provider
 from app.services.research.trailsearch_adapter import TrailSearchProviderError
+from app.services.research.connectors import (
+    PageEnrichmentProvider,
+    TrendsProvider,
+    WikipediaPageviewsProvider,
+)
 try:
     from app.services.research.hotmart_mock import HotmartMockConnector
 except ImportError:
@@ -87,6 +92,50 @@ def _confidence_level(
     if combined >= 0.5:
         return "medium"
     return "low"
+
+
+def _connector_providers():
+    """Real-data connectors for evidence collection (T4); monkeypatchable in tests."""
+    return (
+        TrendsProvider(),
+        WikipediaPageviewsProvider(),
+        PageEnrichmentProvider(),
+    )
+
+
+def _normalized_url_key(url: str) -> str:
+    """URL dedup key matching the graph-level merge_evidence convention."""
+    return (url or "").lower().strip("/").split("?")[0]
+
+
+def _merge_enrichment(evidence: list, enriched_item: dict) -> None:
+    """Merge full-page enrichment into the matching search evidence, in place.
+
+    Graph-level evidence merging dedupes by URL (first wins), so enriched
+    evidence is merged into the existing record rather than appended as a
+    duplicate. Missing commercial fields are filled from the full-page
+    extraction; provenance is always recorded.
+    """
+    enriched_key = _normalized_url_key(enriched_item.get("url", ""))
+    if not enriched_key:
+        return
+    metadata = enriched_item.get("source_metadata") or {}
+    enrichment = metadata.get("enrichment") or {}
+    provenance = metadata.get("provenance") or {}
+    for item in evidence:
+        if _normalized_url_key(item.get("url", "")) != enriched_key:
+            continue
+        merged = dict(item.get("source_metadata") or {})
+        for field in ("marketplace", "price", "currency", "sales_count", "reviews_count"):
+            if enrichment.get(field) is not None and merged.get(field) is None:
+                merged[field] = enrichment[field]
+        merged["enrichment"] = {
+            "source": "enriched_page",
+            "extracted": enrichment,
+            "provenance": provenance,
+        }
+        item["source_metadata"] = merged
+        return
 
 
 async def research_worker(state: ResearchState) -> dict:
@@ -187,6 +236,44 @@ async def research_worker(state: ResearchState) -> dict:
             "source_metadata": item.get("commercial"),
             "published_date": item.get("published_date"),
         })
+
+    # INTEGRACION CONECTORES DE DATOS REALES (T4 / S4): additive evidence
+    # collection. Gated behind 'use_data_connectors' so the existing
+    # search-only behavior stays intact. Providers never raise; degraded
+    # sources arrive as provenance-marked notes.
+    if state.get("use_data_connectors", False):
+        market = state.get("market") or task.get("market")
+        target_segment = state.get("target_segment")
+        language = state.get("language", "es")
+        connector_items = []
+        for provider in _connector_providers():
+            try:
+                connector_items.extend(provider.collect(
+                    area,
+                    market=market,
+                    target_segment=target_segment,
+                    geography=geography,
+                    language=language,
+                    evidence=evidence,
+                ))
+            except Exception as exc:  # defensive; providers already swallow errors
+                errors.append(
+                    f"connector '{getattr(provider, 'name', '?')}' failed: "
+                    f"{type(exc).__name__}: {str(exc)[:150]}"
+                )
+        existing_keys = {_normalized_url_key(ev.get("url", "")) for ev in evidence}
+        for item in connector_items:
+            if item.get("evidence_type") == "enriched_page":
+                _merge_enrichment(evidence, item)
+                continue
+            if item.get("data_mode") == "degraded":
+                # degraded notes carry no URL and must stay visible as evidence
+                evidence.append(item)
+                continue
+            key = _normalized_url_key(item.get("url", ""))
+            if key and key not in existing_keys:
+                evidence.append(item)
+                existing_keys.add(key)
 
     # Return evidence with consistent filtering (same threshold as above)
     return {"evidence": list(evidence),

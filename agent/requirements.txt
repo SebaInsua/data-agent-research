@@ -11,4 +11,8 @@ psycopg[binary,pool]
 ddgs
 tavily-python
 beautifulsoup4
+# Real-data connectors (Google Trends). The urllib3 2.x compat shim
+# (method_whitelist -> allowed_methods) lives in-code at
+# app/services/research/connectors/trends.py.
+pytrends
 pytest-asyncio
