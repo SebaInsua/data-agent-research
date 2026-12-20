@@ -14,12 +14,54 @@ CONFIDENCE_WEIGHTS = {
     "low": 0.25,
 }
 
+# Anti-hallucination citation rule (S3): evidence-backed findings must cite
+# the evidence URLs supporting them; uncited claims are rejected.
+CITATION_LIMITATION = "Se descartó una afirmación sin cita de evidencia."
+MAX_CITED_URLS = 3
+
+
+def _evidence_urls(items):
+    """Sorted list of unique evidence url values (deterministic order)."""
+    urls = []
+    seen = set()
+    for item in items:
+        url = item.get("url")
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return sorted(urls)
+
+
+def _citation_suffix(urls):
+    if not urls:
+        return ""
+    return " [Fuentes: " + ", ".join(urls[:MAX_CITED_URLS]) + "]"
+
+
+def _apply_citation_safety_pass(claims):
+    """Drop evidence-backed claims with no URL from the collected evidence.
+
+    claims: list of (finding_text, backing_urls); backing_urls is None for
+    absence findings (count == 0), which are exempt. Returns
+    (kept_findings, discarded_count).
+    """
+    kept = []
+    discarded = 0
+    for text, backing_urls in claims:
+        if backing_urls is None or any(url in text for url in backing_urls):
+            kept.append(text)
+        else:
+            discarded += 1
+    return kept, discarded
+
 
 def evaluate_opportunity(state: ResearchState) -> dict:
     evidence = state.get("evidence", [])
     scores = []
     findings = []
     limitations = []
+    # (finding_text, backing_urls) per finding; None backing = absence finding.
+    claims = []
 
     for criterion, area in AREAS.items():
         items = [
@@ -111,23 +153,35 @@ def evaluate_opportunity(state: ResearchState) -> dict:
             findings.append(
                 f"No se encontraron evidencias para {criterion}."
             )
+            claims.append((findings[-1], None))
             limitations.append(
                 f"Información insuficiente sobre {criterion}."
             )
-        elif final_score < 4:
-            findings.append(
-                f"La evidencia disponible para {criterion} "
-                "presenta baja cobertura o calidad."
-            )
-            limitations.append(
-                f"Se necesita ampliar o mejorar la investigación "
-                f"sobre {criterion}."
-            )
         else:
-            findings.append(
-                f"El área {criterion} cuenta con {count} evidencias "
-                f"de {len(domains)} dominios diferentes."
-            )
+            # Every evidence-backed claim cites its supporting evidence URLs.
+            evidence_urls = _evidence_urls(items)
+            citation = _citation_suffix(evidence_urls)
+            if final_score < 4:
+                findings.append(
+                    f"La evidencia disponible para {criterion} "
+                    "presenta baja cobertura o calidad." + citation
+                )
+                limitations.append(
+                    f"Se necesita ampliar o mejorar la investigación "
+                    f"sobre {criterion}."
+                )
+            else:
+                findings.append(
+                    f"El área {criterion} cuenta con {count} evidencias "
+                    f"de {len(domains)} dominios diferentes." + citation
+                )
+            claims.append((findings[-1], evidence_urls))
+
+    # Final safety pass: reject any evidence-backed finding that cites no URL
+    # from the collected evidence (absence findings are exempt).
+    findings, discarded = _apply_citation_safety_pass(claims)
+    if discarded:
+        limitations.append(CITATION_LIMITATION)
 
     limitations.append(
         "Los puntajes miden calidad y cobertura de investigación, "
