@@ -86,6 +86,11 @@ class ResearchReport(BaseModel):
     evidence: list[ResearchEvidence]
     # Additive (sellability scoring): default keeps existing serialization valid.
     candidates: list[Candidate] = Field(default_factory=list)
+    # Additive (Fase 4 / R2): executor handoff brief; default None keeps
+    # existing serialization valid.
+    executor_brief: dict[str, Any] | None = Field(
+        default=None, description="Brief estructurado para el agente ejecutor"
+    )
 
 
 

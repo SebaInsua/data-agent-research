@@ -1,5 +1,6 @@
 
 from app.graph.research.state import ResearchState
+from app.services.research.executor_brief import build_executor_brief
 
 
 def generate_report(state: ResearchState) -> dict:
@@ -74,6 +75,11 @@ def generate_report(state: ResearchState) -> dict:
         "limitations": list(dict.fromkeys(limitations)),
         "evidence": evidence,
     }
+
+    # Fase 4 / R2 (additive): executor handoff brief derived from the ranked
+    # candidates and measured evidence. Lives inside the report dict; no new
+    # state key (avoids the LangGraph undeclared-key drop).
+    report["executor_brief"] = build_executor_brief(report)
 
     prior = state.get("prior_research")
     if prior:
