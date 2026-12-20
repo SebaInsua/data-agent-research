@@ -1,0 +1,30 @@
+# manual-test-polish
+
+Status: CLOSED (2026-12-20)
+Branch: `feat/manual-test-polish` (desde `d587baa`, HEAD de `feat/research-sellability-history`)
+Purpose: cerrar los pendientes que afectan la calidad de la investigación antes de una prueba manual.
+
+## Specs
+
+- S1 (selección del usuario, verbatim): "SearXNG engines — Corregir la calidad de resultados del SearXNG local (mayor impacto en la prueba) + probe geográfico en vivo."
+- S2 (selección del usuario, verbatim): "Instalar pytrends — Activar Google Trends como señal de demanda real en el scoring."
+- S3 (selección del usuario, verbatim): "Advisory R2-002 + R1-001 — Forma limpia antes de success y gateway LAN hardcodeada." Hallazgos originales (L24 de `odd/tasks/data-agent-end-to-end.md`): R2-002 = "el formulario limpia los campos antes de que las requests succeedan"; R1-001 = "gateway con dirección LAN hard-codeada (hermes-worker)".
+- S4 (selección del usuario, verbatim): "Validación conversation_id — Uniformidad menor en get_recent_validation_outcomes (ValueError pre-SQL)."
+- S5 (contexto, verbatim): "quiero terminar lo pendiente para hacer una prueba manual". Migración 005 ya aplicada por el usuario (ver Log L2).
+
+## Tasks
+
+- T1 (S1) route: inline (entorno Docker) — Configurar engines de SearXNG del contenedor `agent-searxng-1` + probe geográfico en vivo. **DONE 2026-12-20**: diagnóstico medido — `wikipedia` devolvía páginas ajenas ("Gmail"/sign-in) y `mojito` basura (Reddit/Xbox) que contaminaban el set mergeado; `google`/`duckduckgo`/`qwant` suspendidos (0 resultados); `bing`+`language=es` → 0 (el adapter no manda language, no afecta). Fix: `disabled: true` para wikipedia y mojito en settings.yml del contenedor (volumen docker; backup en /tmp), restart del contenedor. Verificación: las 3 queries que fallaban ("planificador financiero excel plantilla", "freelancers argentina cobros problemas" de P8, "plantillas notion productividad para vender") ahora 100% relevantes en adapter-shape; **probe geográfico en vivo: geographic_ratio 0.567** (17/30 con "Argentina", vs 0.0 de P8). Commit: none (config de entorno, no repo).
+- T2 (S2) route: inline (entorno) — Instalar pytrends en `agent/.venv`, probe en vivo de la señal Trends, requirements. **DONE 2026-12-20**: pytrends 4.9.2 instalado (ya estaba declarado en `agent/requirements.txt:17`, sin cambio de repo). Probe en vivo con el shim urllib3: "notion templates" → latest 16, average 57 sobre 54 períodos + related queries reales; keyword sin demanda → 0 honesto. Commit: none.
+- T3 (S3) route: worker (frontend) — Fix R2-002: limpiar el formulario solo después de requests exitosas. **DONE 2026-12-20**: worker `mxw0hj6d-1-oj2r`; clearing movido al path de éxito en `submitResearch` (`frontend/src/App.tsx`, +4/-2); build ✓, lint 6 preexistentes / 0 nuevos. Commit: **`6f4073a`**.
+- T4 (S3) route: inline (archivo WIP dirty) — Fix R1-001: `UPSTREAM_HOST` del gateway vía env var con fallback. **DONE 2026-12-20**: `.pi/extensions/hermes-worker/ollama-gateway.py` ahora lee `OLLAMA_UPSTREAM_HOST`/`OLLAMA_UPSTREAM_PORT` con defaults idénticos a los hardcodeados (behavior sin env = igual); `ast.parse` OK. El archivo es WIP sin commitear del usuario → el fix queda en el working tree, sin commit. Commit: none (por decisión del usuario sobre su WIP).
+- T5 (S4) route: worker (backend) — Validación pre-SQL de `conversation_id` en `get_recent_validation_outcomes` (ValueError), espejando la convención fail-closed del repo, con tests TDD. **DONE 2026-12-20**: worker `mxw0o0nt-3-59as` (premisa corregida por el worker, decisión del orquestador = opción A UUID-aware, ver L4): validación fail-closed pre-SQL (None, vacío/whitespace, tipos no str/UUID, strings no parseables → ValueError; UUID y strings parseables aceptados y normalizados); limit-clamp intacto. RED 2 failed → GREEN 68 focused; backend full **219 passed / 0 failed** (baseline 216 + 3). Commit: **`667cb36`**. Follow-up opcional registrado: `store_validation_outcome` sigue sin validar `job_id` (fuera de alcance).
+- T6 (S1-S4) route: inline — Suites finales (agent + backend + frontend build/lint), cierre del feature doc y memoria. **DONE 2026-12-20**: backend **219/0**, agent **324 passed / 34 skipped / 0 failed** (sin cambios de agent en esta feature), frontend build ✓ + lint 6 preexistentes / 0 nuevos. RDD assess rango `d587baa..HEAD` (committedOnly): risk **medium**, **reviewDue: false** (under_budget), writerSelfVerification stands, sin verificador independiente. Commit: este cierre.
+
+## Log
+
+- L1 (2026-12-20): "Me recordas que nos falta mejorar/implementar del research o el agente en general, quiero terminar lo pendiente para hacer una prueba manual"
+- L2 (2026-12-20): El usuario eligió en el cuestionario los 4 ítems (SearXNG engines, pytrends, R2-002+R1-001, validación conversation_id) y respondió sobre la migración 005: "Ya la apliqué".
+- L3 (2026-12-20): Evidencia T1 — motores defectuosos aislados por probe engine-a-engine (wikipedia→Gmail/sign-in, mojito→Reddit/Xbox); config del contenedor con backup previo; georatio 0.567 post-fix. Evidencia T2 — probe Trends con datos reales (shim urllib3 `method_whitelist`→`allowed_methods` funcionando).
+- L4 (2026-12-20): El worker `mxw0hjdq-2-sgad` corrigió una premisa imprecisa del orquestador (verificó que `store_validation_outcome` valida `job_id`+campos de texto, no `conversation_id`, y que el único caller pasa `UUID`). Decisión del orquestador (técnica, intención S4 = uniformidad): opción A, validación UUID-aware fail-closed pre-SQL; una regla literal string-only rompería los despachos de continuación (UUID instance).
+- L5 (2026-12-20): Cierre. Suites finales verdes (backend 219/0, agent 324/34/0, frontend build ✓ lint 6/0). RDD assess del rango de la feature: risk medium, reviewDue false (under_budget). Estado para la prueba manual: SearXNG relevante (georatio 0.567), Trends con datos reales, migración 005 aplicada por el usuario, R2-002/R1-001/S4 resueltos. Pendientes vivos restantes (fuera de esta feature): push/merge para v1 (decisión humana), WIP hermes + README, 6 lint preexistentes, B7 diferido.
