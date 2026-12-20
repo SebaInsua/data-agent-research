@@ -1,6 +1,5 @@
 import re
 import unicodedata
-from functools import lru_cache
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import asyncio
@@ -26,34 +25,6 @@ DEMAND_SIGNAL_MARKERS = (
 EXPERIENCE_PATTERN = re.compile(r"(?i)\b(experience|worked|employed|hired)\b.*?(resume|cv|portfolio)")
 SEGMENT_PATTERN = re.compile(r"industry|market|company|platform|software|tool|service")
 PROBLEM_PATTERN = re.compile(r"(?i)(problems|issues|challenges)\b")
-
-
-def get_terms(text: str) -> list[str]:
-    """Extract individual terms from text for pattern matching."""
-    terms = [text]
-    words = unicodedata.normalize("nfd", text).split()
-    for word in words:
-        if len(word) > 5 and re.match(r"^[a-z]+$", word.lower()):
-            terms.append(word.lower())
-    return list(dict.fromkeys(terms))
-
-
-@lru_cache(maxsize=128)
-def build_pattern(text: str) -> re.Pattern:
-    """Build regex pattern from text using cached compilation."""
-    words = get_terms(text)
-    patterns = [rf"^{re.escape(w)}(\.\w+)?$" for w in words]
-    return re.compile(" OR ".join(patterns))
-
-
-def get_research_area(text: str) -> str:
-    """Determine research area from query text."""
-    if text.startswith("technology") or "software" in text.lower():
-        return "industry_or_research"
-    elif "business" in text.lower() or "finance" in text.lower():
-        return "business_strategy"
-    else:
-        return "general"
 
 
 def _strip_accents(text: str) -> str:
