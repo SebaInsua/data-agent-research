@@ -46,7 +46,7 @@ class TrailSearchAdapter:
         merged: list[dict] = []
         seen_urls: set[str] = set()
         for single_query in queries:
-            results, _ = await self._search_single(str(single_query), max_results)
+            results = await self._search_single(str(single_query), max_results)
             for item in results:
                 key = str(item.get("url", "")).lower().strip("/")
                 if key and key not in seen_urls:
@@ -67,17 +67,16 @@ class TrailSearchAdapter:
         rather than a genuine "no results", so it is retried with backoff
         before being accepted.
         """
-        seen_urls: set[str] = set()
         for attempt in range(1, _EMPTY_MAX_ATTEMPTS + 1):
             response = await self._fetch_with_retry(query)
-            results, seen_urls = self._parse_search_response(response, query)
+            results = self._parse_search_response(response, query)
             if results:
-                return results[:max_results], seen_urls
+                return results[:max_results]
             if attempt < _EMPTY_MAX_ATTEMPTS:
                 await asyncio.sleep(
                     _SEARCH_BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
                 )
-        return [], seen_urls
+        return []
 
     def _parse_search_response(self, response, query: str):
         """Parse a SearXNG JSON response into result dicts."""
@@ -108,12 +107,12 @@ class TrailSearchAdapter:
                     "commercial": extract_commercial_info(content_full, url),
                 })
 
-            return results, seen_urls
+            return results
 
         except Exception as exc:
             error_msg = str(exc)
             print(f"TrailSearch parse error for query '{query}': {error_msg[:100]}")
-            return [], set()
+            return []
 
     async def _fetch_with_retry(self, query: str):
         """GET /search with exponential backoff on failures.
