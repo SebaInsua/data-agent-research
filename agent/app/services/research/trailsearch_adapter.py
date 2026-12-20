@@ -41,6 +41,13 @@ class TrailSearchAdapter:
         list was interpolated into the URL, so SearXNG never received a valid
         query and every research run collected zero evidence. Each query is
         now searched separately and results are deduplicated by URL.
+
+        Early stop (R3-002): ``max_results`` is the sufficiency threshold for
+        the whole search, not just a per-query cap. As soon as the merged set
+        holds at least ``max_results`` unique results, no further queries are
+        issued, so long query lists cannot waste SearXNG requests and trigger
+        rate-limit/suspension. Queries still run while the total stays below
+        the threshold, dedup and the response shape are unchanged.
         """
         queries = query if isinstance(query, (list, tuple)) else [query]
         merged: list[dict] = []
@@ -52,6 +59,8 @@ class TrailSearchAdapter:
                 if key and key not in seen_urls:
                     seen_urls.add(key)
                     merged.append(item)
+            if len(merged) >= max_results:
+                break
         return merged
 
     async def _search_single(self, query: str, max_results: int = 5):
