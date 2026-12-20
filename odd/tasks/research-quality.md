@@ -39,6 +39,8 @@ Deferred repo-wide improvements the user asked to keep for the next cycle (possi
 
 ## Product-selection research backlog (registered 2026-12-19 — NOT started, NOT authorized)
 
+Status update: B2+B4 wired into sellability scoring and the B8 candidate-history read path are IMPLEMENTED in feature `research-sellability-history` (commits `8e542e2`, `8e8fbd5`); B3/B6 already existed; B7 deferred (see that feature's S6). No remaining backlog-B item has real work left except B7's infeasible live cross-check.
+
 Improvement block for turning the research pipeline into decision support for **choosing digital products to publish and sell** (user request, see L11). These are product-direction tasks, distinct from the repo-hygiene backlog above. When implementation is authorized, each item (or a grouped subset) opens its own feature document and branch from `main`/tag `v1.0`. Priority order suggested by the orchestrator: B1 and B3 first (highest return/effort — they convert the current report into an ordered list of publishable candidates).
 
 - **B1 — Structured commercial extraction**: extract price, currency, marketplace (Gumroad, Etsy, Hotmart, MercadoLibre, AppSumo…), and sales/review counts from each result, instead of only title/URL/snippet. Turns "results" into "opportunities".
