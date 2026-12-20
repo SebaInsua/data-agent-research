@@ -95,6 +95,7 @@ def create_research_job(
             language=payload.language,
             max_results_per_query=payload.max_results_per_query,
             previous_job_id=payload.previous_job_id,
+            research_type=payload.research_type,
         )
 
         # Map repository response to ResearchJobResponse format (id -> job_id)

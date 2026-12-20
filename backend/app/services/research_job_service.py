@@ -140,6 +140,7 @@ def create_research_job_from_initial_request(
     language: str,
     max_results_per_query: int,
     previous_job_id: UUID | None = None,
+    research_type: str = "market_validation",
 ) -> dict:
     """Create an owner-scoped job, persist its attempt, and dispatch one Agent execution.
 
@@ -167,6 +168,7 @@ def create_research_job_from_initial_request(
         "geography": geography,
         "language": language,
         "max_results_per_query": max_results_per_query,
+        "research_type": research_type,
     }
     job = create_research_job(
         pool=db_pool,

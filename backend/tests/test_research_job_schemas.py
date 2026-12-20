@@ -274,3 +274,38 @@ class TestResearchJobInitialCreateRequestContinuation:
             objective="Analyze trends here and now",
         )
         assert request.previous_job_id is None
+
+
+def test_initial_create_request_research_type_default_market_validation():
+    """S4: research_type is optional and defaults to market_validation (backward compatible)."""
+    request = ResearchJobInitialCreateRequest(
+        conversation_id=uuid4(),
+        market="finance",
+        target_segment="retail_investors",
+        objective="Analyze trends here and now",
+    )
+    assert request.research_type == "market_validation"
+
+
+def test_initial_create_request_accepts_niche_discovery():
+    """S1/S2: research_type niche_discovery is accepted for autonomous niche discovery."""
+    request = ResearchJobInitialCreateRequest(
+        conversation_id=uuid4(),
+        market="digital products",
+        target_segment="creators",
+        objective="Find the most profitable niches",
+        research_type="niche_discovery",
+    )
+    assert request.research_type == "niche_discovery"
+
+
+def test_initial_create_request_rejects_invalid_research_type():
+    """research_type only accepts the two known values."""
+    with pytest.raises(ValidationError):
+        ResearchJobInitialCreateRequest(
+            conversation_id=uuid4(),
+            market="finance",
+            target_segment="retail_investors",
+            objective="Analyze trends here and now",
+            research_type="crypto",
+        )

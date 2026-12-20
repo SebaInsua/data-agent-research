@@ -268,3 +268,51 @@ def test_dispatch_errors_persist_truthful_attempt_and_job_state(
     assert recorded["attempt_id"] == created_attempt["attempt_id"]
     assert recorded["error_message"]
     data_agent_client.submit_research_execution.assert_called_once()
+
+
+class TestResearchTypeDispatch:
+    """S1/S3: research_type passthrough into the agent dispatch payload."""
+
+    def _dispatch(self, monkeypatch, **extra):
+        job_id = uuid4()
+        pool = object()
+        data_agent_client = MagicMock()
+        recorded_payloads = []
+
+        monkeypatch.setattr(research_job_service, "get_conversation",
+            lambda **kwargs: {"id": kwargs["conversation_id"]})
+        monkeypatch.setattr(research_job_service, "create_research_job",
+            lambda **kwargs: {"id": job_id, "conversation_id": kwargs["conversation_id"],
+                "request_json": kwargs["request_json"], "status": "submitted",
+                "current_version": None, "created_at": datetime.now(), "updated_at": datetime.now()})
+        monkeypatch.setattr(research_job_service, "create_research_job_attempt",
+            lambda **kwargs: {"id": kwargs["attempt_id"], "status": "prepared"})
+        monkeypatch.setattr(research_job_service, "record_initial_agent_dispatch",
+            lambda **kwargs: {"attempt_status": "running", "job_status": "researching"})
+
+        def mock_submit(payload, idempotency_key):
+            recorded_payloads.append(payload)
+            return httpx.Response(202, json={"contract_version": "1.0",
+                "execution_id": payload["execution_id"], "job_id": payload["job_id"],
+                "attempt_id": payload["attempt_id"], "state": "accepted"})
+        data_agent_client.submit_research_execution = mock_submit
+
+        research_job_service.create_research_job_from_initial_request(
+            db_pool=pool, data_agent_client=data_agent_client,
+            conversation_id=uuid4(), user_id=uuid4(),
+            market="fintech", target_segment="urban users",
+            objective="Identify adoption barriers", geography="Argentina",
+            language="es", max_results_per_query=5,
+            **extra,
+        )
+        return recorded_payloads[0]
+
+    def test_dispatch_default_research_type_market_validation(self, monkeypatch):
+        """S4: without research_type the dispatch carries market_validation (unchanged behavior)."""
+        payload = self._dispatch(monkeypatch)
+        assert payload.get("research_type") == "market_validation"
+
+    def test_dispatch_niche_discovery_research_type_passthrough(self, monkeypatch):
+        """S1: research_type=niche_discovery reaches the agent payload."""
+        payload = self._dispatch(monkeypatch, research_type="niche_discovery")
+        assert payload.get("research_type") == "niche_discovery"

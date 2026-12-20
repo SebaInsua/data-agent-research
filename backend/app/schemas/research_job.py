@@ -143,6 +143,7 @@ class ResearchJobInitialCreateRequest(BaseModel):
     - geography: optional, max 120 chars
     - language: default 'es'
     - max_results_per_query: default 5, range 1..10
+    - research_type: optional, default 'market_validation'; 'niche_discovery' enables autonomous niche discovery
     """
     
     conversation_id: UUID = Field(..., description="Associated conversation ID")
@@ -153,6 +154,10 @@ class ResearchJobInitialCreateRequest(BaseModel):
     language: str = Field(default="es", description="Language code (default 'es')")
     max_results_per_query: int = Field(default=5, ge=1, le=10, description="Max results per query (default 5, range 1..10)")
     previous_job_id: UUID | None = Field(default=None, description="Optional reference to a completed research job in the same conversation to deepen (research continuation)")
+    research_type: Literal["market_validation", "niche_discovery"] = Field(
+        default="market_validation",
+        description="Research type: market_validation (default, existing behavior) or niche_discovery (autonomous profitable-niche ranking)",
+    )
 
 
 class ResearchJobCreateRequest(BaseModel):
