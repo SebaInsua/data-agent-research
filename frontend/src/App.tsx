@@ -293,6 +293,9 @@ function App() {
   function newConversation() {
     if (loading || loadingHistory) return
     setConversationId(null); setMessages([]); setInput(''); setSelectedFiles([]); setPendingJob(null); setLatestJob(null); setError('')
+    // Clear research state too, mirroring selectConversation: an active job
+    // would otherwise keep polling and leave its status panel on the fresh chat.
+    setActiveResearchJobId(null); setResearchJobStatus(null); setResearchPollError(null); setPreviousResearchJobId(null)
   }
 
   if (!token) return (
