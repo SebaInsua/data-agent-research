@@ -14,9 +14,10 @@ Brief estructurado que data agent entrega al **agente ejecutor** para construir 
 - `evidence`: incluye Gumroad (`source_metadata.product.price`, `marketplace_total`, `ratings`) y marcadores de demanda (`source_type="demand_signal"`).
 
 ## Tasks
-- T1 | S1, S2, S5 | executor-brief | pending | `agent/app/services/research/executor_brief.py`: `build_executor_brief(report)` + `render_brief_markdown(brief)`. Procedencia real/derived/unavailable en campos medidos; advisory marcado.
-- T2 | S1–S3 | tests | pending | Tests TDD (RED→GREEN): brief con datos reales (Gumroad), price band, competition, demand signals; advisory marcado; sin candidatos → unavailable; markdown render. Preservar suite existente.
-- T3 | S4 | wiring | pending | Integrar en `report.py` (`report["executor_brief"]`) + campo aditivo `executor_brief` en `ResearchReport`; suite agent verde.
+- T1 | S1, S2, S5 | executor-brief | done | `agent/app/services/research/executor_brief.py`: `build_executor_brief(report)` + `render_brief_markdown(brief)`. Procedencia real/derived/unavailable en campos medidos; advisory marcado.
+- T2 | S1–S3 | tests | done | 8 tests TDD (RED→GREEN) en `test_executor_brief.py`: price band real (Gumroad), competition, demand signals, advisory marcado, sin-candidatos → unavailable, markdown render.
+- T3 | S4 | wiring | done | `report.py` agrega `report["executor_brief"]` (aditivo, sin state key nuevo) + campo `executor_brief` aditivo en `ResearchReport`. Suite agent **262 passed / 34 skipped / 0 failed**.
 
 ## Log
 - **L1**: Autorizado 2026-12-20 (usuario eligió "Saltar Hotmart → Fase 4 (brief ejecutor)"). Hotmart gratis descartado por débil (sin precio/saturación/keyword medido en vivo). El flujo research→ejecutor necesita un handoff artifact estructurado.
+- **L2 (2026-12-20)**: Fase 4 CLOSED — commit `2d92a94` (5 archivos). `executor_brief.py` deriva el brief del report: campos **medidos** (`price_band`, `competition`, `demand_signals`) con procedencia `real`/`derived`/`unavailable` (nunca inventan números); campos **advisory** (`differentiation`, `mvp_scope`, `success_criteria`) marcados explícitamente como recomendaciones. Wiring aditivo en `report.py` (sin state key nuevo) + campo `executor_brief` en `ResearchReport`. Suite agent 254→**262 passed / 34 skipped / 0 failed**. S1–S5 cubiertos.
