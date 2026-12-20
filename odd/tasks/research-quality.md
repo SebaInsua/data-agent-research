@@ -102,3 +102,23 @@ Accepted by the user (verbatim in L13). Anti-bloat anchor: a result is **useful*
 - **L12** (robustness analysis + R-block, 2026-12-20): User context (verbatim): "la idea es que data agent haga investigaciones sobre que productos digitales conviene crear y vender, luego pasarle la idea a otro agente ejecutor que lo realice y luego encargame de publicar y marketing". Analysis delivered: pipeline solid, evidence thin. User authorized (verbatim): "Bien actualiza el md correspondiente con estas mejoras, cuando termines estas autorizado para atacar el punto 1". Registered R1-R7 above; R1 authorized → feature `real-data-connectors`.
 - **L13** (action plan v3 accepted + Fase 1 authorized, 2026-12-20): User asked honestly whether Gumroad + existing + Hotmart-partial yields a useful result, then requested a robust action plan before developing ("no quiero agregar por agregar cosas y dar vueltas"). Verdict: useful for a ranked shortlist + price/angle decision, NOT decision-grade sales volume. Measured Etsy (403+captcha, heavy/blocked), Hotmart (`__NEXT_DATA__` inline real products, light-medium, no keyword search), Gumroad (`data-page` inline JSON at `/discover?query=`, light, keyword-searchable, live-reachable). User accepted the plan terms (verbatim): "Bien acepto los terminos me parece correcto para empezar, actualiza el md y estas autorizado para implementar la fase 1". Fase 1 → feature `gumroad-data-page`.
 - **L14** (Fase 3 honest provenance + use_data_connectors wiring, 2026-12-20): User (verbatim): "Perfecto, agrega use data connectors para lo ultimo y empeza con la fase 3". (a) Wired `use_data_connectors` end-to-end (commit bc965e8): declared in `ResearchState`, added to `ResearchRequest`/`ResearchExecutionRequest` (default False) + `ALLOWLIST_FIELDS`; 4 wiring tests prove request→state survives the LangGraph undeclared-key drop. (b) Fase 3 / R5 honest provenance (commit e71bd70): Gumroad connector now emits a `commercial` sub-dict (`sales_count: None` — never fabricate, `reviews_count = rating_count`) so `build_candidates` ingests real Gumroad data; every ranked candidate carries `provenance: {price, sales_count, reviews_count, marketplace}` ∈ {real, derived, unavailable}; `Candidate.provenance` additive schema field. Sellability formula unchanged. TDD RED→GREEN (4 new tests), suite agent 266→**270 passed / 34 skipped / 0 failed**. Live-validated: 4 real Gumroad candidates with honest provenance (price/reviews/marketplace real, sales_count unavailable; sellability 0.0 = honest no-observed-demand). Feature doc `odd/tasks/honest-provenance-scoring.md`.
+- **L15** (closure for today + md update, 2026-12-20): User (verbatim): "Perfecto, antes de cerrar todo por hoy necesito que actualices el md correspondiente para continuar mañana". Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido; eligió "Cerrar el ciclo acá"). Estado de retomada registrado en la sección "Estado para retomar (mañana)".
+
+## Estado para retomar (mañana, 2026-12-20)
+
+Ciclo cerrado por decisión del usuario (criterio anti-bloat cumplido). Rama `feat/repo-hygiene`, HEAD `9bdc6b0`, **32 commits / ~23.3k líneas autoradas desde `main`** (lock files excluidos). No pusheado ni mergeado.
+
+**Hecho y verificado (suite agent 270/34/0):**
+- **R1** conectores reales (`dd30254`) + **Fase 1** Gumroad (`44a2aa3`, validado en vivo).
+- **R2** brief ejecutor / **Fase 4** (`2d92a94`, docs `6af260f`).
+- **R5** procedencia honesta / **Fase 3** (`e71bd70`, docs `9bdc6b0`): Gumroad emite `commercial`, candidatos con `provenance`, `Candidate.provenance` aditivo.
+- `use_data_connectors` cableado end-to-end (`bc965e8`).
+- **Fase 2** Hotmart gratis descartada (medido en vivo, no construir).
+
+**Pendiente (decisiones/listas del usuario; no avanzar sin OK):**
+1. **Delivery**: merge / squash / PR por feature de `feat/repo-hygiene` (decisión del usuario).
+2. **Migración**: aplicar `backend/migrations/004_add_research_candidates.sql` manualmente vía psql.
+3. **WIP sin commitear**: `.pi/extensions/hermes-worker/` (~488 líneas) + `README.md` (decisión del usuario).
+4. **Fase 5 opcional** (NO iniciada, anti-bloat): R3 factibilidad, R4 economía real, R6 audiencia/canal, R7 validación. Solo si se quiere economía decision-grade (Gumroad no da ventas).
+
+**Cómo retomar:** leer este md + `odd/tasks/honest-provenance-scoring.md` (cerrado) + memoria `odd/research-action-plan-v3` (obs 130, rev 3) + resumen de sesión (obs 131). El flujo research → brief ejecutor → publicación/marketing ya tiene su eslabón ejecutor con números reales de Gumroad y procedencia honesta. Para Fase 5, abrir feature doc propio desde el HEAD actual (`9bdc6b0`).
