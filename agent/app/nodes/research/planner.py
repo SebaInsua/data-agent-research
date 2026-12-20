@@ -56,20 +56,20 @@ def build_research_plan(state: ResearchState) -> dict:
             "area": "demand",
             "queries": [
                 f'"{market}" demanda búsquedas tendencias consumidores{locale} {language_context}',
-                f'"productos digitales" búsquedas mensuales intención de compra{locale}',
-                f'"plantillas digitales" OR ebooks OR cursos online demanda{locale}',
-                f"site:cace.org.ar comercio electrónico estadísticas consumidores{locale}",
-                f"Google Trends productos digitales plantillas cursos búsquedas{locale}",
+                f'"{market}" "productos digitales" búsquedas mensuales intención de compra{locale}',
+                f'"{market}" "plantillas digitales" OR ebooks OR cursos online demanda{locale}',
+                f'site:cace.org.ar "{market}" comercio electrónico estadísticas consumidores{locale}',
+                f'Google Trends "{market}" búsquedas tendencias{locale}',
             ],
         },
         {
             "area": "competitors",
             "queries": [
                 f'"{market}" plataformas competidores alternativas precios{locale}',
-                f'"productos digitales" plataformas para vender comisiones planes{locale}',
-                f'"plantillas para emprendedores" precios productos digitales{locale}',
-                f"comparativa herramientas gestión ventas gastos stock microemprendimientos{locale}",
-                f"marketplaces productos digitales Argentina vendedores ofertas",
+                f'"{market}" "productos digitales" plataformas para vender comisiones planes{locale}',
+                f'"{market}" "plantillas para emprendedores" precios productos digitales{locale}',
+                f'"{market}" comparativa herramientas gestión ventas gastos stock microemprendimientos{locale}',
+                f'"{market}" marketplaces productos digitales Argentina vendedores ofertas',
             ],
         },
         {
