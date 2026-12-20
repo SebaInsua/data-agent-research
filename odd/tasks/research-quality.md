@@ -1,0 +1,66 @@
+# research-quality
+
+Improve research quality. User focus: **Búsqueda y queries** + **Evidencia y filtrado**, search first.
+Goals: robust search (JSON parsing, reliability against intermittent 0-results) and quality evidence (scoring correctness, dedup, relevance).
+
+Status: **CLOSED (2026-12-19)** — all 5 tasks done and committed on `feat/research-continuation`; not pushed, not merged (`main` = `origin/main` = `919b820`, tag `v1.0` intact). Pending next-cycle items are in the backlog section below.
+
+## Specs
+
+- **S1**: "robustizar y mejorar la calidad de investigacion" — user's stated goal (verbatim custom answer).
+- **S2**: User selected focus areas (multi-select): "Búsqueda y queries" and "Evidencia y filtrado". (Not: Informe final, Not: Robustez del flujo.)
+- **S3**: User selected order: "Ambas, búsqueda primero" — search robustness before evidence quality.
+- **S4** (evidence, from diagnosis): geographic scoring is dead — `evaluator.py` counts `geo_relevance == "target_market"` but `worker.py` sets `geo_relevance = f"in {geography}"`, so `geographic_ratio` is always 0.
+- **S5** (evidence, from diagnosis): aggregator dedupes only by URL; identical content on different URLs is duplicated.
+- **S6** (evidence, from diagnosis): worker confidence is binary (`high` if community domain else `medium`), with no notion of relevance to the market/segment.
+- **S7** (search, from diagnosis): SearXNG default engine selection is intermittent — "emprendedores argentina" returned `10, 0, 0`; `bing` forced always returns 10. Default engines (duckduckgo/google cse/qwant) are rate-limited/blocked.
+
+## Tasks
+
+- **T1** (S1, S3): Replace HTML parsing in `trailsearch_adapter` with SearXNG JSON format (`format=json`), parsing `results[]` (`title`/`url`/`content`/`engine`) instead of `div.result_inner`, yielding real relevance scores. Route: inline. Commit: be02fca.
+- **T2** (S1, S7): Make search reliable — retry on empty results (with backoff) so intermittent 0-result responses don't silently drop evidence. Route: inline. Commit: 9641f5c.
+- **T3** (S1, S4): Fix geographic scoring bug — align `geo_relevance` between worker and evaluator so `geographic_ratio` actually contributes. Route: inline. Commit: e72c03a.
+- **T4** (S1, S5): Add content-based dedup in aggregator (normalized title+snippet, beyond URL dedup). Route: inline. Commit: 50e6c79.
+- **T5** (S1, S6): Improve evidence confidence/relevance scoring (beyond binary community-vs-not; factor market/segment relevance). Route: inline. Commit: f7eb149.
+
+## Pending next-cycle backlog (v1.1 — registered at closure, NOT part of research-quality)
+
+Deferred repo-wide improvements the user asked to keep for the next cycle (possibly v1.1). Do not start them inside research-quality; each should open its own branch/feature from `main`/tag `v1.0`. Push/PR/merge of `feat/research-continuation` remains a separate human decision.
+
+- **P1 — README.md**: currently modified-but-uncommitted and excluded from v1.0. Decide whether to track `docs/ai-context/research/WORKER_FILTER_FIX.md` (+ `research_real_001.json`) and commit, or trim the reference.
+- **P2 — hermes-worker WIP**: ~488 lines tracked-modified under `.pi/extensions/hermes-worker/` (`core.mjs`, `core.test.mjs`, `index.ts`, `ollama-gateway.py`, `runtime.mjs`); excluded from v1.0. Needs a plan before committing.
+- **P3 — tree hygiene**: ~105 untracked files. Classify junk (`NUL`, `frontend/NUL`, `agent/=*`) vs backups/debug (`worker.py.backup.buggy`, `worker_fixed.py`, `trailsearch_adapter_buggy.py`, `debug_*.py`, `AUDIT_FINDINGS.md`, `IMPLEMENTATION_PLAN.md`, `QWEN.md`).
+- **P4 — root `docker-compose.yml`** missing (only `agent/searxng-compose.yml` exists).
+- **P5 — advisory R2-001**: dedupe in `agent/app/services/trailsearch_adapter.py` (l.39-45).
+- **P6 — dead code cleanup**: `get_terms`/`build_pattern` in `worker.py` (latent bug `"nfd"` instead of `"NFD"`).
+- **P7 — align `get_research_area`**: returns `industry_or_research|business_strategy|general`, mismatched with the `demand/competitors/problems` areas used elsewhere.
+- **P8 — optional live probe**: confirm `geographic_ratio > 0` post-T3 and `low`/`high` confidence in real evidence post-T5.
+- **P9 — branching**: future branches should start from `main`/tag `v1.0`.
+
+## Product-selection research backlog (registered 2026-12-19 — NOT started, NOT authorized)
+
+Improvement block for turning the research pipeline into decision support for **choosing digital products to publish and sell** (user request, see L11). These are product-direction tasks, distinct from the repo-hygiene backlog above. When implementation is authorized, each item (or a grouped subset) opens its own feature document and branch from `main`/tag `v1.0`. Priority order suggested by the orchestrator: B1 and B3 first (highest return/effort — they convert the current report into an ordered list of publishable candidates).
+
+- **B1 — Structured commercial extraction**: extract price, currency, marketplace (Gumroad, Etsy, Hotmart, MercadoLibre, AppSumo…), and sales/review counts from each result, instead of only title/URL/snippet. Turns "results" into "opportunities".
+- **B2 — Independent demand signals**: marketplace bestseller lists, Google Trends, search-volume data as evidence sources, not only SearXNG (search tells what is *said*, not what *sells*).
+- **B3 — Composite sellability score**: demand × competition × margin × creation effort × platform legality, ranking candidate products, replacing/augmenting plain evidence confidence.
+- **B4 — Competition/saturation metric**: count and quality of similar existing products; high demand + low saturation is the buy signal.
+- **B5 — Anti-hallucination citation rule**: every claim must cite the evidence URL supporting it; the evaluator rejects uncited claims.
+- **B6 — Feedback loop on approve/reject**: persist the existing approve/reject endpoint decisions and re-weight the evaluator from them (rejected cases teach which niches/query templates fail).
+- **B7 — Multi-marketplace validation**: cross-check the same idea across 2+ marketplaces before recommending it.
+- **B8 — Scored candidate history**: store scored candidates across research runs (builds on `research_executions`) to compare and track trends; the deepen-research button already points this way.
+- **B9 — Per-niche query generation in the worker**: query variations (ES/EN keywords, price/marketplace filters) instead of relying on a single query.
+
+## Log
+
+- **L1**: "robustizar y mejorar la calidad de investigacion" — user's original request (verbatim).
+- **L2**: User chose focus (multi-select): "Búsqueda y queries" + "Evidencia y filtrado".
+- **L3**: User chose order: "Ambas, búsqueda primero".
+- **L4** (diagnosis evidence): SearXNG JSON confirmed working (`query`, `results[]`, `unresponsive_engines`); bing reliable (10 forced), default engines intermittent (emprendedores argentina → 10,0,0).
+- **L5** (T1 done): Adapter switched to SearXNG JSON (`format=json`, `results[]`), removed BeautifulSoup HTML parse; TDD RED→GREEN (adapter tests 7 passed), agent suite 160 passed, live probe :8081 returns 10 results with real scores. Commit be02fca.
+- **L6** (T2 done): Retry on empty results (`_EMPTY_MAX_ATTEMPTS = 2`, backoff) in `_search_single`; parseo extraído a `_parse_search_response`; TDD RED→GREEN (adapter tests 8 passed), agent suite 161 passed, live probe devuelve 10 resultados. Commit 9641f5c.
+- **L7** (T3 done): Worker `geo_relevance` ahora emite `"target_market"` (antes `f"in {geography}"`), alineado con lo que `evaluator.py:51` cuenta; detección insensible a mayúsculas/acentos (`_strip_accents` NFD + `_is_geo_relevant`). TDD RED→GREEN: RED `assert 'in Argentina' == 'target_market'`; GREEN worker 7 passed (incluye test de integración worker→evaluator verificando `Cobertura geográfica: 1/1`), agent suite 163 passed, 34 skipped. Commit e72c03a.
+- **L8** (T4 done): Aggregator ahora dedupea por contenido (`title`+`observation` normalizado vía `_content_key`) además de por URL; items con contenido idéntico en URLs distintas se colapsan. TDD RED→GREEN: RED `assert 2 == 1`; GREEN aggregator 5 passed (dedupe por URL intacto), agent suite 164 passed, 34 skipped. Commit 50e6c79.
+- **L9** (T5 done): Worker confidence ahora es scoring fino (no binario). Comunidad → `high` (señal más fuerte, se conserva); resto combina `search_score` de SearXNG + bonus `0.5` si `market`/`target_segment` aparece en `title`+`observation` (insensible a mayúsculas/acentos vía `_strip_accents`): `≥1.0 → high`, `≥0.5 → medium`, `<0.5 → low`. Helpers `_market_relevant` y `_confidence_level` en `worker.py`. TDD RED→GREEN: RED `assert 'medium' == 'high'` (binario no producía `high` ni `low`); GREEN worker 8 passed, agent suite 165 passed, 34 skipped. Contract `confidence` sigue `Literal[low,medium,high]` (`schemas/research.py:28`) y `evaluator.py` ya pondera `low`. Commit f7eb149.
+- **L10** (closure): Feature `research-quality` CERRADA el 2026-12-19. T1-T5 done y commiteadas (`be02fca`, `9641f5c`, `e72c03a`, `50e6c79`, `f7eb149`) en `feat/research-continuation`, sin push ni merge a main; `main`=`origin/main`=`919b820`, tag `v1.0` intacto. RDD assess sobre T5 (baseRef `50e6c79`, committedOnly): risk medium, reviewDue=false (under budget), writerSelfVerification stands. Slice total 365 líneas autoradas en 5 commits. Usuario decidió conservar los 5 commits para el próximo ciclo (posible v1.1) y registrar los pendientes por separado (ver sección "Pending next-cycle backlog"). No iniciar nuevas tareas.
+- **L11** (backlog registration, 2026-12-19): User request (verbatim): "guarda esas mejoras del punto 4 como un bloque de tareas a mejorar en el .md correspondiente, cuando tengas eso avisame" — referring to the product-selection improvement ideas discussed in session. Registered as section "Product-selection research backlog" (B1-B9). NOT authorized to start; each item opens its own feature when authorized.

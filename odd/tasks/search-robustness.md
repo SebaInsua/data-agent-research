@@ -1,0 +1,21 @@
+# Search robustness
+
+Evitar que una investigación devuelva 0 evidencias cuando el proveedor de búsqueda (SearXNG) se queda sin motores funcionales o falla transitoriamente.
+
+## Specs
+
+- **S1**: Al pulsar «Profundizar esta investigación» el job nuevo no debe volver con 0 evidencias por culpa del proveedor. Pedido verbatim: «le di a profundizar esta investigacion y me devolvio esto» (report con `report_status: insufficient_evidence`, `evidence_count: 0`, scores 0) a pesar de `continuation.prior_evidence_count = 86`.
+- **S2**: SearXNG debe tener más motores web generales de respaldo para no depender solo de `duckduckgo` / `google cse` (que se suspenden por rate-limit bajo carga).
+- **S3**: El agent debe reintentar con backoff ante fallos transitorios del proveedor y distinguir «proveedor no disponible» de «no hay evidencia», en vez de reportar `insufficient_evidence` genérico.
+
+## Tasks
+
+- **T1** (S2, infra/SearXNG, sin commit de repo): habilitar motores web generales de respaldo (`bing`, `qwant`) en el `settings.yml` del contenedor `agent-searxng-1` + reiniciar. Verificado: 3 queries realistas devuelven 10 resultados cada una.
+- **T2** (S3, agent, commit `9f0b4d9`): retry con backoff exponencial en `trailsearch_adapter.py` ante fallos transitorios + distinguir provider-caused de insufficient-evidence en el worker/report. Tests del worker para el camino provider-fail. **Implementado y verificado**: `_fetch_with_retry` (3 intentos, backoff 2s→4s), worker captura `TrailSearchProviderError`, report bifurca el summary. Suite completa 159 passed estable (2 runs) + foco 12 passed (re-verificado antes del commit). Slice: 5 archivos, 183/26 líneas. Sin push.
+- **T3** (S1/S3, verificación): re-ejecutar «Profundizar» sobre el job `94cd246d-…` y confirmar que el job nuevo trae evidencias (`evidence_count > 0`) y `continuation.prior_evidence_count = 86` propagado. **Verificado 2026-12-19**: deepening job `07b661ef-cf29-4d28-b9f9-e2c9ea9c8daa` → `researching → review_required`, `report_status: completed`, `evidence_count: 83` (demanda 35, competencia 7, problemas 41), `continuation.prior_evidence_count: 86` propagado. Baseline del bug: `fcaf0ade` → `insufficient_evidence`, `evidence_count: 0`. e2e `t3_deepen.py` → T3 RESULT: PASS.
+
+## Log
+
+- **L1**: usuario reporta que «Profundizar esta investigación» devuelve 0 evidencias. Diagnóstico por evidencia externa: los motores de SearXNG están suspendidos (`duckduckgo: timeout`, `google cse: too many requests`), no un bug de continuidad (la lógica de continuidad está correcta; `continuation.prior_evidence_count = 86` llega bien). Usuario eligió «Ambas»: más motores SearXNG + retry/backoff en el agent. Autorizó tocar SearXNG (inspección first → ajuste + reinicio del contenedor).
+- **L2**: Regresión detectada y corregida durante la verificación de T2. `test_discarded_aggregation` fallaba en la suite completa con el cambio (`RuntimeError: Event loop is closed` desde httpx durante el task `research_worker`). Causa raíz pre-existente: el `httpx.AsyncClient` singleton de módulo se reusa entre los event loops de pytest-asyncio; antes el `except Exception` amplio de `_search_single` lo tragaba y el nuevo `_fetch_with_retry` lo dejaba propagar. Fix: `_fetch_with_retry` captura `Exception` (cualquier falla del request) y la convierte en `TrailSearchProviderError`, que el worker ya registra — ninguna excepción cruda tumba el worker. Verificado: suite 159 passed estable. Hallazgo aparte (pre-existente, fuera del slice): `trailsearch-install/test_trafilatura_extraction.py` ejecuta `exit(1)` al importarse y rompe la colección global → correr siempre acotado a `tests/`.
+- **L3**: Verificación final de la feature (T3). El deepening sobre `94cd246d` (agent con el código de `9f0b4d9`, SearXNG con `bing` habilitado) devolvió 83 evidencias (`completed`) en vez de 0 (`insufficient_evidence`). Feature `search-robustness` CERRADA: T1 (SearXNG bing+qwant) + T2 (retry/backoff, `9f0b4d9`) + T3 (verificación e2e PASS). Sin push; delivery = decisión humana.

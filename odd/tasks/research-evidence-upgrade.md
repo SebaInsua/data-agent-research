@@ -1,0 +1,23 @@
+# research-evidence-upgrade
+
+Upgrade research capability: richer evidence (commercial extraction), better queries (per-niche variations), and anti-hallucination citations. First slice of the v1.1 backlog registered in `odd/tasks/research-quality.md` (Product-selection research backlog B1, B9, B5).
+
+## Specs
+
+- **S1**: "B1 — Structured commercial extraction: extract price, currency, marketplace (Gumroad, Etsy, Hotmart, MercadoLibre, AppSumo…), and sales/review counts from each result, instead of only title/URL/snippet. Turns 'results' into 'opportunities'." (verbatim, backlog B1)
+- **S2**: "B9 — Per-niche query generation in the worker: query variations (ES/EN keywords, price/marketplace filters) instead of relying on a single query." (verbatim, backlog B9)
+- **S3**: "B5 — Anti-hallucination citation rule: every claim must cite the evidence URL supporting it; the evaluator rejects uncited claims." (verbatim, backlog B5)
+
+## Tasks
+
+- T1 | S1 | commercial-extraction | resolved 2026-12-19 | Commit: `316bba2` (302 líneas: nuevo módulo commercial_extraction.py + adapter + worker + 5 tests RED→GREEN; focused 21 passed/1 skip preexistente; sin desvíos; currency convention: código preferido a símbolo, ej. "ARS"). Route: parallel writer.
+- T2 | S2 | niche-query-generation | resolved 2026-12-19 | Commit: `0c9028a` (142 líneas: `_build_variations()` en planner.py + 10 tests RED→GREEN; 15 passed focused incl. test_research_nodes; queries originales conservan texto/orden; continuation intacto). Route: parallel writer.
+- T3 | S3 | citation-rule | resolved 2026-12-19 | Commit: `241a10c` (251 líneas: `_evidence_urls`/`_citation_suffix`/`_apply_citation_safety_pass` en evaluator.py + 8 tests RED→GREEN; 13 passed focused; findings siguen `list[str]`; limitation exacta "Se descartó una afirmación sin cita de evidencia."). Route: parallel writer.
+
+## Log
+
+- **L1**: "Buenas vamos a continuar con data agent, la idea es pulir al maximo la capacidad de investigacion, tenemos pendientes muchas mejoras en un .md, necesito que las busques y empieces a implementarlas en el orden que mas prioridad te parezca que tengan." — user's original request (verbatim). The .md is `odd/tasks/research-quality.md`; selected block: Product-selection research backlog (B1-B9); selected slice: B1, B9, B5 (orchestrator priority decision, 2026-12-19).
+- **L2** (routes, 2026-12-19): explorer map confirmed query origin is `planner.py` (worker passes `task["queries"]` through); adapter drops all SearXNG fields except url/title/body/score/published_date; evaluator findings are plain strings with no citation linkage; `ResearchReport.findings` is `list[str]` consumed downstream. Decision: additive-only changes, no contract shape changes; three parallel writers with disjoint edit surfaces (T1 adapter/worker/extraction, T2 planner, T3 evaluator). Branch `feat/research-evidence-upgrade` from `f7eb149` (deliberate P9 deviation: research-quality T1-T5 fixes are the base this cycle).
+- **L3** (T1 done, 2026-12-19): worker mxv5yxuq-2-9pkq completó T1/S1 con TDD (RED: KeyError 'commercial'/'source_metadata'; GREEN: 21 passed, 1 skip preexistente, test_research_nodes 5 passed). Commit `316bba2`. Slice boundary note: la rama acumula 666 líneas autoradas vs main (5 commits de research-quality heredados + este slice de 302); este slice individual queda bajo ~400.
+- **L4** (T2 done, 2026-12-19): worker mxv5yxuv-3-j87e completó T2/S2 con TDD (RED: 5 failed en test_research_planner.py; GREEN: 15 passed). Commit `0c9028a`. test_research_nodes.py no afirma conteos exactos de queries, pasa sin cambios. Acumulado rama: 808 líneas autoradas vs main.
+- **L5** (T3 done + closure, 2026-12-19): worker mxv5yxuz-4-meaw completó T3/S3 con TDD (RED: 7 failed; GREEN: 13 passed). Commit `241a10c`. Suite completa del agent: **188 passed, 34 skipped, 0 failed** (baseline 165 + 23 tests nuevos). Diagnóstico de los 4 fallos async iniciales: entorno drifted — `pytest-asyncio` (declarado en agent/requirements.txt) no estaba instalado; verificado preexistente vía worktree temporal en base `f7eb149` (mismos 4 fallos); reparado con `pip install pytest-asyncio` (1.5.0). RDD assess sobre `241a10c` (baseRef `0c9028a`, committedOnly): risk medium, reviewDue=false (under_budget), writerSelfVerification stands, sin verifier independiente. Feature CERRADA: T1-T3 en `316bba2`, `0c9028a`, `241a10c`; push/merge/PR son decisión humana. Slice boundary: rama acumula 1072 líneas autoradas vs main (365 heredadas de research-quality + 302 + 142 + 251 propios); slices individuales bajo ~400. Risk: none (cambios aditivos pinneados por tests; el cambio de texto en findings es el comportamiento pedido por S3; shape `list[str]` intacto para consumidores backend/frontend).
