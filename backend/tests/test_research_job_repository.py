@@ -1714,3 +1714,68 @@ def test_get_recent_validation_outcomes_empty_history_returns_empty_list():
 
     assert result == []
     assert len(cursor.executed_queries) == 1
+
+
+def test_get_recent_validation_outcomes_rejects_invalid_conversation_id():
+    """RED (T5/S4): conversation_id must be validated fail-closed BEFORE any
+    SQL runs (repository convention: ValueError before pool access). Rejects
+    None, empty/whitespace-only strings, types that are neither str nor UUID,
+    and strings that fail UUID parsing."""
+    from app.repositories.research_job_repository import get_recent_validation_outcomes
+
+    invalid_cases = [
+        (None, "None"),
+        ("", "empty string"),
+        ("   ", "whitespace-only string"),
+        (123, "int"),
+        (True, "bool"),
+        (1.5, "float"),
+        (["uuid"], "list"),
+        (object(), "arbitrary object"),
+        ("not-a-uuid", "unparseable string"),
+        ("12345", "too-short string"),
+    ]
+    for case, label in invalid_cases:
+        cursor = FakeCursor(rows=[])
+        pool = FakePool(FakeConnection(cursor))
+        with pytest.raises(ValueError, match="conversation_id"):
+            get_recent_validation_outcomes(pool, case)
+        assert (
+            len(cursor.executed_queries) == 0
+        ), f"Invalid conversation_id ({label}) must not run SQL"
+
+
+def test_get_recent_validation_outcomes_accepts_uuid_instance():
+    """RED (T5/S4): a UUID instance passes validation and reaches the query
+    parameter unchanged."""
+    from app.repositories.research_job_repository import get_recent_validation_outcomes
+
+    conversation_id = uuid4()
+    cursor = FakeCursor(rows=[])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_recent_validation_outcomes(pool, conversation_id)
+
+    assert result == []
+    assert len(cursor.executed_queries) == 1
+    param = cursor.executed_queries[0][1][0]
+    assert param == conversation_id
+    assert isinstance(param, UUID), f"UUID instance must stay a UUID on the wire, got {type(param)}"
+
+
+def test_get_recent_validation_outcomes_accepts_valid_uuid_string_normalized():
+    """RED (T5/S4): a valid UUID string is accepted and normalized to the same
+    wire value as its UUID instance (UUID type on the query parameter)."""
+    from app.repositories.research_job_repository import get_recent_validation_outcomes
+
+    conversation_id = uuid4()
+    cursor = FakeCursor(rows=[])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = get_recent_validation_outcomes(pool, str(conversation_id))
+
+    assert result == []
+    assert len(cursor.executed_queries) == 1
+    param = cursor.executed_queries[0][1][0]
+    assert param == conversation_id, "UUID string must normalize to the same wire value"
+    assert isinstance(param, UUID), f"Normalized UUID string must be a UUID on the wire, got {type(param)}"

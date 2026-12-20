@@ -1564,6 +1564,10 @@ def get_recent_validation_outcomes(
     continuation dispatches; cross-conversation/cross-run matching is out of
     scope.
 
+    Validates conversation_id before any SQL runs (T5/S4, repository convention:
+    fail-closed ValueError on invalid input). UUID instances and parseable UUID
+    strings are accepted; both normalize to a UUID for the query parameter.
+
     Args:
         pool: Database connection pool
         conversation_id: Conversation whose jobs' outcomes are listed
@@ -1572,7 +1576,26 @@ def get_recent_validation_outcomes(
     Returns:
         List of dicts with the frozen wire shape, newest first; empty list when
         no outcomes exist yet.
+
+    Raises:
+        ValueError: If conversation_id is None, an empty/whitespace-only
+        string, a type that is neither str nor UUID, or a string that fails
+        UUID parsing.
     """
+    if conversation_id is None:
+        raise ValueError("conversation_id must be a UUID or a non-empty UUID string")
+    if isinstance(conversation_id, UUID):
+        validated_conversation_id = conversation_id
+    elif isinstance(conversation_id, str):
+        if not conversation_id.strip():
+            raise ValueError("conversation_id must be a UUID or a non-empty UUID string")
+        try:
+            validated_conversation_id = UUID(conversation_id)
+        except ValueError:
+            raise ValueError("conversation_id must be a valid UUID string") from None
+    else:
+        raise ValueError("conversation_id must be a UUID or a non-empty UUID string")
+
     bounded_limit = max(1, min(int(limit), _RECENT_VALIDATION_LIMIT_MAX))
     with pool.connection() as connection:
         cursor = connection.execute(
@@ -1585,7 +1608,7 @@ def get_recent_validation_outcomes(
             ORDER BY vo.recorded_at DESC
             LIMIT %s
             """,
-            (conversation_id, bounded_limit),
+            (validated_conversation_id, bounded_limit),
         )
         rows = cursor.fetchall()
 
