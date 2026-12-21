@@ -1,0 +1,81 @@
+from unittest.mock import patch
+
+from app.core.exceptions import ServiceUnavailableError
+from app.graph.executor.graph import build_executor_graph
+
+
+BRIEF = {
+    "concept": {
+        "title_stem": "Recetario food trucks",
+        "marketplace": "gumroad",
+        "niche": "gastronomia",
+        "product_type": "guia_pdf",
+    },
+    "audience": "cocineros caseros / food trucks",
+    "objective": "vender un producto digital rentable",
+    "sellability": 5.0,
+    "price_band": {
+        "min": 5, "median": 9, "max": 15, "currency": "USD",
+        "sample_count": 4, "provenance": "derived",
+    },
+    "competition": {
+        "gumroad_products": 12, "saturation_level": "media",
+        "candidate_count": 4, "provenance": "real",
+    },
+    "demand_signals": {"observed_count": 0, "provenance": "unavailable"},
+    "audience_channel": {
+        "channels": ["tiktok"], "total_mentions": 3,
+        "top_channels": ["tiktok"], "provenance": "derived", "advisory": True,
+    },
+    "differentiation": "recetas con costo y precio de venta sugerido",
+    "mvp_scope": {"format": "pdf", "first_version": "25 recetas", "notes": "inicial"},
+    "success_criteria": "publicable en Gumroad con descripcion y portada",
+    "provenance": {
+        "measured": {
+            "price_band": "derived", "competition": "real",
+            "demand_signals": "unavailable",
+        },
+        "advisory_note": "datos parciales",
+    },
+    "warnings": [],
+}
+
+CONFIG = {"configurable": {"thread_id": "t-test"}}
+
+
+@patch("app.nodes.executor.content_generator.call_executor_model", return_value="contenido de la seccion")
+@patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
+def test_executor_graph_happy_path(_planner, _generator):
+    graph = build_executor_graph()
+    result = graph.invoke({"executor_id": "ex-1", "brief": BRIEF}, config=CONFIG)
+
+    assert result["status"] == "succeeded"
+    product = result["product"]
+    assert product["spec"]["title"] == "Recetario food trucks"
+    assert product["spec"]["outline_source"] == "llm"
+    assert len(product["content"]) == 3
+    assert product["content"][0]["title"] == "Introduccion"
+    assert product["content"][0]["body"] == "contenido de la seccion"
+
+
+def test_executor_graph_invalid_brief_fails():
+    graph = build_executor_graph()
+    result = graph.invoke({"executor_id": "ex-2", "brief": {"concept": {}}}, config=CONFIG)
+
+    assert result["status"] == "failed"
+    assert "product" not in result or result.get("product") is None
+    assert any("brief" in error.lower() for error in result["errors"])
+
+
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=ServiceUnavailableError("down"))
+@patch("app.nodes.executor.product_planner.call_executor_model", side_effect=ServiceUnavailableError("down"))
+def test_executor_graph_llm_unavailable_degrades_to_failed(_planner, _generator):
+    graph = build_executor_graph()
+    result = graph.invoke({"executor_id": "ex-3", "brief": BRIEF}, config=CONFIG)
+
+    # El planner degrada a un outline derivado del brief (no lanza), pero la
+    # generacion de contenido falla: sin secciones no hay producto -> failed.
+    assert result["status"] == "failed"
+    assert result["spec"]["outline_source"] == "derived"
+    assert len(result["sections"]) == 0
+    assert len(result["errors"]) > 0

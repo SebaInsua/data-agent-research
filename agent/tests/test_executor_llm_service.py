@@ -1,0 +1,72 @@
+import requests
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from app.core.exceptions import ServiceUnavailableError
+from app.services import executor_llm_service
+from app.services.executor_llm_service import call_executor_model
+
+
+def _settings(api_key="test-key"):
+    return SimpleNamespace(
+        EXECUTOR_LLM_BASE_URL="http://127.0.0.1:8080/v1",
+        EXECUTOR_LLM_API_KEY=api_key,
+        EXECUTOR_LLM_MODEL="qwen4-35b-a3b-gsq-rco-iq3_xxs",
+    )
+
+
+@patch.object(executor_llm_service, "get_settings", return_value=_settings())
+@patch("app.services.executor_llm_service.requests.post")
+def test_builds_openai_request_and_returns_content(mock_post, _get_settings):
+    mock_post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "hola"}}]
+    }
+
+    result = call_executor_model([{"role": "user", "content": "ping"}])
+
+    assert result == "hola"
+    mock_post.assert_called_once()
+    args, kwargs = mock_post.call_args
+    assert args[0] == "http://127.0.0.1:8080/v1/chat/completions"
+    assert kwargs["headers"]["Authorization"] == "Bearer test-key"
+    assert kwargs["json"]["model"] == "qwen4-35b-a3b-gsq-rco-iq3_xxs"
+    assert kwargs["json"]["messages"] == [{"role": "user", "content": "ping"}]
+    assert kwargs["json"]["stream"] is False
+
+
+@patch.object(executor_llm_service, "get_settings", return_value=_settings(api_key=None))
+def test_missing_api_key_raises_unavailable(_get_settings):
+    with pytest.raises(ServiceUnavailableError):
+        call_executor_model([{"role": "user", "content": "ping"}])
+
+
+@patch.object(executor_llm_service, "get_settings", return_value=_settings())
+@patch("app.services.executor_llm_service.requests.post")
+def test_executor_timeout_raises_unavailable(mock_post, _get_settings):
+    mock_post.side_effect = requests.exceptions.Timeout
+
+    with pytest.raises(ServiceUnavailableError) as exc_info:
+        call_executor_model([{"role": "user", "content": "ping"}])
+
+    assert str(exc_info.value) == (
+        "El servicio de IA tardó demasiado en responder."
+    )
+
+
+@patch.object(executor_llm_service, "get_settings", return_value=_settings())
+@patch("app.services.executor_llm_service.requests.post")
+def test_executor_http_error_raises_unavailable(mock_post, _get_settings):
+    mock_response = requests.Response()
+    mock_response.status_code = 500
+    mock_post.return_value.raise_for_status.side_effect = (
+        requests.exceptions.HTTPError(response=mock_response)
+    )
+
+    with pytest.raises(ServiceUnavailableError) as exc_info:
+        call_executor_model([{"role": "user", "content": "ping"}])
+
+    assert str(exc_info.value) == (
+        "El servicio de IA respondió con un error."
+    )

@@ -14,6 +14,12 @@ class Settings(BaseSettings):
     OLLAMA_URL: str = "http://192.168.0.116:11434/api/chat"
     OLLAMA_MODEL: str = "qwen3.5-9b:32k"
 
+    # Ejecutor: Strata (endpoint OpenAI-compatible). La API key se setea en agent/.env;
+    # nunca se commitea. El research sigue usando OLLAMA_*. See odd/tasks/executor-agent.md S5.
+    EXECUTOR_LLM_BASE_URL: str = "http://127.0.0.1:8080/v1"
+    EXECUTOR_LLM_API_KEY: str | None = None
+    EXECUTOR_LLM_MODEL: str = "qwen4-35b-a3b-gsq-rco-iq3_xxs"
+
     DATABASE_URL: str | None = None
     TAVILY_API_KEY: str | None = None
 
