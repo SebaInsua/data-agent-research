@@ -10,7 +10,9 @@ from app.services.research.connectors.base import (
     utc_now_iso,
 )
 from app.services.research.connectors.gumroad import GumroadProvider
+from app.services.research.connectors.hn_algolia import HnAlgoliaProvider
 from app.services.research.connectors.page_enrichment import PageEnrichmentProvider
+from app.services.research.connectors.reddit import RedditProvider, get_reddit_provider
 from app.services.research.connectors.trends import (
     TrendsProvider,
     install_urllib3_retry_compat,
@@ -24,6 +26,9 @@ __all__ = [
     "utc_now_iso",
     "PageEnrichmentProvider",
     "GumroadProvider",
+    "HnAlgoliaProvider",
+    "RedditProvider",
+    "get_reddit_provider",
     "TrendsProvider",
     "WikipediaPageviewsProvider",
     "install_urllib3_retry_compat",

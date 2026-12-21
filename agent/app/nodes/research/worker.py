@@ -9,9 +9,11 @@ from app.services.research.search_provider import ProviderError, get_search_prov
 from app.services.research.trailsearch_adapter import TrailSearchProviderError
 from app.services.research.connectors import (
     GumroadProvider,
+    HnAlgoliaProvider,
     PageEnrichmentProvider,
     TrendsProvider,
     WikipediaPageviewsProvider,
+    get_reddit_provider,
 )
 try:
     from app.services.research.hotmart_mock import HotmartMockConnector
@@ -122,6 +124,8 @@ def _connector_providers():
         WikipediaPageviewsProvider(),
         PageEnrichmentProvider(),
         GumroadProvider(),
+        HnAlgoliaProvider(),
+        get_reddit_provider(),  # disabled (empty) unless REDDIT_* creds are set
     )
 
 
