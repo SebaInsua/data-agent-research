@@ -15,7 +15,9 @@ class Settings(BaseSettings):
     DATA_AGENT_SERVICE_BEARER_TOKEN: SecretStr | None = None
     JWT_SECRET: str
     JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    # 30 days for a single-user local app; avoids mid-session logouts (was 60 minutes).
+    # Note: if .env defines ACCESS_TOKEN_EXPIRE_MINUTES it overrides this default.
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 43200
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",
