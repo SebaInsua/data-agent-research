@@ -254,14 +254,32 @@ def evaluate_opportunity(state: ResearchState) -> dict:
         )
 
         # Calidad: confianza asignada y pertinencia geográfica.
+        # When the request specifies no geography the worker never tags
+        # geo_relevance, so geographic coverage was not measured: charge no
+        # points for it and renormalize the quality band on confidence alone.
+        geography_specified = bool(state.get("geography"))
+
         geographic_ratio = (
             geographic_matches / count if count else 0
         )
 
-        quality_score = (
-            average_confidence * 7
-            + geographic_ratio * 3
-        )
+        if geography_specified:
+            quality_score = (
+                average_confidence * 7
+                + geographic_ratio * 3
+            )
+        else:
+            quality_score = average_confidence * 10
+
+        if geography_specified:
+            coverage_text = (
+                f"Cobertura geográfica: {geographic_matches}/{count}."
+            )
+        else:
+            coverage_text = (
+                "Cobertura geográfica no medida (geografía no "
+                "especificada en el request)."
+            )
 
         final_score = round(
             coverage_score * 0.4 + quality_score * 0.6,
@@ -280,15 +298,13 @@ def evaluate_opportunity(state: ResearchState) -> dict:
                 rationale = (
                     f"{count} evidencias de {len(domains)} dominios. "
                     f"Confianza promedio: {average_confidence:.2f}. "
-                    f"Cobertura geográfica: "
-                    f"{geographic_matches}/{count}. Se encontraron datos comerciales."
+                    f"{coverage_text} Se encontraron datos comerciales."
                 )
             else:
                 rationale = (
                     f"{count} evidencias de {len(domains)} dominios. "
                     f"Confianza promedio: {average_confidence:.2f}. "
-                    f"Cobertura geográfica: "
-                    f"{geographic_matches}/{count}. No se encontraron datos comerciales."
+                    f"{coverage_text} No se encontraron datos comerciales."
                 )
         else:
             rationale = (

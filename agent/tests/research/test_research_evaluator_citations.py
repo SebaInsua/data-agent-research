@@ -161,7 +161,14 @@ def test_absence_finding_is_preserved_without_citation():
 
 
 def test_scores_and_rationale_unchanged_for_fixed_fixture():
-    result = evaluator.evaluate_opportunity({"evidence": FIXED_EVIDENCE})
+    # This test pins the citation work's scoring baseline. The fixture already
+    # carries geo_relevance, so it must be evaluated with an explicit
+    # geography: without one the geographic component is not measured and the
+    # quality band renormalizes (see test_geographic_scoring.py).
+    result = evaluator.evaluate_opportunity({
+        "evidence": FIXED_EVIDENCE,
+        "geography": "Argentina",
+    })
     scores = {item["criterion"]: item for item in result["scores"]}
 
     assert scores["demanda"]["score"] == 6.0

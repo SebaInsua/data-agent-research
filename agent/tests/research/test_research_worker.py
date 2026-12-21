@@ -265,7 +265,12 @@ def test_worker_evidence_drives_geographic_score(monkeypatch):
         "target_segment": None,
     }))
 
-    eval_result = evaluate_opportunity({"evidence": worker_result["evidence"]})
+    # The evaluator only reports geographic coverage when the request
+    # specifies a geography; pass the same one the worker searched against.
+    eval_result = evaluate_opportunity({
+        "evidence": worker_result["evidence"],
+        "geography": "Argentina",
+    })
     demand_score = next(s for s in eval_result["scores"] if s["criterion"] == "demanda")
     assert "Cobertura geográfica: 1/1" in demand_score["rationale"]
 
