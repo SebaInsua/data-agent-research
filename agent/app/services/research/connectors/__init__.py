@@ -11,10 +11,6 @@ from app.services.research.connectors.base import (
 )
 from app.services.research.connectors.gumroad import GumroadProvider
 from app.services.research.connectors.hn_algolia import HnAlgoliaProvider
-from app.services.research.connectors.jina_reader import (
-    JinaReaderProvider,
-    get_jina_provider,
-)
 from app.services.research.connectors.page_enrichment import PageEnrichmentProvider
 from app.services.research.connectors.reddit import RedditProvider, get_reddit_provider
 from app.services.research.connectors.trends import (
@@ -31,8 +27,6 @@ __all__ = [
     "PageEnrichmentProvider",
     "GumroadProvider",
     "HnAlgoliaProvider",
-    "JinaReaderProvider",
-    "get_jina_provider",
     "RedditProvider",
     "get_reddit_provider",
     "TrendsProvider",
