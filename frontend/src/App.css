@@ -420,7 +420,11 @@
   flex-direction: column;
   gap: 4px;
   margin-top: auto;
-  padding: 10px 6px 0;
+  /* Anchored to the bottom of the sidebar scrollport (Papelera / cerrar sesión always visible). */
+  position: sticky;
+  bottom: 0;
+  padding: 10px 6px;
+  background: var(--surface);
   border-top: 1px solid var(--border);
 }
 
@@ -451,7 +455,8 @@
   flex: 1;
   min-width: 0;
   flex-direction: column;
-  min-height: 100vh;
+  /* Fixed viewport height so only .messages scrolls and the input stays anchored. */
+  height: 100vh;
 }
 
 .chat-header {
