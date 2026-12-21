@@ -18,36 +18,65 @@ from app.graph.research.state import ResearchState
 
 NICHE_DISCOVERY_AREAS = ("demand", "competition", "commercial")
 
-NICHE_CATALOG = [
+# Market conditioning (odd/tasks/research-pipeline-quality.md S1): a fixed,
+# market-agnostic catalog made every niche_discovery job return the same
+# generic niches (Canva templates, CVs, invoices) regardless of the request.
+# The archetypes are therefore templated with the audience (first
+# target-segment entry, falling back to the market) so the catalog never
+# drifts from the niche under investigation. Deterministic: no LLM, no
+# randomness, cap 6 (within the ~6-8 bound).
+NICHE_ARCHETYPES = [
     {
-        "niche": "plantillas de Canva para redes sociales",
-        "suggested_product": "Pack de 50 plantillas editables de Canva para emprendedores",
+        "niche": "plantillas de contenido digital para {audience}",
+        "product": "Pack de 50 plantillas editables para {audience} del rubro {market}",
     },
     {
-        "niche": "presupuestos y facturas para freelancers",
-        "suggested_product": "Plantilla de presupuesto y factura para freelance (Notion/Google Sheets)",
+        "niche": "checklists y procesos operativos para {audience}",
+        "product": "Pack de SOP y checklists operativos para {audience} del rubro {market}",
     },
     {
-        "niche": "calendarios de contenidos para redes sociales",
-        "suggested_product": "Calendario editorial de 90 días en Notion para creadores de contenido",
+        "niche": "presupuestos y gestión de costos para {audience}",
+        "product": "Plantilla de presupuesto y control de costos para {audience} del rubro {market}",
     },
     {
-        "niche": "currículums y cartas de presentación",
-        "suggested_product": "Plantilla de CV optimizada para ATS en Figma",
+        "niche": "calendarios y planificación para {audience}",
+        "product": "Calendario de 90 días y planificador para {audience} del rubro {market}",
     },
     {
-        "niche": "checklists y procesos operativos para microempresas",
-        "suggested_product": "Pack de SOP y checklists operativos para microempresas",
+        "niche": "guías y ebooks para {audience}",
+        "product": "Ebook paso a paso para {audience} del rubro {market}",
     },
     {
-        "niche": "productividad y finanzas para emprendedores",
-        "suggested_product": "Planificador anual y dashboard de negocio en Google Sheets",
-    },
-    {
-        "niche": "guías y ebooks para vender productos digitales",
-        "suggested_product": "Ebook paso a paso: vender tus productos digitales por primera vez",
+        "niche": "herramientas de gestión y productividad para {audience}",
+        "product": "Dashboard de gestión y ventas para {audience} del rubro {market}",
     },
 ]
+
+
+def _niche_labels(market: str, segment: str | None) -> tuple[str, str]:
+    """(audience, market) labels for niche conditioning. Audience comes from
+    the first target-segment entry; falls back to the market when absent."""
+    market_label = (market or "").strip().lower() or "emprendedores"
+    audience = market_label
+    if segment:
+        first = segment.split("/")[0].strip().strip(".,;")
+        if first:
+            audience = first.lower()
+    return audience, market_label
+
+
+def _build_niche_catalog(market: str, segment: str | None) -> list[dict]:
+    """Deterministic market-conditioned candidate niches (S1)."""
+    audience, market_label = _niche_labels(market, segment)
+    return [
+        {
+            "niche": archetype["niche"].format(audience=audience),
+            "suggested_product": archetype["product"].format(
+                audience=audience, market=market_label
+            ),
+        }
+        for archetype in NICHE_ARCHETYPES
+    ]
 
 
 def _niche_area_queries(
@@ -87,7 +116,7 @@ def _build_niche_discovery_plan(state: ResearchState) -> dict:
     language = state.get("language") or "es"
     language_context = "en español" if language.startswith("es") else "in English"
 
-    catalog = [dict(entry) for entry in NICHE_CATALOG]
+    catalog = _build_niche_catalog(market, state.get("target_segment"))
     plan = []
     for entry in catalog:
         niche = entry["niche"]

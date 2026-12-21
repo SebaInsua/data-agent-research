@@ -192,6 +192,34 @@ def test_niche_queries_reference_niche_and_dimension():
             assert "precio" in joined and "ventas" in joined
 
 
+def test_niche_catalog_is_anchored_to_market_and_segment():
+    # research-pipeline-quality: niches must not drift away from the request.
+    # The Gastronomia probe returned generic Canva-template nichos identical to
+    # an unrelated request; the catalog must be conditioned on market/segment.
+    state = {
+        **NICHE_STATE,
+        "market": "Gastronomia",
+        "target_segment": "cocineros caseros / food trucks / dueños de restaurantes",
+    }
+    result = build_research_plan(dict(state))
+    catalog = result["niche_catalog"]
+    for entry in catalog:
+        niche = entry["niche"].lower()
+        assert "gastronomia" in niche or "cocineros caseros" in niche, (
+            f"niche must reference the market or segment: {entry['niche']!r}"
+        )
+    # The generic hardcoded catalog must not leak through.
+    niches = {entry["niche"] for entry in catalog}
+    assert "currículums y cartas de presentación" not in niches
+
+
+def test_niche_catalog_audience_falls_back_to_market_without_segment():
+    state = {**NICHE_STATE, "market": "Gastronomia", "target_segment": None}
+    result = build_research_plan(dict(state))
+    for entry in result["niche_catalog"]:
+        assert "gastronomia" in entry["niche"].lower()
+
+
 def test_niche_plan_is_deterministic():
     first = build_research_plan(dict(NICHE_STATE))
     second = build_research_plan(dict(NICHE_STATE))
