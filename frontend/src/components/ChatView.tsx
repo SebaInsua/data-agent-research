@@ -58,7 +58,13 @@ export function ChatView(props: ChatViewProps) {
             <span className={`status-dot ${props.backendOnline ? '' : 'offline'}`} />
             {props.backendOnline ? 'Conectado' : 'Sin conexión'}
           </span>
-          <button type="button" className="header-button" onClick={props.onExport} disabled={props.messages.length === 0}>
+          <button
+            type="button"
+            className="header-button"
+            onClick={props.onExport}
+            disabled={props.messages.length === 0}
+            title={props.messages.length === 0 ? 'No hay mensajes para exportar todavía' : 'Exportar la conversación a .md'}
+          >
             Exportar .md
           </button>
           <button type="button" className="header-button accent" onClick={props.onOpenResearch}>
@@ -73,7 +79,7 @@ export function ChatView(props: ChatViewProps) {
         ) : props.messages.length === 0 ? (
           <div className="welcome">
             <h1>¿En qué puedo ayudarte?</h1>
-            <p>Adjuntá un CSV o XLSX y describí qué necesitás hacer.</p>
+            <p>Haceme preguntas puntuales sobre tu investigación y te respondo. Si querés trabajar con un CSV o XLSX, adjuntalo y describí la tarea.</p>
             <button type="button" className="header-button accent" onClick={props.onOpenResearch}>
               Iniciar una investigación
             </button>
@@ -204,9 +210,11 @@ export function ChatView(props: ChatViewProps) {
         <p className="input-hint">
           {props.pendingJob
             ? 'Tu respuesta continuará el mismo trabajo.'
-            : props.activeResearchJobId
-              ? 'La investigación está en proceso.'
-              : 'Formatos admitidos: CSV y XLSX. ResearchFlow AI puede cometer errores.'}
+            : props.selectedFiles.length > 0
+              ? 'Con archivos adjuntos, el mensaje se envía como tarea (CSV o XLSX).'
+              : props.activeResearchJobId
+                ? 'La investigación está en proceso; podés seguir preguntando en el chat.'
+                : 'Preguntame lo que necesites. Adjuntá un CSV o XLSX para enviar una tarea. ResearchFlow AI puede cometer errores.'}
         </p>
       </footer>
     </main>

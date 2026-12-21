@@ -132,6 +132,21 @@
   color: var(--text);
 }
 
+/* Discoverable folder-create button (chat-qa-flow S2). */
+.folder-create {
+  border: 1px solid var(--surface-3);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.folder-create:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface-3);
+}
+
 /* ===== Folder tree ===== */
 .conversation-list {
   display: flex;
@@ -1250,7 +1265,9 @@
 }
 
 @media (max-width: 480px) {
+  /* Export stays usable on small screens (chat-qa-flow S1): compact instead of hidden. */
   .chat-header-right .header-button:not(.accent) {
-    display: none;
+    padding: 6px 10px;
+    font-size: 12px;
   }
 }

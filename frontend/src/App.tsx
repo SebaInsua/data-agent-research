@@ -269,21 +269,31 @@ function App() {
   async function sendMessage() {
     const message = input.trim()
     if (!message || loading || loadingHistory || uploading) return
-    if (selectedFiles.length === 0) { setError('Adjuntá al menos un archivo para enviar una tarea. Para profundizar una investigación, usá el botón Investigación.'); return }
-    setLoading(true); setError(''); setInput('')
+    if (pendingJob) { await respondToClarification(); return }
+    const id = conversationId ?? crypto.randomUUID()
+    setConversationId(id)
+    setError(''); setInput(''); setLoading(true)
     setMessages(previous => [...previous, { id: crypto.randomUUID(), role: 'user', content: message }])
     try {
-      const id = conversationId ?? crypto.randomUUID()
-      setConversationId(id)
-      const response = await api('/jobs', { method: 'POST', body: JSON.stringify({
-        conversation_id: id, instructions: message, file_ids: selectedFiles.map(file => file.file_id),
-      }) })
-      const job: JobResult = await response.json()
-      addJobMessage(job)
-      // Reload so the backend auto-title (first instruction) and message_count show up.
+      if (selectedFiles.length > 0) {
+        // Task mode (opt-in): with files attached the message becomes a CSV/XLSX job.
+        const response = await api('/jobs', { method: 'POST', body: JSON.stringify({
+          conversation_id: id, instructions: message, file_ids: selectedFiles.map(file => file.file_id),
+        }) })
+        const job: JobResult = await response.json()
+        addJobMessage(job)
+        setSelectedFiles([])
+      } else {
+        // Chat mode: Q&A through /chat. The backend persists both messages,
+        // runs the agent graph, and auto-titles a new conversation (message[:60]).
+        const response = await api('/chat', { method: 'POST', body: JSON.stringify({ thread_id: id, message }) })
+        const data: { response: string } = await response.json()
+        setMessages(previous => [...previous, { id: crypto.randomUUID(), role: 'assistant', content: data.response }])
+      }
+      // Reload so auto-titles and message_count show up.
       await loadConversations()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo crear el Job.')
+      setError(err instanceof Error ? err.message : 'No se pudo enviar el mensaje.')
     } finally { setLoading(false) }
   }
 

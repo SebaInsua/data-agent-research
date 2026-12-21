@@ -229,8 +229,8 @@ export function Sidebar(props: SidebarProps) {
           </div>
 
           <div className="folder-toolbar">
-            <h4>Conversaciones</h4>
-            <button type="button" className="icon-button" aria-label="Nueva carpeta" title="Nueva carpeta" onClick={handleCreateFolder}>
+            <h4>Carpetas</h4>
+            <button type="button" className="icon-button folder-create" aria-label="Nueva carpeta" title="Nueva carpeta" onClick={handleCreateFolder}>
               +
             </button>
           </div>
