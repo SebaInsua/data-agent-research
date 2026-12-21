@@ -62,9 +62,12 @@ def get_trailsearch_client(searxng_url: str = "http://localhost:8081"):
 
 
 class TrailSearchAdapter:
-    def __init__(self, searxng_url: str = "http://localhost:8081"):
+    def __init__(self, searxng_url: str = "http://localhost:8081", web_providers=None):
         self.searxng_url = searxng_url.rstrip("/")
         self.client = get_trailsearch_client(searxng_url)
+        # Opt-in web search providers (Tavily/Exa). Empty by default, so the
+        # adapter behaviour is unchanged unless the flags are enabled.
+        self.web_providers = list(web_providers or [])
 
     async def search(self, query, max_results: int = 5):
         """Search one query string or a list of queries.
@@ -85,8 +88,9 @@ class TrailSearchAdapter:
         merged: list[dict] = []
         seen_urls: set[str] = set()
         for single_query in queries:
-            results = await self._search_single(str(single_query), max_results)
-            for item in results:
+            batch = await self._provider_search(str(single_query), max_results)
+            batch.extend(await self._search_single(str(single_query), max_results))
+            for item in batch:
                 key = str(item.get("url", "")).lower().strip("/")
                 if key and key not in seen_urls:
                     seen_urls.add(key)
@@ -94,6 +98,28 @@ class TrailSearchAdapter:
             if len(merged) >= max_results:
                 break
         return merged
+
+    async def _provider_search(self, query: str, max_results: int):
+        """Query the opt-in web providers and apply the relevance filter.
+
+        Providers run before SearXNG so their higher-quality results are kept
+        when the early-stop threshold is reached. Any provider failure (HTTP,
+        budget, outage) degrades to the SearXNG-only path: SearXNG+bing is the
+        colchón and must never be starved by a provider problem.
+        """
+        batch = []
+        for provider in self.web_providers:
+            try:
+                batch.extend(await provider.search(query, max_results))
+            except Exception as exc:
+                print(
+                    f"Web search provider '{getattr(provider, 'name', '?')}' failed "
+                    f"for query '{query}': {str(exc)[:100]} — falling back to SearXNG"
+                )
+        subject_terms = _query_subject_terms(query)
+        if subject_terms:
+            batch = [r for r in batch if _is_result_relevant(r, subject_terms)]
+        return batch
 
     async def _search_single(self, query: str, max_results: int = 5):
         """Search one query using the SearXNG JSON API.
@@ -205,5 +231,5 @@ class TrailSearchAdapter:
         )
 
 
-def get_trailsearch_adapter(searxng_url: str = "http://localhost:8081"):
-    return TrailSearchAdapter(searxng_url=searxng_url)
+def get_trailsearch_adapter(searxng_url: str = "http://localhost:8081", web_providers=None):
+    return TrailSearchAdapter(searxng_url=searxng_url, web_providers=web_providers)
