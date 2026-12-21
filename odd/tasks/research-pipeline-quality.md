@@ -1,0 +1,30 @@
+# Feature: research-pipeline-quality
+
+Improve end-to-end research quality: the `niche_discovery` pipeline returns niches and candidates irrelevant to the request (job `f131c8a0`, market `Gastronomia`, produced the same generic niches as an inverted request). Branch `feat/research-pipeline-quality` cut from `feat/researchflow-redesign` HEAD (the pipeline code lives there).
+Risk: item 3 (shared report/scoring code consumed by market_validation reports) for T2/T3; T1 is planner-only.
+
+## Specs
+
+- **S1 — Niches anchored to the request.** From the pending checklist (verbatim): «**Anclar las queries al nicho** — revisar cómo el planner genera queries: deben llevar market + target_segment + objective, no genéricas.» Root cause confirmed: `NICHE_CATALOG` in `agent/app/nodes/research/planner.py` is fixed and market-agnostic, so every `niche_discovery` job returns the same generic niches. The catalog must be conditioned on `market` + `target_segment`.
+- **S2 — Candidates filtered by relevance before ranking.** From the checklist (verbatim): «**Filtrar candidatos por relevancia** — antes de rankear, descartar candidatos que no relate al market.» Observed offenders: "amazoncom prime video", "calendarios mercadolibre", "prime video ve peliculas" (sellability 0.0–0.2) ranked inside niche reports.
+- **S3 — Honest demand signal.** From the checklist (verbatim): «**Señal de demanda honesta** — si Trends/Gumroad siguen caídos, no reportar demand signal `0.0` como señal; o usar fuentes alternativas.» Observed: `google_trends` → `RetryError (unavailable)`, `gumroad` → `gumroad_no_products`, demand signal `0.0 / unavailable` in every ranked niche.
+- **S4 — Diagnose demand connector failures (bounded probe).** From the checklist (verbatim): «**Reparar conectores de demanda** — indagar por qué Trends da `RetryError` (¿bloqueo `/sorry/index`, headers, proxy, rotación?) y por qué Gumroad da `gumroad_no_products` (¿query vacía?).» Probe done (L4): Trends is NOT permanently blocked (transient Google blocking during the job run; today it returns real interest data, e.g. "Gastronomia" average 82.17); Gumroad `gumroad_no_products` was a query bug — the full multi-entry `target_segment` searched verbatim returns no products, while the first entry returns real products with prices. Fix committed (first-entry query).
+- **S5 — End-to-end probe with the gastronomy market.** From the checklist (verbatim): «**Probe end-to-end** — reproducir con un market gastronómico y verificar que el ranking cambia y baja el ruido.» Requires the local stack (RUNBOOK.md).
+
+## Tasks
+
+- **T1 (S1, route: fix, commit):** condition the `niche_discovery` catalog on market/target_segment via deterministic archetypes. Commit: `fd52238` (planner + 2 RED-then-GREEN tests; full suite 367 passed / 34 skipped).
+- **T2 (S2, route: fix, commit):** relevance filter for candidates before ranking — implemented in the niche path of `report.py` + additive helpers in `candidate_scoring.py` (`relevance_terms`, `candidate_is_relevant`); `rank_candidates` and `market_validation` untouched. Commit: `b783761`.
+- **T3 (S3, route: fix, commit):** demand signal provenance: when provenance is not "real", the report entry presents `value: null` instead of `0.0`. Commit: `b783761` (shares `report.py` with T2, one work unit).
+- **T4 (S4, route: probe + fix, commit):** bounded diagnosis done (L4); Gumroad query fix (first segment entry) RED-then-GREEN. Commit: `07a2cb1`.
+- **T5 (S5, route: verify, close):** e2e probe with market Gastronomia; verify ranking changes and noise drops; close the feature. Commit: n/a (evidence in Log).
+
+Suite note (pre-existing, not caused by this feature): bare `pytest` in `agent/` INTERNALERRORs because collection walks `trailsearch-install/test_trafilatura_extraction.py` (imports uninstalled `trafilatura`). The suite is run as `pytest tests` (367 passed, 34 skipped).
+
+## Log
+
+- **L1 (user, verbatim):** «Buenas vamos a seguir con las mejoras pendientes que teniamos, revisa los md en alguno teniamos anotados varias cosas para mejorar»
+- **L2 (user, verbatim, correction):** «nono nada de planner me equivoque yo era pipeline» — the target is this checklist, not the AUDIT_FINDINGS planner audit.
+- **L3 (user, verbatim, approval):** «Dale perfecto vamos con eso entonces» — approving the recommended scope: items 1+4+5+6 (T1, T2, T3, T5) plus a bounded probe of item 3 (T4). LLM-based niche generation stays a separate future decision.
+- **L4 (probe results, 2026, T4):** standalone connector probes with Gastronomia keywords. Gumroad: full segment "cocineros caseros / food trucks / dueños de restaurantes" → `gumroad_no_products`; first entry "cocineros caseros" → 2 real products with prices (Notion recipe template, "Mis Recetas y Plan Semanal Simple" 2.0 USD). Root cause: `build_query` searched the verbatim multi-entry string. Trends: works from this machine now — "Gastronomia" average interest 82.17 over 53 periods, "cocineros caseros" average 0 (real observed low demand, provenance "real"); the job's `RetryError` was transient Google blocking, already handled by the degraded path. Decision: interest 0.0 from real Trends data is legitimate (T3 only suppresses values when provenance is not "real").
+- **Evidence (pre-existing, 2026-12-21):** job `f131c8a0-b866-465c-b5f0-01ecdb0d3b24` (correct Gastronomia request) vs `137551c9-8aa2-4aa5-98d4-ba98d76b9958` (inverted request), both `niche_discovery`, `review_required`. 4 of 5 `niche_ranking` niches identical in both jobs; 124 evidences of generic templates plus unrelated domains (arqueología, stablecoins, Prime Video); demand connectors down (`google_trends` RetryError, `gumroad` gumroad_no_products). Wikipedia pageviews DID query "Gastronomia"/"Cocineros" correctly → the niche reaches some connectors, but the main search and candidate extraction are broken.
