@@ -1,56 +1,40 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
+import { API_URL, getErrorMessage } from './api'
+import type {
+  AuthToken,
+  Conversation,
+  ConversationDetail,
+  Folder,
+  JobResult,
+  Message,
+  TrashedConversation,
+  UploadedFile,
+} from './types'
 import type { ResearchJobPollResult, ResearchJobStatusResponse } from './research-job'
 import { pollResearchJobStatus, TERMINAL_STATUSES } from './research-job'
-import { ResearchReportView } from './research-report'
+import { exportConversationAsMarkdown } from './export'
+import { Sidebar } from './components/Sidebar'
+import type { ResearchType } from './components/ResearchDrawer'
+import { ResearchDrawer } from './components/ResearchDrawer'
+import { ChatView } from './components/ChatView'
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
-
-type Role = 'user' | 'assistant'
-interface Message { id: string; role: Role; content: string }
-interface Conversation { id: string; title: string; created_at: string; updated_at: string }
-interface ConversationDetail { conversation: Conversation; messages: Array<{ id: string; role: string; content: string }> }
-interface UploadedFile { file_id: string; filename: string; extension: string; size: number }
-interface PlanOperation { operation: string; file_id: string; target: string; parameters: Record<string, unknown>; description: string }
-interface JobResult {
-  job_id: string; conversation_id: string; thread_id: string
-  status: 'processing' | 'needs_clarification' | 'plan_ready' | 'rejected'
-  plan: PlanOperation[]; expected_validations: string[]; questions: string[]; issues: string[]
-  intervention_id: string | null; intervention_type: string | null; intervention_status: string | null
-}
-interface AuthToken { access_token: string; token_type: string }
-
-function friendlyValidationMessage(detail: any[]): string {
-  const messages: string[] = []
-  for (const item of detail) {
-    const msg = typeof item?.msg === 'string' ? item.msg : ''
-    if (!msg) continue
-    if (/List should have at least 1 item/i.test(msg)) messages.push('El campo obligatorio no puede quedar vacío (falta adjuntar archivos o completar el campo requerido).')
-    else if (/String should have at most/i.test(msg)) messages.push('Un campo supera el máximo de caracteres permitido.')
-    else if (/String should have at least/i.test(msg)) messages.push('Un campo es demasiado corto.')
-    else if (/valid email/i.test(msg)) messages.push('El email no es válido.')
-    else if (/Field required/i.test(msg)) messages.push('Falta completar un campo obligatorio.')
-    else messages.push('Los datos enviados no son válidos.')
-  }
-  return messages.length > 0 ? [...new Set(messages)].join(' ') : 'Los datos enviados no son válidos.'
-}
-
-function getErrorMessage(data: any, fallback: string): string {
-  if (typeof data?.detail === 'string') return data.detail
-  if (Array.isArray(data?.detail)) return friendlyValidationMessage(data.detail)
-  if (typeof data?.message === 'string') return data.message
-  return fallback
-}
+// Storage key kept from the previous build so existing sessions survive the redesign.
+const TOKEN_STORAGE_KEY = 'officeflow_token'
 
 function App() {
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem('officeflow_token'))
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_STORAGE_KEY))
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
   const [authLoading, setAuthLoading] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
   const [conversations, setConversations] = useState<Conversation[]>([])
+  const [folders, setFolders] = useState<Folder[]>([])
+  const [trash, setTrash] = useState<TrashedConversation[]>([])
+  const [trashOpen, setTrashOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [input, setInput] = useState('')
   const [selectedFiles, setSelectedFiles] = useState<UploadedFile[]>([])
@@ -60,7 +44,11 @@ function App() {
   const [pendingJob, setPendingJob] = useState<JobResult | null>(null)
   const [latestJob, setLatestJob] = useState<JobResult | null>(null)
   const [error, setError] = useState('')
-  const fileInput = useRef<HTMLInputElement>(null)
+  const [backendOnline, setBackendOnline] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [researchDrawerOpen, setResearchDrawerOpen] = useState(false)
+  const [badgeConversations, setBadgeConversations] = useState<Set<string>>(new Set())
   const [activeResearchJobId, setActiveResearchJobId] = useState<string | null>(null)
   const [researchJobStatus, setResearchJobStatus] = useState<ResearchJobPollResult | null>(null)
   const [researchPollError, setResearchPollError] = useState<string | null>(null)
@@ -69,7 +57,10 @@ function App() {
   const [researchObjective, setResearchObjective] = useState('')
   const [researchGeography, setResearchGeography] = useState('')
   const [previousResearchJobId, setPreviousResearchJobId] = useState<string | null>(null)
-  const [researchType, setResearchType] = useState<'market_validation' | 'niche_discovery'>('market_validation')
+  const [researchType, setResearchType] = useState<ResearchType>('market_validation')
+  // Local map of research jobs this client knows about (job id → conversation id),
+  // used to drive the sidebar badge for conversations with an active job.
+  const researchJobsRef = useRef<Map<string, string>>(new Map())
 
   async function api(path: string, options: RequestInit = {}) {
     const headers = new Headers(options.headers)
@@ -81,7 +72,7 @@ function App() {
       throw new Error('La sesión expiró. Iniciá sesión nuevamente.')
     }
     if (!response.ok) {
-      let data: any = {}
+      let data: unknown = {}
       try { data = await response.json() } catch { /* respuesta sin JSON */ }
       throw new Error(getErrorMessage(data, `Error en la solicitud (${response.status}).`))
     }
@@ -89,8 +80,21 @@ function App() {
   }
 
   function logout() {
-    localStorage.removeItem('officeflow_token')
-    setToken(null); setMessages([]); setConversations([]); setConversationId(null); setPendingJob(null)
+    localStorage.removeItem(TOKEN_STORAGE_KEY)
+    setToken(null)
+    clearChatState()
+    setConversations([]); setFolders([]); setTrash([]); setTrashOpen(false); setSearchQuery('')
+    setConversationId(null); setPendingJob(null); setLatestJob(null)
+    setBadgeConversations(new Set()); researchJobsRef.current.clear()
+    clearResearchState()
+  }
+
+  function clearChatState() {
+    setMessages([]); setInput(''); setSelectedFiles([]); setPendingJob(null); setLatestJob(null); setError('')
+  }
+
+  function clearResearchState() {
+    setActiveResearchJobId(null); setResearchJobStatus(null); setResearchPollError(null); setPreviousResearchJobId(null)
   }
 
   async function authenticate(event: FormEvent) {
@@ -110,7 +114,7 @@ function App() {
       })
       const data: AuthToken = await response.json()
       if (!response.ok) throw new Error(getErrorMessage(data, 'No se pudo iniciar sesión.'))
-      localStorage.setItem('officeflow_token', data.access_token); setToken(data.access_token)
+      localStorage.setItem(TOKEN_STORAGE_KEY, data.access_token); setToken(data.access_token)
     } catch (err) { setError(err instanceof Error ? err.message : 'Error de autenticación.') }
     finally { setAuthLoading(false) }
   }
@@ -120,10 +124,21 @@ function App() {
     setConversations(await response.json())
   }
 
+  async function loadFolders() {
+    const response = await api('/folders')
+    setFolders(await response.json())
+  }
+
+  async function loadTrash() {
+    const response = await api('/conversations/trash')
+    setTrash(await response.json())
+  }
+
   async function selectConversation(id: string) {
     if (loading || loadingHistory) return
-    setConversationId(id); setMessages([]); setInput(''); setSelectedFiles([]); setPendingJob(null); setLatestJob(null); setError(''); setLoadingHistory(true)
-    setActiveResearchJobId(null); setResearchJobStatus(null); setResearchPollError(null); setPreviousResearchJobId(null)
+    setConversationId(id); clearChatState(); setLoadingHistory(true)
+    setMobileNavOpen(false)
+    clearResearchState()
     try {
       const response = await api(`/conversations/${id}/messages`)
       const data: ConversationDetail = await response.json()
@@ -133,15 +148,46 @@ function App() {
     finally { setLoadingHistory(false) }
   }
 
-  async function restoreLatestResearch(conversationId: string) {
+  async function restoreLatestResearch(targetConversationId: string) {
     try {
-      const response = await api(`/research-jobs?conversation_id=${conversationId}`)
+      const response = await api(`/research-jobs?conversation_id=${targetConversationId}`)
       const jobs = await response.json()
-      if (Array.isArray(jobs) && jobs.length > 0) setActiveResearchJobId(jobs[0].job_id)
+      if (Array.isArray(jobs) && jobs.length > 0) {
+        setActiveResearchJobId(jobs[0].job_id)
+        researchJobsRef.current.set(jobs[0].job_id, targetConversationId)
+        const running = !(TERMINAL_STATUSES as readonly string[]).includes(jobs[0].status)
+        setBadgeConversations(previous => {
+          const next = new Set(previous)
+          if (running) next.add(targetConversationId)
+          else next.delete(targetConversationId)
+          return next
+        })
+      }
     } catch { /* Re-display is best-effort: the conversation stays usable without it. */ }
   }
 
-  useEffect(() => { if (token) loadConversations().catch(err => setError(err.message)) }, [token])
+  useEffect(() => {
+    if (!token) return
+    // Initial load on login / session restore. State updates happen only in
+    // async continuations (after awaits or in promise callbacks), never in the
+    // synchronous effect body.
+    void (async () => {
+      try {
+        await loadConversations()
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'No se pudieron cargar las conversaciones.')
+      }
+      try {
+        await loadFolders()
+      } catch { /* folders are optional UI chrome */ }
+    })()
+    fetch(`${API_URL}/health`)
+      .then(response => setBackendOnline(response.ok))
+      .catch(() => setBackendOnline(false))
+    // Loaders/api are recreated each render; keying on the token only is the
+    // intended behavior (load once per session).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token])
 
   function isTerminalStatus(status: string): boolean {
     return (TERMINAL_STATUSES as readonly string[]).includes(status)
@@ -164,6 +210,16 @@ function App() {
         // Never let a stale poll land after the controller aborted.
         if (controller.signal.aborted) return
         setResearchJobStatus(result)
+        if (isTerminalStatus(result.status)) {
+          const conversationIdOfJob = researchJobsRef.current.get(jobId)
+          if (conversationIdOfJob) {
+            setBadgeConversations(previous => {
+              const next = new Set(previous)
+              next.delete(conversationIdOfJob)
+              return next
+            })
+          }
+        }
       } catch (err) {
         if (controller.signal.aborted) return
         if (err instanceof Error && err.message !== 'polling aborted') {
@@ -213,7 +269,7 @@ function App() {
   async function sendMessage() {
     const message = input.trim()
     if (!message || loading || loadingHistory || uploading) return
-    if (selectedFiles.length === 0) { setError('Adjuntá al menos un archivo para enviar una tarea. Para profundizar una investigación, usá el formulario de investigación.'); return }
+    if (selectedFiles.length === 0) { setError('Adjuntá al menos un archivo para enviar una tarea. Para profundizar una investigación, usá el botón Investigación.'); return }
     setLoading(true); setError(''); setInput('')
     setMessages(previous => [...previous, { id: crypto.randomUUID(), role: 'user', content: message }])
     try {
@@ -224,6 +280,7 @@ function App() {
       }) })
       const job: JobResult = await response.json()
       addJobMessage(job)
+      // Reload so the backend auto-title (first instruction) and message_count show up.
       await loadConversations()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo crear el Job.')
@@ -239,6 +296,7 @@ function App() {
     setResearchType(request.research_type === 'niche_discovery' ? 'niche_discovery' : 'market_validation')
     setPreviousResearchJobId(job.job_id)
     setError('')
+    setResearchDrawerOpen(true)
   }
 
   async function submitResearch(event?: FormEvent) {
@@ -267,6 +325,9 @@ function App() {
       setResearchJobStatus(null); setResearchPollError(null)
       setActiveResearchJobId(data.job_id)
       setPreviousResearchJobId(null)
+      researchJobsRef.current.set(data.job_id, targetConversationId)
+      setBadgeConversations(previous => new Set(previous).add(targetConversationId))
+      setResearchDrawerOpen(false)
       await loadConversations().catch(() => {})
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo registrar la investigación.')
@@ -295,15 +356,107 @@ function App() {
 
   function newConversation() {
     if (loading || loadingHistory) return
-    setConversationId(null); setMessages([]); setInput(''); setSelectedFiles([]); setPendingJob(null); setLatestJob(null); setError('')
+    setConversationId(null); clearChatState(); setMobileNavOpen(false)
     // Clear research state too, mirroring selectConversation: an active job
     // would otherwise keep polling and leave its status panel on the fresh chat.
-    setActiveResearchJobId(null); setResearchJobStatus(null); setResearchPollError(null); setPreviousResearchJobId(null)
+    clearResearchState()
+  }
+
+  function toggleSidebar() {
+    if (window.matchMedia('(max-width: 900px)').matches) setMobileNavOpen(previous => !previous)
+    else setSidebarCollapsed(previous => !previous)
+  }
+
+  function exportCurrentConversation() {
+    if (messages.length === 0) return
+    const title = conversations.find(conversation => conversation.id === conversationId)?.title ?? 'Conversación'
+    exportConversationAsMarkdown(title, messages)
+  }
+
+  // --- Folder actions (S2) ---
+  async function handleCreateFolder(name: string) {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    try {
+      await api('/folders', { method: 'POST', body: JSON.stringify({ name: trimmed }) })
+      await loadFolders()
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo crear la carpeta.') }
+  }
+
+  async function handleRenameFolder(folderId: string, name: string) {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    try {
+      await api(`/folders/${folderId}`, { method: 'PATCH', body: JSON.stringify({ name: trimmed }) })
+      await loadFolders()
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo renombrar la carpeta.') }
+  }
+
+  async function handleDeleteFolder(folderId: string) {
+    try {
+      await api(`/folders/${folderId}`, { method: 'DELETE' })
+      await Promise.all([loadFolders(), loadConversations()])
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo eliminar la carpeta.') }
+  }
+
+  // --- Conversation lifecycle (S2/S3/S6) ---
+  async function handleRenameConversation(id: string, title: string) {
+    const trimmed = title.trim()
+    if (!trimmed) return
+    try {
+      await api(`/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ title: trimmed }) })
+      await loadConversations()
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo renombrar la conversación.') }
+  }
+
+  async function handleMoveConversation(id: string, folderId: string | null) {
+    try {
+      // Explicit null means "sin carpeta"; the backend distinguishes it via model_fields_set.
+      await api(`/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ folder_id: folderId }) })
+      await loadConversations()
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo mover la conversación.') }
+  }
+
+  async function handleDeleteConversation(id: string) {
+    try {
+      await api(`/conversations/${id}`, { method: 'DELETE' })
+      if (conversationId === id) { setConversationId(null); clearChatState(); clearResearchState() }
+      await loadConversations()
+      if (trashOpen) await loadTrash()
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo eliminar la conversación.') }
+  }
+
+  async function handleRestoreConversation(id: string) {
+    try {
+      await api(`/conversations/${id}/restore`, { method: 'POST' })
+      await Promise.all([loadConversations(), loadTrash()])
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo restaurar la conversación.') }
+  }
+
+  async function handlePermanentDeleteConversation(id: string) {
+    try {
+      await api(`/conversations/${id}/permanent`, { method: 'DELETE' })
+      if (conversationId === id) { setConversationId(null); clearChatState(); clearResearchState() }
+      await loadTrash()
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo eliminar la conversación definitivamente.') }
+  }
+
+  async function handleEmptyTrash() {
+    try {
+      await api('/conversations/trash/empty', { method: 'POST' })
+      await loadTrash()
+    } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo vaciar la papelera.') }
+  }
+
+  function toggleTrash() {
+    const next = !trashOpen
+    setTrashOpen(next)
+    if (next) loadTrash().catch(err => setError(err.message))
   }
 
   if (!token) return (
     <main className="auth-screen"><form className="auth-card" onSubmit={authenticate}>
-      <h1>OfficeFlow AI</h1><p>{authMode === 'login' ? 'Ingresá a tu cuenta' : 'Creá tu cuenta'}</p>
+      <h1>ResearchFlow AI</h1><p>{authMode === 'login' ? 'Ingresá a tu cuenta' : 'Creá tu cuenta'}</p>
       <label>Email<input type="email" value={email} onChange={e => setEmail(e.target.value)} required /></label>
       <label>Contraseña<input type="password" value={password} onChange={e => setPassword(e.target.value)} minLength={8} required /></label>
       {error && <div className="error-message">{error}</div>}
@@ -314,104 +467,79 @@ function App() {
     </form></main>
   )
 
-  return <div className="app">
-    <aside className="sidebar">
-      <div className="brand"><h2>OfficeFlow AI</h2><span>Asistente administrativo</span></div>
-      <button className="new-chat-button" onClick={newConversation} disabled={loading || loadingHistory}>+ Nueva conversación</button>
-      <div className="conversation-list"><h4>Conversaciones</h4>
-        {conversations.length === 0 ? <p className="empty-conversations">Todavía no hay conversaciones.</p> : conversations.map(conversation =>
-          <button key={conversation.id} className={`conversation-item ${conversationId === conversation.id ? 'active' : ''}`} onClick={() => selectConversation(conversation.id)} disabled={loading || loadingHistory} title={conversation.title}>{conversation.title}</button>
-        )}
-      </div>
-      <div className="sidebar-footer">OfficeFlow AI<span>Versión inicial</span><button className="text-button" onClick={logout}>Cerrar sesión</button></div>
-    </aside>
-    <main className="chat-container">
-      <header className="chat-header"><h3>Asistente</h3><span className="connection-status"><span className="status-dot" />Backend conectado</span></header>
-      <section className="messages">
-        {loadingHistory ? <div className="welcome"><h1>Recuperando conversación...</h1></div> : messages.length === 0 ? <div className="welcome"><h1>¿En qué puedo ayudarte?</h1><p>Adjuntá un CSV o XLSX y describí qué necesitás hacer.</p></div> : messages.map(message => <div key={message.id} className={`message ${message.role}`}>
-          <div className="message-role">{message.role === 'user' ? 'Vos' : 'OfficeFlow AI'}</div><div className="message-content">{message.content}</div>
-        </div>)}
-        {messages.length > 0 && latestJob?.status === 'plan_ready' && <div className="job-panel"><h4>Plan generado</h4>{latestJob.plan.map((operation, index) => <div className="operation" key={`${operation.operation}-${index}`}><strong>{index + 1}. {operation.operation}</strong><p>{operation.description}</p><small>Archivo: {operation.target}</small><pre>{JSON.stringify(operation.parameters, null, 2)}</pre></div>)}{latestJob.expected_validations.length > 0 && <p>Validaciones: {latestJob.expected_validations.join(', ')}</p>}</div>}
-        {researchPollError ? (
-          <div className="message assistant">
-            <div className="message-role">OfficeFlow AI</div>
-            <div className="message-content">
-              La investigación no pudo completarse.<br />
-              <small className="error">{researchPollError}</small>
-            </div>
-          </div>
-        ) : activeResearchJobId && researchJobStatus && isTerminalStatus(researchJobStatus.status) ? (
-          researchJobStatus.status === 'approved' || researchJobStatus.status === 'review_required' ? (
-            <div className="message assistant">
-              <div className="message-role">OfficeFlow AI</div>
-              <div className="message-content">
-                {researchJobStatus.result ? (
-                  <ResearchReportView result={researchJobStatus.result} />
-                ) : (
-                  <span>Investigación completada.</span>
-                )}
-                {researchJobStatus.result && (
-                  <button type="button" className="deepen-button" onClick={() => deepenResearch(researchJobStatus)}>
-                    Profundizar esta investigación
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="message assistant">
-              <div className="message-role">OfficeFlow AI</div>
-              <div className="message-content">La investigación no pudo completarse (estado: {researchJobStatus.status}).</div>
-            </div>
-          )
-        ) : activeResearchJobId ? (
-          <div className="message assistant">
-            <div className="message-role">OfficeFlow AI</div>
-            <div className="message-content loading-text">
-              Investigación en curso…
-              {researchJobStatus?.pollingEndedWhileRunning && (
-                <><br /><small>El seguimiento automático alcanzó el límite de intentos; la investigación continúa en el servidor.</small></>
-              )}
-            </div>
-          </div>
-        ) : null}
-        {loading && <div className="message assistant"><div className="message-role">OfficeFlow AI</div><div className="message-content loading-text">Procesando tu solicitud...</div></div>}
-        {error && <div className="error-message">{error}</div>}
-      </section>
-      <footer className="input-area">
-        {selectedFiles.length > 0 && <div className="selected-files">{selectedFiles.map(file => <span key={file.file_id}>{file.filename}<button onClick={() => setSelectedFiles(items => items.filter(item => item.file_id !== file.file_id))}>×</button></span>)}</div>}
-        <form className="research-form" onSubmit={submitResearch}>
-          <label>Tipo de investigación
-            <select value={researchType} onChange={e => setResearchType(e.target.value as 'market_validation' | 'niche_discovery')} disabled={loading}>
-              <option value="market_validation">Producto / mercado específico</option>
-              <option value="niche_discovery">Descubrimiento de nichos</option>
-            </select>
-          </label>
-          <label>{researchType === 'niche_discovery' ? 'Categoría base' : 'Mercado'}<input type="text" value={researchMarket} onChange={e => setResearchMarket(e.target.value)} placeholder={researchType === 'niche_discovery' ? 'p. ej., productos digitales, plantillas, educación' : 'p. ej., fintech en Argentina'} disabled={loading} /></label>
-          <label>Segmento objetivo<input type="text" value={researchTargetSegment} onChange={e => setResearchTargetSegment(e.target.value)} placeholder={researchType === 'niche_discovery' ? 'p. ej., creadores de contenido, estudiantes' : 'p. ej., usuarios de billeteras digitales'} disabled={loading} /></label>
-          <label>Objetivo<textarea value={researchObjective} onChange={e => setResearchObjective(e.target.value)} placeholder={researchType === 'niche_discovery' ? '¿Qué nichos rentables buscás y para qué tipo de producto digital?' : '¿Qué querés averiguar?'} rows={2} disabled={loading} /></label>
-          <label>Geografía (opcional)<input type="text" value={researchGeography} onChange={e => setResearchGeography(e.target.value)} placeholder="p. ej., Argentina" disabled={loading} /></label>
-          <button type="submit" disabled={loading}>{loading ? 'Registrando...' : previousResearchJobId ? 'Profundizar investigación' : 'Registrar investigación'}</button>
-        </form>
-        {researchType === 'niche_discovery' && (
-          <p className="deepen-hint">El agente genera los nichos candidatos por vos, investiga cada uno y devuelve un ranking de los más rentables con un producto digital sugerido.</p>
-        )}
-        {previousResearchJobId && (
-          <p className="deepen-hint">Profundizando la investigación anterior: se conservan los hallazgos previos y se diferencian los nuevos.</p>
-        )}
-        {!activeResearchJobId && selectedFiles.length === 0 && researchMarket === '' && (
-          <button type="button" onClick={() => setError('Seleccioná una tarea con archivos para comenzar')} disabled={loading}>Comenzar tarea</button>
-        )}
-        <div className="input-wrapper">
-          <input ref={fileInput} type="file" accept=".csv,.xlsx" multiple hidden onChange={uploadFiles} />
-          <button type="button" className="attach-button" onClick={() => fileInput.current?.click()} disabled={loading || uploading || pendingJob !== null}>＋</button>
-          <textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); pendingJob ? respondToClarification() : sendMessage() } }} placeholder={pendingJob ? 'Respondé la aclaración...' : 'Escribí tu instrucción...'} rows={1} disabled={loading || loadingHistory || uploading} />
-          <button onClick={pendingJob ? respondToClarification : sendMessage} disabled={!input.trim() || loading || loadingHistory || uploading}>{loading ? '...' : pendingJob ? 'Responder' : 'Enviar'}</button>
-        </div>
-        {uploading && <p>Subiendo archivos...</p>}
-        <p>{pendingJob ? 'Tu respuesta continuará el mismo trabajo.' : activeResearchJobId ? 'La investigación está en proceso.' : 'Formatos admitidos: CSV y XLSX. OfficeFlow AI puede cometer errores.'}</p>
-      </footer>
-    </main>
-  </div>
+  const activeConversation = conversations.find(conversation => conversation.id === conversationId)
+
+  return (
+    <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${mobileNavOpen ? 'mobile-nav-open' : ''}`}>
+      {mobileNavOpen && <div className="nav-backdrop" onClick={() => setMobileNavOpen(false)} />}
+      <Sidebar
+        conversations={conversations}
+        folders={folders}
+        trash={trash}
+        activeConversationId={conversationId}
+        badgeConversations={badgeConversations}
+        searchQuery={searchQuery}
+        trashOpen={trashOpen}
+        disabled={loading || loadingHistory}
+        onSearchChange={setSearchQuery}
+        onSelectConversation={selectConversation}
+        onNewConversation={newConversation}
+        onToggleTrash={toggleTrash}
+        onCreateFolder={handleCreateFolder}
+        onRenameFolder={handleRenameFolder}
+        onDeleteFolder={handleDeleteFolder}
+        onRenameConversation={handleRenameConversation}
+        onMoveConversation={handleMoveConversation}
+        onDeleteConversation={handleDeleteConversation}
+        onRestoreConversation={handleRestoreConversation}
+        onPermanentDeleteConversation={handlePermanentDeleteConversation}
+        onEmptyTrash={handleEmptyTrash}
+        onLogout={logout}
+      />
+      <ChatView
+        conversationTitle={activeConversation?.title ?? 'Nueva conversación'}
+        messages={messages}
+        loadingHistory={loadingHistory}
+        loading={loading}
+        uploading={uploading}
+        pendingJob={pendingJob}
+        latestJob={latestJob}
+        error={error}
+        activeResearchJobId={activeResearchJobId}
+        researchJobStatus={researchJobStatus}
+        researchPollError={researchPollError}
+        backendOnline={backendOnline}
+        input={input}
+        selectedFiles={selectedFiles}
+        onInputChange={setInput}
+        onSend={sendMessage}
+        onRespondClarification={respondToClarification}
+        onUploadFiles={uploadFiles}
+        onRemoveFile={fileId => setSelectedFiles(items => items.filter(item => item.file_id !== fileId))}
+        onDeepen={deepenResearch}
+        onOpenResearch={() => setResearchDrawerOpen(true)}
+        onExport={exportCurrentConversation}
+        onToggleSidebar={toggleSidebar}
+      />
+      <ResearchDrawer
+        open={researchDrawerOpen}
+        loading={loading}
+        researchType={researchType}
+        researchMarket={researchMarket}
+        researchTargetSegment={researchTargetSegment}
+        researchObjective={researchObjective}
+        researchGeography={researchGeography}
+        previousResearchJobId={previousResearchJobId}
+        onClose={() => setResearchDrawerOpen(false)}
+        onChangeType={setResearchType}
+        onChangeMarket={setResearchMarket}
+        onChangeTargetSegment={setResearchTargetSegment}
+        onChangeObjective={setResearchObjective}
+        onChangeGeography={setResearchGeography}
+        onSubmit={submitResearch}
+      />
+    </div>
+  )
 }
 
 export default App

@@ -1,5 +1,23 @@
-
 :root {
+  /* Dark modern minimalist palette (S1) */
+  --bg: #0e1116;
+  --surface: #151a21;
+  --surface-2: #1c232d;
+  --surface-3: #232c38;
+  --border: #2a3441;
+  --text: #e7ebf0;
+  --text-muted: #9aa6b4;
+  --text-faint: #677484;
+  --accent: #22c55e;
+  --accent-strong: #16a34a;
+  --accent-soft: rgba(34, 197, 94, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.12);
+  --radius: 10px;
+  --radius-lg: 14px;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --sidebar-width: 280px;
+
   font-family: Inter, system-ui, Arial, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -20,4 +38,16 @@ body {
 
 body {
   min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+}
+
+button {
+  font: inherit;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
 }
