@@ -26,6 +26,9 @@ from app.services.research_execution_store import (
     compute_idempotency_key_digest,
     sha256_hex,
 )
+from app.api.routes.executor import executor_execution_router
+from app.graph.executor.graph import build_executor_graph
+from app.services.executor_execution_store import ExecutorExecutionStore
 
 # Populate os.environ from agent/.env at import time: the research routes read
 # DATA_AGENT_SERVICE_BEARER_TOKEN via os.getenv, and pydantic Settings does not
@@ -545,6 +548,184 @@ async def _supervisor_loop(app: FastAPI):
             await asyncio.sleep(5)
 
 
+async def _bounded_executor_worker_task(store, executor_graph, execution_id: str, fencing_token: str):
+    """Bounded worker task for a claimed executor execution.
+
+    Mirror of _bounded_worker_task adapted to the executor graph. The executor graph
+    runs fresh from the persisted brief (no checkpoint resume in F1); a concurrent
+    heartbeat runs during execution; the product artifact is the result body.
+    """
+    logger = logging.getLogger('agent')
+
+    try:
+        exec_row = await _run_sync_call_to_completion(store.get_execution, execution_id=execution_id)
+        if not exec_row:
+            print(f"[ERROR] Executor execution row not found for {execution_id}")
+            return False, 'failed', None
+
+        raw_request_body = exec_row.get('request_body') or {}
+        brief = raw_request_body.get('brief')
+        if not isinstance(brief, dict):
+            print(f"[ERROR] Executor request_body missing brief for {execution_id}")
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='failed',
+                error_code='INVALID_REQUEST_BODY',
+                fencing_token=fencing_token
+            )
+            return False, 'failed', None
+
+        graph_input = {"executor_id": str(execution_id), "brief": brief}
+
+        heartbeat_stop_event = asyncio.Event()
+
+        async def heartbeat_loop():
+            while not heartbeat_stop_event.is_set():
+                await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+                if heartbeat_stop_event.is_set():
+                    break
+                success = await _run_sync_call_to_completion(
+                    store.heartbeat,
+                    execution_id=execution_id,
+                    lease_fencing_token=fencing_token
+                )
+                if not success:
+                    logger.warning(f"Executor heartbeat token mismatch for {execution_id}; stopping")
+                    heartbeat_stop_event.set()
+                    break
+
+        heartbeat_task = asyncio.create_task(heartbeat_loop())
+
+        try:
+            final_state = await executor_graph.ainvoke(
+                graph_input,
+                config={"configurable": {"thread_id": execution_id, "checkpoint_ns": "executor"}}
+            )
+
+            heartbeat_stop_event.set()
+            try:
+                await asyncio.wait_for(heartbeat_task, timeout=5.0)
+            except asyncio.TimeoutError:
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
+
+            graph_status = final_state.get('status')
+            product = final_state.get('product')
+            errors = final_state.get('errors') or []
+
+            if graph_status == 'succeeded' and isinstance(product, dict):
+                result_body = product
+                size_bytes = len(json.dumps(result_body).encode('utf-8'))
+                if size_bytes > MAX_RESULT_SIZE_MIB * 1024 * 1024:
+                    print(f"[ERROR] Executor result size {size_bytes} exceeds {MAX_RESULT_SIZE_MIB} MiB limit")
+                    await _run_sync_call_to_completion(
+                        store.finalize_execution,
+                        execution_id=execution_id,
+                        state='failed',
+                        error_code='RESULT_TOO_LARGE',
+                        fencing_token=fencing_token
+                    )
+                    return False, 'failed', {'error': 'RESULT_TOO_LARGE'}
+
+                await _run_sync_call_to_completion(
+                    store.finalize_execution,
+                    execution_id=execution_id,
+                    state='succeeded',
+                    result_body=result_body,
+                    fencing_token=fencing_token
+                )
+                return True, 'succeeded', result_body
+
+            # Graph ended non-succeeded (invalid brief or no content generated): honest failure.
+            error_code = 'INVALID_REQUEST_BODY' if any('brief' in str(e).lower() for e in errors) else 'EXECUTION_FAILED'
+            print(f"[INFO] Executor {execution_id} ended as {graph_status}; finalizing failed ({error_code})")
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='failed',
+                error_code=error_code,
+                fencing_token=fencing_token
+            )
+            return False, 'failed', None
+
+        except Exception as e:
+            heartbeat_stop_event.set()
+            try:
+                await asyncio.wait_for(heartbeat_task, timeout=2.0)
+            except Exception:
+                pass
+            print(f"[ERROR] Executor graph execution failed for {execution_id}: {e}")
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='failed',
+                error_code='EXECUTION_FAILED',
+                fencing_token=fencing_token
+            )
+            return False, 'failed', None
+        finally:
+            heartbeat_stop_event.set()
+            if not heartbeat_task.done():
+                heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except asyncio.CancelledError:
+                pass
+
+    except Exception as e:
+        print(f"[ERROR] Executor worker task failed for {execution_id}: {e}")
+        try:
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='failed',
+                error_code='EXECUTION_RECOVERY_FAILED',
+                fencing_token=fencing_token
+            )
+        except Exception as e2:
+            print(f"[ERROR] Executor finalize failed for {execution_id}: {e2}")
+        return False, 'failed', None
+
+
+async def _executor_supervisor_loop(app: FastAPI):
+    """Supervisor loop for the executor stage (lease-based worker coordination)."""
+    store = getattr(app.state, 'executor_execution_store', None)
+    if not store:
+        return
+
+    executor_graph = getattr(app.state, 'executor_graph', None)
+
+    while True:
+        try:
+            current_time = datetime.now(timezone.utc)
+
+            result = await _run_sync_call_to_completion(
+                store.claim_work,
+                current_time=current_time,
+                lease_duration_seconds=LEASE_DURATION_SECONDS
+            )
+
+            if not result:
+                await asyncio.sleep(5)
+                continue
+
+            execution_id, fencing_token, prior_state = result
+            app.logger.debug(f"Claimed executor {execution_id}: prior_state={prior_state}")
+
+            success, state, result_data = await _bounded_executor_worker_task(
+                store, executor_graph, execution_id, fencing_token
+            )
+            app.logger.debug(f"Executor worker done for {execution_id}: success={success}, state={state}")
+
+        except Exception as e:
+            app.logger.error(f"Executor supervisor loop error: {e}")
+            await asyncio.sleep(5)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Administra los recursos de PostgreSQL y LangGraph."""
@@ -573,8 +754,14 @@ async def lifespan(app: FastAPI):
         # Initialize research execution store from the synchronous pool (Section 11)
         app.state.research_execution_store = ResearchExecutionStore(pool)
 
+        # Executor stage: in-memory graph (F1) + execution store on the same pool.
+        app.state.executor_graph = build_executor_graph()
+        app.state.executor_execution_store = ExecutorExecutionStore(pool)
+
         # Start supervisor loop task (Phase 5 requirement)
         app.state.supervisor_task = asyncio.create_task(_supervisor_loop(app))
+        # Start executor supervisor loop task (executor stage).
+        app.state.executor_supervisor_task = asyncio.create_task(_executor_supervisor_loop(app))
         yield
 
     finally:
@@ -582,6 +769,12 @@ async def lifespan(app: FastAPI):
             app.state.supervisor_task.cancel()
             try:
                 await app.state.supervisor_task
+            except asyncio.CancelledError:
+                pass
+        if hasattr(app.state, 'executor_supervisor_task') and not app.state.executor_supervisor_task.done():
+            app.state.executor_supervisor_task.cancel()
+            try:
+                await app.state.executor_supervisor_task
             except asyncio.CancelledError:
                 pass
         if research_checkpoint_pool is not None:
@@ -610,6 +803,7 @@ app = FastAPI(
 # Grafo en memoria para pruebas que no ejecutan el lifespan.
 app.state.graph = build_graph()
 app.state.research_graph = build_research_graph()
+app.state.executor_graph = build_executor_graph()
 
 app.include_router(tasks_router, prefix="/tasks", tags=["Tasks"])
 
@@ -623,3 +817,5 @@ app.include_router(research_router, prefix="/research", tags=["Research"])
 # Contract-v1 durable research executions (POST/GET/DELETE /v1/research-executions).
 # Routes carry their full /v1 paths; no prefix here.
 app.include_router(research_execution_router, tags=["Research Executions"])
+# Executor stage durable executions (POST/GET /v1/executor-executions).
+app.include_router(executor_execution_router, tags=["Executor Executions"])
