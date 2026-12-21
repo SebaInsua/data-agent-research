@@ -202,6 +202,12 @@ def test_adapter_default_unchanged_without_providers():
 def test_get_search_provider_flags_off_by_default(monkeypatch):
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-x")
     monkeypatch.setenv("EXA_API_KEY", "exa-x")
+    # Los flags opt-in deben estar sin setear para probar el default. Otros tests
+    # importan app.main, que carga agent/.env con load_dotenv; si .env define los
+    # flags, contaminarian os.environ. Los removemos para que el test controle su
+    # premisa independientemente del entorno.
+    monkeypatch.delenv("RESEARCH_USE_TAVILY", raising=False)
+    monkeypatch.delenv("RESEARCH_USE_EXA", raising=False)
     monkeypatch.setenv("RESEARCH_SEARCH_BUDGET_FILE", "budget-default-test.json")
     from app.services.research.search_provider import get_search_provider
     adapter = get_search_provider()

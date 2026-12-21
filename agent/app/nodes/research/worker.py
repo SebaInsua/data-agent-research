@@ -21,7 +21,19 @@ except ImportError:
     pass  # Conector no disponible, continuar sin él
 
 
-_PROVIDER = get_search_provider()
+# Resuelto en el primer uso, no al importar: main.py carga agent/.env despues de
+# importar el grafo de research (que importa este worker), asi que construir el
+# provider al importar leeria un entorno vacio y desactivaria en silencio los
+# flags opt-in de Tavily/Exa. _PROVIDER sigue siendo la global que los tests
+# reemplazan; el getter la respeta y solo construye el provider si esta vacia.
+_PROVIDER = None
+
+
+def _resolve_provider():
+    global _PROVIDER
+    if _PROVIDER is None:
+        _PROVIDER = get_search_provider()
+    return _PROVIDER
 
 # Constants for source classification
 COMMUNITY_DOMAINS = ("reddit.com", "twitter.com", "facebook.com", "linkedin.com")
@@ -175,7 +187,7 @@ async def research_worker(state: ResearchState) -> dict:
 
     try:
         # Execute async search against configured provider
-        results = await _PROVIDER.search(
+        results = await _resolve_provider().search(
             task["queries"],
             state.get("max_results_per_query", 5),
         )

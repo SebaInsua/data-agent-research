@@ -2,6 +2,29 @@ import asyncio
 from app.nodes.research.worker import research_worker
 
 
+def test_worker_provider_resolves_env_set_after_import(monkeypatch, tmp_path):
+    """El search provider se resuelve en el primer uso, no al importar.
+
+    main.py carga agent/.env DESPUES de importar el grafo de research, que a su
+    vez importa este worker. Si el provider se construye al importar, lee un
+    entorno vacio y desactiva en silencio los flags opt-in de Tavily/Exa.
+    Resolviendo en el primer uso, el entorno ya esta cargado. El getter respeta
+    un _PROVIDER reemplazado (contrato que usan el resto de los tests).
+    """
+    from app.nodes.research import worker as worker_module
+
+    monkeypatch.setattr(worker_module, "_PROVIDER", None)
+    monkeypatch.setenv("RESEARCH_USE_TAVILY", "true")
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+    monkeypatch.setenv("RESEARCH_USE_EXA", "true")
+    monkeypatch.setenv("EXA_API_KEY", "exa-test-key")
+    monkeypatch.setenv("RESEARCH_SEARCH_BUDGET_FILE", str(tmp_path / "budget.json"))
+
+    provider = worker_module._resolve_provider()
+    names = [p.name for p in provider.web_providers]
+    assert names == ["tavily", "exa"]
+
+
 def test_worker_collects_provider_errors():
     """Test: Worker maneja errores del search provider."""
     
