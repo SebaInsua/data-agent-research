@@ -17,7 +17,7 @@ Risk: item 3 (shared report/scoring code consumed by market_validation reports) 
 - **T2 (S2, route: fix, commit):** relevance filter for candidates before ranking — implemented in the niche path of `report.py` + additive helpers in `candidate_scoring.py` (`relevance_terms`, `candidate_is_relevant`); `rank_candidates` and `market_validation` untouched. Commit: `b783761`.
 - **T3 (S3, route: fix, commit):** demand signal provenance: when provenance is not "real", the report entry presents `value: null` instead of `0.0`. Commit: `b783761` (shares `report.py` with T2, one work unit).
 - **T4 (S4, route: probe + fix, commit):** bounded diagnosis done (L4); Gumroad query fix (first segment entry) RED-then-GREEN. Commit: `07a2cb1`.
-- **T5 (S5, route: verify, close):** e2e probe with market Gastronomia; verify ranking changes and noise drops; close the feature. Commit: n/a (evidence in Log).
+- **T5 (S5, route: verify, close):** e2e probe with market Gastronomia (L5, in-process); independent verifier PASS on S1-S4 (range `5a014b3..5c3f3e9`, suite GREEN, advisories confirmed real non-blockers); regression probes committed (`test_pipeline_quality_probes.py`, 12 passed). Feature CLOSED. Full-stack ranking verification with the RUNBOOK stack remains a future step (needs Docker/searxng).
 
 Suite note (pre-existing, not caused by this feature): bare `pytest` in `agent/` INTERNALERRORs because collection walks `trailsearch-install/test_trafilatura_extraction.py` (imports uninstalled `trafilatura`). The suite is run as `pytest tests` (367 passed, 34 skipped).
 
