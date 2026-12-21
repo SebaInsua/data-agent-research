@@ -4,6 +4,29 @@ from app.core.config import get_settings
 from app.services.message_adapter import to_ollama_messages
 from app.core.exceptions import ServiceUnavailableError
 
+
+def _normalize(data: dict) -> dict:
+    """Normalize OpenAI-compatible responses to the shape nodes.py expects.
+
+    nodes.py reads data["message"], data["prompt_eval_count"] and
+    data["eval_count"] (Ollama /api/chat shape). OpenAI-compatible servers
+    (e.g. Strata) return choices/usage instead. Ollama responses pass
+    through unchanged.
+    """
+    if "message" in data:
+        return data
+
+    choices = data.get("choices") or []
+    if not choices:
+        return data
+
+    usage = data.get("usage") or {}
+    data["message"] = choices[0].get("message") or {}
+    data["prompt_eval_count"] = usage.get("prompt_tokens", 0)
+    data["eval_count"] = usage.get("completion_tokens", 0)
+    return data
+
+
 def call_model(messages: list, tools: list) -> dict:
 
     settings = get_settings()
@@ -25,7 +48,7 @@ def call_model(messages: list, tools: list) -> dict:
         )
 
         response.raise_for_status()
-        return response.json()
+        return _normalize(response.json())
 
     except requests.exceptions.Timeout as exc:
         raise ServiceUnavailableError(
