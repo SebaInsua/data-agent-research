@@ -1,9 +1,11 @@
 """TrailSearch adapter - SearXNG search via the JSON API."""
 import asyncio
 import json
+import re
 
 import httpx
 
+from app.nodes.research.candidate_scoring import relevance_terms
 from app.services.research.commercial_extraction import extract_commercial_info
 
 # Retry/backoff for SearXNG failures. Any failure of the search request (HTTP
@@ -19,6 +21,36 @@ _EMPTY_MAX_ATTEMPTS = 2
 class TrailSearchProviderError(RuntimeError):
     """Exception raised when TrailSearch search fails."""
     pass
+
+
+def _query_subject_terms(query):
+    """Relevance terms from the query's first quoted subject phrase.
+
+    Niche research queries carry the niche as a quoted phrase (see the research
+    planner). Returns an empty set when the query has no quoted phrase, so
+    queries without an explicit subject are never filtered; this preserves
+    market_validation and the existing adapter behaviour.
+    """
+    match = re.search(r'"([^"]+)"', query or "")
+    if not match:
+        return frozenset()
+    return frozenset(relevance_terms(match.group(1)))
+
+
+def _is_result_relevant(result, subject_terms):
+    """True when any subject term is a significant token of the result's
+    title+body. Empty subject_terms keeps the result (no filter applied).
+
+    Generic engine results that share no significant token with the quoted
+    subject (template-site pages, search-engine homepages, unrelated shops)
+    are therefore excluded from evidence.
+    """
+    if not subject_terms:
+        return True
+    result_terms = relevance_terms(
+        f"{result.get('title', '')} {result.get('body', '')}"
+    )
+    return bool(subject_terms & result_terms)
 
 
 def get_trailsearch_client(searxng_url: str = "http://localhost:8081"):
@@ -115,6 +147,12 @@ class TrailSearchAdapter:
                     "published_date": item.get("publishedDate"),
                     "commercial": extract_commercial_info(content_full, url),
                 })
+
+            subject_terms = _query_subject_terms(query)
+            if subject_terms:
+                results = [
+                    r for r in results if _is_result_relevant(r, subject_terms)
+                ]
 
             return results
 
