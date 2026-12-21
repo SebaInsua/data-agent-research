@@ -13,6 +13,7 @@ from app.services.research.connectors import (
     PageEnrichmentProvider,
     TrendsProvider,
     WikipediaPageviewsProvider,
+    get_jina_provider,
     get_reddit_provider,
 )
 try:
@@ -137,6 +138,7 @@ def _connector_providers():
         PageEnrichmentProvider(),
         GumroadProvider(),
         HnAlgoliaProvider(),
+        get_jina_provider(),  # disabled (empty) unless RESEARCH_USE_JINA is on
         get_reddit_provider(),  # disabled (empty) unless REDDIT_* creds are set
     )
 
@@ -172,6 +174,45 @@ def _merge_enrichment(evidence: list, enriched_item: dict) -> None:
             "extracted": enrichment,
             "provenance": provenance,
         }
+        item["source_metadata"] = merged
+        return
+
+
+def _merge_reader_extract(evidence: list, reader_item: dict, geography, market, target_segment) -> None:
+    """Upgrade the matching search evidence with full-page reader text, in place.
+
+    Evidence text is a ~150-char search snippet, so geographic tagging and
+    market relevance both fail on thin text (documented as geographic coverage
+    0/N). The full page text re-tags ``geo_relevance`` and recomputes
+    ``confidence``. The snippet itself is kept: the aggregator dedupes on
+    ``title|observation`` and the scorer detects audience channels from it.
+    Every change here is monotonic; nothing drops or shortens evidence.
+    """
+    enriched_key = _normalized_url_key(reader_item.get("url", ""))
+    if not enriched_key:
+        return
+    text = str(reader_item.get("observation") or "").strip()
+    if not text:
+        return
+    metadata = reader_item.get("source_metadata") or {}
+    provenance = metadata.get("provenance") or {}
+    for item in evidence:
+        if _normalized_url_key(item.get("url", "")) != enriched_key:
+            continue
+        full_text = f"{item.get('title') or ''} {item.get('observation') or ''} {text}"
+        if item.get("geo_relevance") is None and _is_geo_relevant(full_text, geography):
+            item["geo_relevance"] = "target_market"
+        domain = urlparse(item.get("url") or "").hostname or ""
+        is_community = any(d in domain for d in COMMUNITY_DOMAINS)
+        item["confidence"] = _confidence_level(
+            is_community,
+            item.get("search_score"),
+            market,
+            target_segment,
+            full_text,
+        )
+        merged = dict(item.get("source_metadata") or {})
+        merged["reader"] = {"text": text, "provenance": provenance}
         item["source_metadata"] = merged
         return
 
@@ -307,6 +348,9 @@ async def research_worker(state: ResearchState) -> dict:
         for item in connector_items:
             if item.get("evidence_type") == "enriched_page":
                 _merge_enrichment(evidence, item)
+                continue
+            if item.get("evidence_type") == "reader_extract":
+                _merge_reader_extract(evidence, item, geography, market, target_segment)
                 continue
             if item.get("data_mode") == "degraded":
                 # degraded notes carry no URL and must stay visible as evidence
