@@ -5,6 +5,7 @@ import type { ResearchJobPollResult, ResearchJobStatusResponse } from '../resear
 import { TERMINAL_STATUSES } from '../research-job'
 import { renderMarkdown } from '../markdown'
 import { ResearchReportView } from '../research-report'
+import { ResearchProgress } from './ResearchProgress'
 
 const ASSISTANT_LABEL = 'ResearchFlow AI'
 
@@ -142,15 +143,14 @@ export function ChatView(props: ChatViewProps) {
             </div>
           )
         ) : props.activeResearchJobId ? (
-          <div className="message assistant">
-            <div className="message-role">{ASSISTANT_LABEL}</div>
-            <div className="message-content loading-text">
-              Investigación en curso…
-              {props.researchJobStatus?.pollingEndedWhileRunning && (
-                <><br /><small>El seguimiento automático alcanzó el límite de intentos; la investigación continúa en el servidor.</small></>
-              )}
+          props.researchJobStatus ? (
+            <ResearchProgress status={props.researchJobStatus} />
+          ) : (
+            <div className="message assistant">
+              <div className="message-role">{ASSISTANT_LABEL}</div>
+              <div className="message-content loading-text">Investigación en curso…</div>
             </div>
-          </div>
+          )
         ) : null}
 
         {props.loading && (
