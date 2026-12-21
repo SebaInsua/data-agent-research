@@ -2,6 +2,8 @@
 
 Post-redesign feedback fixes: chat input becomes Q&A via the existing `/chat` endpoint (no forced file attachment), export button usable, folder-create button discoverable. Image paste deferred (backend rejects non-CSV/XLSX; needs a vision feature).
 
+Delivery slice: 32,870 authored changed lines in 75 commits on `feat/researchflow-redesign` since main (lock files excluded) — past the ~400-line work-unit slice, so the delivery shape is a pending user decision.
+
 ## Specs
 
 - S1 (user, verbatim): «el boton de Exportar.md no me deja apretarlo». The export button must be usable: not hidden on small screens, clear state when there is nothing to export.
@@ -27,6 +29,8 @@ Post-redesign feedback fixes: chat input becomes Q&A via the existing `/chat` en
 | T5 | S4 image paste | — | dropped (deferred: backend rejects images; needs vision feature) |
 
 ## Log
+
+L9 (niche-research form-filling guide + trash-fix live verification): user asked for a brief explanation of how to fill the niche-research form (ResearchDrawer). Guide: 5 fields — Tipo (Producto/mercado específico vs Descubrimiento de nichos), Categoría base (the rubro to investigate; labelled "Mercado" in the specific mode), Segmento objetivo (target audience), Objetivo (what to find and for what digital product), Geografía (optional). Key insight: the L7 request set "Productos digitales" as categoría base and "Gastronomía" as segmento, so the pipeline prioritized generic digital products and lost the gastronomy focus; the correct shape puts the rubro (gastronomía) as categoría base and the digital-product angle in the objetivo. Honest caveat: ranking quality also depends on pipeline evidence quality (L7). Trash fix verified live: backend restarted (:8000, /health OK); create_tables added archived_at idempotently at startup (no manual migration). No code change in this entry; user to test the trash archive.
 
 L8 (trash permanent-delete bug → archive/hide): user hit a 500 (surfaced in Firefox as a "NetworkError") when permanently deleting a conversation or emptying the trash. Root cause (backend log): the hard delete removed research_jobs and dependent research rows, but research artifacts are immutable — the researchflow_block_artifact_modifications trigger forbids UPDATE/DELETE — so the whole transaction rolled back; nothing was lost and the conversation stayed in the trash. Fix (user chose archive/hide over real delete): replace hard delete with an archived_at mark so conversations leave the trash and active lists while all data (messages, jobs, research artifacts) is preserved; the immutability trigger is untouched. archived_at is added idempotently by create_tables on backend startup (no manual migration needed). The /permanent and /trash/empty endpoints keep their paths and 204 contract. Commit 5749340; 277 backend tests pass; frontend build+lint clean.
 
