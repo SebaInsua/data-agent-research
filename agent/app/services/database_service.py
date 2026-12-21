@@ -146,6 +146,9 @@ def create_database_resources(
         conninfo=database_url,
         min_size=1,
         max_size=10,
+        # Hardening: validate each pooled connection before handing it out, so
+        # a stale or broken connection is replaced instead of failing a query.
+        check=ConnectionPool.check_connection,
         kwargs={
             "autocommit": True,
             "prepare_threshold": 0,
@@ -208,6 +211,9 @@ async def create_async_research_resources(
         conninfo=database_url,
         min_size=1,
         max_size=10,
+        # Hardening: validate each pooled connection before handing it out, so
+        # a stale or broken connection is replaced instead of failing a query.
+        check=AsyncConnectionPool.check_connection,
         kwargs={
             "autocommit": True,
             "prepare_threshold": 0,
