@@ -8,6 +8,7 @@ from app.repositories.conversation_repository import (
     create_conversation,
     get_conversation,
     save_message,
+    update_conversation_title,
 )
 from app.repositories.file_repository import get_file
 from app.repositories.job_repository import (
@@ -18,6 +19,20 @@ from app.repositories.job_repository import (
 )
 from app.schemas.job import CreateJobRequest, JobResponse, RespondToInterventionRequest
 from app.services.data_agent_adapter import FileContextError, files_to_context
+
+
+# Títulos placeholder que el frontend puede usar al crear conversaciones.
+# Si el título es vacío o uno de estos, el primer Job lo renombra automáticamente.
+DEFAULT_CONVERSATION_TITLES = frozenset({
+    "",
+    "nueva conversación",
+    "new conversation",
+    "untitled",
+})
+
+
+def _is_default_title(title: str) -> bool:
+    return title.strip().casefold() in DEFAULT_CONVERSATION_TITLES
 
 
 def _response(job: dict, result: dict) -> JobResponse:
@@ -60,6 +75,14 @@ def create_job_for_conversation(
         if conversation_exists(db_pool, request.conversation_id):
             raise ResourceNotFoundError("No se encontró la conversación.")
         create_conversation(
+            db_pool,
+            request.conversation_id,
+            user_id,
+            request.instructions[:60],
+        )
+    elif _is_default_title(conversation["title"]):
+        # Auto-title (S6): título vacío o placeholder => primeros ~60 chars.
+        update_conversation_title(
             db_pool,
             request.conversation_id,
             user_id,

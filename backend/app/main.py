@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager, ExitStack
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import health, chat, conversations, auth, files, jobs, research_jobs
+from app.api.routes import health, chat, conversations, auth, files, folders, jobs, research_jobs
 from app.core.config import get_settings
 from app.services.data_agent_client import DataAgentClient
 from app.core.database import (
@@ -20,6 +20,7 @@ from app.api.exception_handlers import (
 from app.core.exceptions import OfficeFlowException
 from app.repositories.conversation_repository import create_tables
 from app.repositories.file_repository import create_files_table
+from app.repositories.folder_repository import create_folders_table
 from app.repositories.job_repository import create_jobs_table
 from app.repositories.user_repository import create_users_table
 
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI):
         stack.callback(db_pool.close)
         db_pool.open(wait=True)
         create_users_table(db_pool)
+        create_folders_table(db_pool)
         create_tables(db_pool)
         create_files_table(db_pool)
         create_jobs_table(db_pool)
@@ -110,6 +112,7 @@ app.add_exception_handler(
 app.include_router(health.router)
 app.include_router(chat.router)
 app.include_router(conversations.router)
+app.include_router(folders.router)
 app.include_router(auth.router)
 app.include_router(files.router)
 app.include_router(jobs.router)

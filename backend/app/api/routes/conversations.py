@@ -8,11 +8,19 @@ from app.schemas.conversation import (
     CreateConversationRequest,
     ConversationResponse,
     ConversationDetailResponse,
+    TrashedConversationResponse,
+    UpdateConversationRequest,
 )
 from app.services.conversation_service import (
     create_conversation_for_user,
+    delete_conversation_permanently_for_user,
+    empty_trash_for_user,
     list_conversations,
+    list_trashed_conversations,
     get_conversation_detail,
+    restore_conversation_for_user,
+    soft_delete_conversation_for_user,
+    update_conversation_for_user,
 )
 
 
@@ -46,6 +54,82 @@ def get_all_conversations(
     return list_conversations(
         db_pool=db_pool,
         user_id=current_user["id"]
+    )
+
+
+@router.get("/trash", response_model=list[TrashedConversationResponse])
+def get_trashed_conversations(
+    request: Request,
+    current_user: dict = Depends(get_current_user)
+):
+    return list_trashed_conversations(
+        db_pool=request.app.state.db_pool,
+        user_id=current_user["id"]
+    )
+
+
+@router.post("/trash/empty", status_code=status.HTTP_204_NO_CONTENT)
+def empty_conversation_trash(
+    request: Request,
+    current_user: dict = Depends(get_current_user)
+):
+    empty_trash_for_user(
+        db_pool=request.app.state.db_pool,
+        user_id=current_user["id"]
+    )
+
+
+@router.patch("/{conversation_id}", response_model=ConversationResponse)
+def update_conversation(
+    conversation_id: UUID,
+    payload: UpdateConversationRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    return update_conversation_for_user(
+        db_pool=request.app.state.db_pool,
+        conversation_id=conversation_id,
+        user_id=current_user["id"],
+        payload=payload,
+    )
+
+
+@router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_conversation(
+    conversation_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    soft_delete_conversation_for_user(
+        db_pool=request.app.state.db_pool,
+        conversation_id=conversation_id,
+        user_id=current_user["id"],
+    )
+
+
+@router.post("/{conversation_id}/restore", response_model=ConversationResponse)
+def restore_conversation(
+    conversation_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    return restore_conversation_for_user(
+        db_pool=request.app.state.db_pool,
+        conversation_id=conversation_id,
+        user_id=current_user["id"],
+    )
+
+
+@router.delete("/{conversation_id}/permanent", status_code=status.HTTP_204_NO_CONTENT)
+def delete_conversation_permanently(
+    conversation_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    delete_conversation_permanently_for_user(
+        db_pool=request.app.state.db_pool,
+        conversation_id=conversation_id,
+        user_id=current_user["id"],
     )
 
 

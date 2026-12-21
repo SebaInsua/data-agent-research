@@ -1,21 +1,30 @@
-
 from uuid import UUID, uuid4
 
 from psycopg_pool import ConnectionPool
 
 from app.repositories.conversation_repository import (
     create_conversation,
-    get_conversations,
+    delete_conversation_permanently,
+    empty_trash,
     get_conversation,
+    get_conversation_any,
+    get_conversations,
     get_messages,
+    get_trashed_conversations,
+    restore_conversation,
+    soft_delete_conversation,
+    update_conversation,
 )
+from app.repositories.folder_repository import get_folder
 
-from app.core.exceptions import ResourceNotFoundError
+from app.core.exceptions import BusinessRuleError, ResourceNotFoundError
 
 from app.schemas.conversation import (
     ConversationResponse,
     MessageResponse,
     ConversationDetailResponse,
+    TrashedConversationResponse,
+    UpdateConversationRequest,
 )
 
 
@@ -46,6 +55,110 @@ def list_conversations(
         ConversationResponse(**conversation)
         for conversation in conversations
     ]
+
+
+def update_conversation_for_user(
+    db_pool: ConnectionPool,
+    conversation_id: UUID,
+    user_id: UUID,
+    payload: UpdateConversationRequest,
+) -> ConversationResponse:
+    """Renombra y/o mueve una conversación. folder_id explícito null = sin carpeta."""
+    fields: dict = {}
+
+    if "title" in payload.model_fields_set:
+        fields["title"] = payload.title
+
+    if "folder_id" in payload.model_fields_set:
+        if payload.folder_id is not None:
+            folder = get_folder(db_pool, payload.folder_id, user_id)
+            if folder is None:
+                raise ResourceNotFoundError("No se encontró la carpeta indicada.")
+        fields["folder_id"] = payload.folder_id
+
+    if not fields:
+        raise BusinessRuleError("La solicitud no incluye campos a actualizar.")
+
+    updated = update_conversation(
+        pool=db_pool,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        fields=fields,
+    )
+
+    if updated is None:
+        raise ResourceNotFoundError("No se encontró la conversación.")
+
+    return ConversationResponse(**updated)
+
+
+def soft_delete_conversation_for_user(
+    db_pool: ConnectionPool,
+    conversation_id: UUID,
+    user_id: UUID,
+) -> None:
+    if not soft_delete_conversation(
+        pool=db_pool,
+        conversation_id=conversation_id,
+        user_id=user_id,
+    ):
+        raise ResourceNotFoundError("No se encontró la conversación.")
+
+
+def list_trashed_conversations(
+    db_pool: ConnectionPool,
+    user_id: UUID,
+) -> list[TrashedConversationResponse]:
+    conversations = get_trashed_conversations(pool=db_pool, user_id=user_id)
+    return [
+        TrashedConversationResponse(**conversation)
+        for conversation in conversations
+    ]
+
+
+def restore_conversation_for_user(
+    db_pool: ConnectionPool,
+    conversation_id: UUID,
+    user_id: UUID,
+) -> ConversationResponse:
+    """Restaura una conversación de la papelera a su carpeta original."""
+    conversation = get_conversation_any(
+        pool=db_pool,
+        conversation_id=conversation_id,
+        user_id=user_id,
+    )
+    if conversation is None:
+        raise ResourceNotFoundError("No se encontró la conversación.")
+
+    restored = restore_conversation(
+        pool=db_pool,
+        conversation_id=conversation_id,
+        user_id=user_id,
+    )
+    if restored is None:
+        raise BusinessRuleError("La conversación no está en la papelera.")
+
+    return ConversationResponse(**restored)
+
+
+def delete_conversation_permanently_for_user(
+    db_pool: ConnectionPool,
+    conversation_id: UUID,
+    user_id: UUID,
+) -> None:
+    if not delete_conversation_permanently(
+        pool=db_pool,
+        conversation_id=conversation_id,
+        user_id=user_id,
+    ):
+        raise ResourceNotFoundError("No se encontró la conversación.")
+
+
+def empty_trash_for_user(
+    db_pool: ConnectionPool,
+    user_id: UUID,
+) -> int:
+    return empty_trash(pool=db_pool, user_id=user_id)
 
 
 def get_conversation_detail(

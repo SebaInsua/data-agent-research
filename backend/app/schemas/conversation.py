@@ -19,8 +19,29 @@ class CreateConversationRequest(BaseModel):
 class ConversationResponse(BaseModel):
     id: UUID
     title: str
+    folder_id: UUID | None = None
     created_at: datetime
     updated_at: datetime
+    message_count: int = 0
+
+
+class TrashedConversationResponse(ConversationResponse):
+    deleted_at: datetime
+
+
+class UpdateConversationRequest(BaseModel):
+    title: str | None = None
+    folder_id: UUID | None = None
+
+    @field_validator("title")
+    @classmethod
+    def title_must_not_be_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("title must not be blank")
+        return normalized
 
 
 class MessageResponse(BaseModel):
