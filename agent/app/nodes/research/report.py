@@ -1,8 +1,10 @@
 
 from app.graph.research.state import ResearchState
 from app.nodes.research.candidate_scoring import (
+    candidate_is_relevant,
     demand_signals,
     rank_candidates,
+    relevance_terms,
     saturation,
 )
 from app.schemas.research import RESEARCH_AREAS
@@ -57,7 +59,23 @@ def _build_niche_ranking(state):
 
         saturation_result = saturation(items)
         demand_signal = demand_signals(items)
-        candidates = rank_candidates(items)
+        reported_signal = demand_signal
+        if demand_signal["provenance"] != "real":
+            # S3 (research-pipeline-quality): down connectors must not be
+            # reported as a 0.0 demand signal; no value is presented and the
+            # provenance states why (degraded/unavailable).
+            reported_signal = {**demand_signal, "value": None}
+        # S2 (research-pipeline-quality): drop candidates unrelated to the
+        # request before ranking, so junk ("prime video", generic calendars)
+        # never drives the niche's best/economics. market_validation stays
+        # untouched: the filter is niche-path only.
+        terms = relevance_terms(
+            niche, state.get("market"), state.get("target_segment")
+        )
+        candidates = [
+            candidate for candidate in rank_candidates(items)
+            if candidate_is_relevant(candidate, terms)
+        ]
         best = candidates[0] if candidates else None
 
         demand_count = sum(
@@ -88,7 +106,7 @@ def _build_niche_ranking(state):
             "suggested_product": entry.get("suggested_product"),
             "demand": {
                 "evidence_count": demand_count,
-                "signal": demand_signal,
+                "signal": reported_signal,
             },
             "competition": {
                 "evidence_count": sum(

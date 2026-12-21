@@ -393,6 +393,147 @@ def test_niche_report_ranks_by_sellability_reusing_candidate_scoring():
     assert by_niche[catalog[1]["niche"]]["score"] < top["score"]
 
 
+def test_niche_ranking_filters_irrelevant_candidates():
+    # research-pipeline-quality S2: candidates unrelated to the market must
+    # not rank (observed offenders: "amazoncom prime video",
+    # "calendarios mercadolibre" with sellability 0.0-0.2).
+    plan_result = build_research_plan(dict(NICHE_STATE))
+    plan = plan_result["research_plan"]
+    catalog = plan_result["niche_catalog"]
+    niche = catalog[0]["niche"]
+    commercial_task = next(
+        t for t in plan if t["niche"] == niche and t["area"] == "commercial"
+    )
+
+    def commercial_evidence(title, price):
+        return {
+            "area": "commercial",
+            "source": "mercadolibre.test",
+            "url": f"https://mercadolibre.test/{_slug(title)}",
+            "title": title,
+            "observation": "commercial observation",
+            "confidence": "medium",
+            "search_query": str(commercial_task["queries"]),
+            "source_metadata": {
+                "marketplace": "MercadoLibre", "price": price,
+            },
+        }
+
+    state = {
+        **NICHE_STATE,
+        "market": "Gastronomia",
+        "target_segment": "cocineros caseros",
+        "research_plan": plan,
+        "niche_catalog": catalog,
+        "evidence": [
+            # Irrelevant: relates to nothing in the request.
+            commercial_evidence("Calendarios mercadolibre 2026", 5.0),
+            commercial_evidence("Amazon Prime Video suscripcion", 3.0),
+            # Relevant: ties to the audience/market.
+            commercial_evidence("Menu semanal para cocineros caseros", 20.0),
+        ],
+    }
+    result = generate_report(state)
+    entry = next(e for e in result["report"]["niche_ranking"] if e["niche"] == niche)
+
+    # Only the relevant candidate drives the best: its price, not the junk's.
+    assert entry["price"] == 20.0
+    assert entry["score_basis"] == "sellability"
+
+
+def test_niche_ranking_without_relevant_candidates_is_honest():
+    # All commercial evidence irrelevant: no fabricated best/price.
+    plan_result = build_research_plan(dict(NICHE_STATE))
+    plan = plan_result["research_plan"]
+    catalog = plan_result["niche_catalog"]
+    niche = catalog[0]["niche"]
+    commercial_task = next(
+        t for t in plan if t["niche"] == niche and t["area"] == "commercial"
+    )
+    state = {
+        **NICHE_STATE,
+        "market": "Gastronomia",
+        "target_segment": "cocineros caseros",
+        "research_plan": plan,
+        "niche_catalog": catalog,
+        "evidence": [{
+            "area": "commercial",
+            "source": "mercadolibre.test",
+            "url": "https://mercadolibre.test/junk",
+            "title": "Amazon Prime Video suscripcion",
+            "observation": "commercial observation",
+            "confidence": "medium",
+            "search_query": str(commercial_task["queries"]),
+            "source_metadata": {
+                "marketplace": "MercadoLibre", "price": 3.0,
+            },
+        }],
+    }
+    result = generate_report(state)
+    entry = next(e for e in result["report"]["niche_ranking"] if e["niche"] == niche)
+    assert entry["price"] is None
+    assert entry["score_basis"] != "sellability"
+
+
+def test_niche_demand_signal_not_reported_as_zero_when_unavailable():
+    # research-pipeline-quality S3: when connectors are down, a 0.0 demand
+    # signal must not be reported as an observed signal (no value presented).
+    plan_result = build_research_plan(dict(NICHE_STATE))
+    plan = plan_result["research_plan"]
+    catalog = plan_result["niche_catalog"]
+    niche = catalog[0]["niche"]
+    demand_task = next(t for t in plan if t["niche"] == niche and t["area"] == "demand")
+    state = {
+        **NICHE_STATE,
+        "research_plan": plan,
+        "niche_catalog": catalog,
+        "evidence": [{
+            "area": "demand",
+            "source": "blog.test",
+            "url": "https://blog.test/demand-only",
+            "title": f"Demand for {niche}",
+            "observation": "evidence",
+            "confidence": "medium",
+            "search_query": str(demand_task["queries"]),
+        }],
+    }
+    result = generate_report(state)
+    entry = next(e for e in result["report"]["niche_ranking"] if e["niche"] == niche)
+    signal = entry["demand"]["signal"]
+    assert signal["value"] is None
+    assert signal["provenance"] == "unavailable"
+
+
+def test_niche_demand_signal_real_value_preserved():
+    # PRESERVE: real observed demand numbers still surface as the value.
+    plan_result = build_research_plan(dict(NICHE_STATE))
+    plan = plan_result["research_plan"]
+    catalog = plan_result["niche_catalog"]
+    niche = catalog[0]["niche"]
+    demand_task = next(t for t in plan if t["niche"] == niche and t["area"] == "demand")
+    state = {
+        **NICHE_STATE,
+        "research_plan": plan,
+        "niche_catalog": catalog,
+        "evidence": [{
+            "area": "demand",
+            "source": "wikipedia.org",
+            "url": "https://es.wikipedia.org/wiki/Cocineros",
+            "title": "Wikipedia pageviews",
+            "observation": "pageviews observation",
+            "confidence": "medium",
+            "source_type": "pageviews",
+            "search_query": str(demand_task["queries"]),
+            "source_metadata": {"total_views": 5000},
+        }],
+    }
+    result = generate_report(state)
+    entry = next(e for e in result["report"]["niche_ranking"] if e["niche"] == niche)
+    signal = entry["demand"]["signal"]
+    assert signal["provenance"] == "real"
+    assert isinstance(signal["value"], float) and signal["value"] > 0
+
+
 def test_niche_report_without_commercial_evidence_is_honest():
     from app.nodes.research.report import EVIDENCE_SUPPORT_CAP
 

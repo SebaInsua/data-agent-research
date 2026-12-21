@@ -32,6 +32,7 @@ this environment) mark the component "degraded" and contribute no fabricated
 value; worker-tagged `demand_signal` search items carry no numbers and never
 fabricate one.
 """
+import re
 import unicodedata
 
 # Canonical marketplace names produced by commercial extraction.
@@ -127,6 +128,42 @@ def _title_stem(title):
     )
     collapsed = " ".join(without_punctuation.split())
     return collapsed[:TITLE_STEM_LENGTH]
+
+
+# Relevance filtering (odd/tasks/research-pipeline-quality.md S2): candidates
+# whose titles do not relate to the request must not rank. Deterministic
+# token match against the candidate title stem; no LLM, no randomness.
+RELEVANCE_STOPWORDS = frozenset({
+    "de", "del", "la", "las", "el", "los", "en", "con", "por", "para",
+    "y", "o", "un", "una", "unos", "unas", "que", "se", "su", "al",
+    "the", "for", "and", "of", "in", "on", "a", "to", "con",
+})
+
+
+def relevance_terms(*texts):
+    """Significant lowercase tokens from the given texts (accent-normalized,
+    stopwords and tokens shorter than 3 chars removed). Deterministic."""
+    terms = set()
+    for text in texts:
+        if not text:
+            continue
+        normalized = unicodedata.normalize("NFD", text.lower())
+        without_marks = "".join(
+            char for char in normalized if not unicodedata.combining(char)
+        )
+        for token in re.split(r"[^a-z0-9]+", without_marks):
+            if len(token) >= 3 and token not in RELEVANCE_STOPWORDS:
+                terms.add(token)
+    return terms
+
+
+def candidate_is_relevant(candidate, terms):
+    """True when any relevance term appears as a whole word in the candidate's
+    title stem. Empty terms keep every candidate (no filter applied)."""
+    if not terms:
+        return True
+    stem_words = (candidate.get("title_stem") or "").split()
+    return any(term in stem_words for term in terms)
 
 
 def _origin_of(item):
