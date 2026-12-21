@@ -42,14 +42,19 @@ class GumroadProvider(EvidenceProvider):
 
     @staticmethod
     def build_query(market=None, target_segment=None):
-        """Search keyword: target segment first, then market.
+        """Search keyword: first entry of target segment, then market.
 
         ``area`` is a research category (demand/competitors/problems), not a
-        product keyword, so it is never used as a search query.
+        product keyword, so it is never used as a search query. Multi-entry
+        segments ("a / b / c") searched verbatim return no products (T4
+        probe, 2026); only the first entry is a real product keyword.
         """
         for term in (target_segment, market):
-            if term and str(term).strip():
-                return " ".join(str(term).split())
+            if not term or not str(term).strip():
+                continue
+            first = str(term).split("/")[0].strip()
+            if first:
+                return " ".join(first.split())
         return None
 
     def _collect(self, area, market=None, target_segment=None,

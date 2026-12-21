@@ -190,6 +190,25 @@ def test_gumroad_query_prefers_target_segment(monkeypatch):
     assert captured["query"] == "repostería vegana"
 
 
+def test_gumroad_query_uses_first_segment_entry(monkeypatch):
+    # research-pipeline-quality S4 (T4 probe, 2026): a multi-entry target
+    # segment searched verbatim ("a / b / c") returns gumroad_no_products;
+    # the first entry is the real product keyword (probe-verified: the first
+    # entry returns real products with prices, the full string returns none).
+    captured = {}
+
+    def fake_fetch(self, query):
+        captured["query"] = query
+        return make_data_page_html([sample_product()], total=1)
+
+    monkeypatch.setattr(GumroadProvider, "_fetch_html", fake_fetch)
+    GumroadProvider().collect(
+        "demand", market="Gastronomia",
+        target_segment="cocineros caseros / food trucks / dueños de restaurantes",
+    )
+    assert captured["query"] == "cocineros caseros"
+
+
 # ---------------------------------------------------------------------------
 # Fase 3 / S1: real Gumroad numbers feed sellability scoring
 # ---------------------------------------------------------------------------
