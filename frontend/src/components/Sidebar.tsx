@@ -182,7 +182,7 @@ export function Sidebar(props: SidebarProps) {
                 type="button"
                 className="text-button danger-text"
                 onClick={() => {
-                  if (window.confirm('¿Eliminar definitivamente TODAS las conversaciones de la papelera? Esta acción no se puede deshacer.')) {
+                  if (window.confirm('¿Vaciar la papelera? Las conversaciones desaparecerán de la lista y no volverán a verse en la app, pero sus datos de investigación se conservan.')) {
                     props.onEmptyTrash()
                   }
                 }}
@@ -204,7 +204,7 @@ export function Sidebar(props: SidebarProps) {
                     type="button"
                     className="danger-text"
                     onClick={() => {
-                      if (window.confirm(`Eliminar definitivamente "${item.title}"? Esta acción no se puede deshacer.`)) {
+                      if (window.confirm(`¿Eliminar "${item.title}"? Desaparecerá de la papelera y no volverá a verse en la app, pero sus datos de investigación se conservan.`)) {
                         props.onPermanentDeleteConversation(item.id)
                       }
                     }}

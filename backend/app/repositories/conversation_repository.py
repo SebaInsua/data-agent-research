@@ -34,6 +34,13 @@ def create_tables(pool: ConnectionPool) -> None:
             ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;
         """)
 
+        # Archivar/ocultar en vez de borrar: marca la conversación archivada
+        # sin tocar research_artifact_versions (inmutables por trigger).
+        connection.execute("""
+            ALTER TABLE conversations
+            ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ NULL;
+        """)
+
         connection.execute("""
             CREATE TABLE IF NOT EXISTS messages (
                 id UUID PRIMARY KEY,
@@ -307,6 +314,7 @@ def get_trashed_conversations(
                     WHERE m.conversation_id = c.id) AS message_count
             FROM conversations c
             WHERE c.user_id = %s AND c.deleted_at IS NOT NULL
+              AND c.archived_at IS NULL
             ORDER BY c.deleted_at DESC
             """,
             (user_id,)
@@ -334,100 +342,52 @@ def restore_conversation(
         return dict(row) if row else None
 
 
-# Tablas dependientes (FK RESTRICT hacia research_jobs) que deben resolverse
-# antes de borrar una conversación de forma permanente. Se ordena de hijos a
-# padres; research_jobs va al final. Las tablas de research se crean por
-# migración, por lo que se verifican con to_regclass antes de borrar.
-_RESEARCH_DEPENDENT_TABLES = (
-    "research_candidates",
-    "research_validation_outcomes",
-    "research_decisions",
-    "research_artifact_versions",
-    "research_job_attempts",
-    "research_jobs",
-)
-
-
-def _resolve_dependent_rows(connection, conversation_id: UUID) -> None:
-    for table in _RESEARCH_DEPENDENT_TABLES:
-        row = connection.execute("SELECT to_regclass(%s)", (table,)).fetchone()
-        if row is None or not row["to_regclass"]:
-            continue
-        if table == "research_jobs":
-            connection.execute(
-                "DELETE FROM research_jobs WHERE conversation_id = %s",
-                (conversation_id,)
-            )
-        else:
-            connection.execute(
-                f"DELETE FROM {table} WHERE job_id IN "
-                "(SELECT id FROM research_jobs WHERE conversation_id = %s)",
-                (conversation_id,)
-            )
-
-
-def _hard_delete_conversation(connection, conversation_id: UUID, user_id: UUID) -> bool:
-    """Borrado permanente dentro de una transacción ya abierta.
-
-    Resuelve filas dependientes (research_* y jobs) y borra mensajes y la
-    propia conversación.
-    """
-    _resolve_dependent_rows(connection, conversation_id)
-
-    connection.execute(
-        "DELETE FROM jobs WHERE conversation_id = %s",
-        (conversation_id,)
-    )
-    connection.execute(
-        "DELETE FROM messages WHERE conversation_id = %s",
-        (conversation_id,)
-    )
-    connection.execute(
-        """
-        DELETE FROM conversations
-        WHERE id = %s AND user_id = %s
-        """,
-        (conversation_id, user_id)
-    )
-    return True
-
-
-def delete_conversation_permanently(
+def archive_conversation(
     pool: ConnectionPool,
     conversation_id: UUID,
     user_id: UUID
 ) -> bool:
-    """Borrado permanente: mensajes, jobs y filas de research dependientes."""
+    """Oculta una conversación de la papelera marcándola como archivada.
+
+    No borra filas: la conversación, sus mensajes, jobs y la investigación
+    asociada se conservan intactos. Los artefactos de research son
+    inmutables (trigger), así que no se intenta borrarlos. Solo aplica a
+    conversaciones en la papelera (deleted_at) todavía no archivadas.
+    Devuelve False si no existe, no pertenece al usuario, o ya está archivada.
+    """
     with pool.connection() as connection:
         cursor = connection.execute(
             """
-            SELECT id FROM conversations
+            UPDATE conversations
+            SET archived_at = NOW()
             WHERE id = %s AND user_id = %s
+              AND deleted_at IS NOT NULL
+              AND archived_at IS NULL
             """,
             (conversation_id, user_id)
         )
-        if cursor.fetchone() is None:
-            return False
-        return _hard_delete_conversation(connection, conversation_id, user_id)
+        return cursor.rowcount > 0
 
 
-def empty_trash(
+def archive_trash(
     pool: ConnectionPool,
     user_id: UUID
 ) -> int:
-    """Borrado permanente de todas las conversaciones eliminadas del usuario."""
+    """Archiva todas las conversaciones en la papelera del usuario.
+
+    Equivalente a 'vaciar la papelera' sin borrar datos: marca cada
+    conversación como archivada y desaparece de la vista. Devuelve la
+    cantidad archivada.
+    """
     with pool.connection() as connection:
         cursor = connection.execute(
             """
-            SELECT id FROM conversations
-            WHERE user_id = %s AND deleted_at IS NOT NULL
+            UPDATE conversations
+            SET archived_at = NOW()
+            WHERE user_id = %s
+              AND deleted_at IS NOT NULL
+              AND archived_at IS NULL
             """,
             (user_id,)
         )
-        rows = [dict(row) for row in cursor.fetchall()]
-
-        count = 0
-        for row in rows:
-            if _hard_delete_conversation(connection, row["id"], user_id):
-                count += 1
-        return count
+        return cursor.rowcount

@@ -1,8 +1,9 @@
 """Fake-pool tests for the conversation lifecycle repository additions (T2).
 
-Covers: additive schema (folders table FK + deleted_at), non-deleted listing
-with message_count, field update, soft delete, trash listing, restore,
-permanent delete (resolving dependent jobs/research rows), empty trash.
+Covers: additive schema (folders table FK + deleted_at + archived_at),
+non-deleted listing with message_count, field update, soft delete, trash
+listing, restore, archive/hide (archived_at, preserving research data),
+archive trash.
 """
 
 from contextlib import contextmanager
@@ -11,9 +12,9 @@ from uuid import uuid4
 import pytest
 
 from app.repositories.conversation_repository import (
+    archive_conversation,
+    archive_trash,
     create_tables,
-    delete_conversation_permanently,
-    empty_trash,
     get_conversation,
     get_conversations,
     get_conversation_any,
@@ -75,18 +76,20 @@ class FakePool:
         yield self._connection
 
 
-def test_create_tables_adds_folder_and_soft_delete_columns_idempotently():
+def test_create_tables_adds_folder_soft_delete_and_archive_columns_idempotently():
     connection = ScriptedConnection()
 
     create_tables(FakePool(connection))
 
     alter_queries = [q for q, _ in connection.executed if "ALTER TABLE conversations" in q]
-    assert len(alter_queries) == 2
+    assert len(alter_queries) == 3
     folder_alter = next(q for q in alter_queries if "folder_id" in q)
     assert "ADD COLUMN IF NOT EXISTS folder_id UUID" in folder_alter
     assert "REFERENCES folders(id) ON DELETE SET NULL" in folder_alter
     deleted_alter = next(q for q in alter_queries if "deleted_at" in q)
     assert "ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ" in deleted_alter
+    archived_alter = next(q for q in alter_queries if "archived_at" in q)
+    assert "ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ" in archived_alter
 
 
 def test_get_conversations_excludes_deleted_and_includes_message_count():
@@ -205,7 +208,7 @@ def test_get_trashed_conversations_lists_deleted_with_deleted_at():
     assert result == [row]
     query, params = connection.executed[0]
     assert "deleted_at IS NOT NULL" in query
-    assert "deleted_at" in query
+    assert "archived_at IS NULL" in query
     assert params == (user_id,)
 
 
@@ -233,106 +236,50 @@ def test_restore_returns_none_when_not_in_trash():
     assert result is None
 
 
-def _scripted_to_regclass(tables_present=True):
-    return [
-        {"one": {"to_regclass": table if tables_present else None}}
-        for table in (
-            "research_candidates",
-            "research_validation_outcomes",
-            "research_decisions",
-            "research_artifact_versions",
-            "research_job_attempts",
-            "research_jobs",
-        )
-    ]
-
-
-def _scripted_permanent_delete(connection_id, tables_present=True):
-    return [{"one": {"id": connection_id}}] + _scripted_to_regclass(tables_present)
-
-
-def test_delete_conversation_permanently_resolves_dependent_rows():
+def test_archive_conversation_marks_trashed_conversation_archived():
     conversation_id, user_id = uuid4(), uuid4()
-    connection = ScriptedConnection(_scripted_permanent_delete(conversation_id))
+    connection = ScriptedConnection([{"rowcount": 1}])
 
-    result = delete_conversation_permanently(
-        FakePool(connection), conversation_id, user_id
-    )
+    result = archive_conversation(FakePool(connection), conversation_id, user_id)
 
     assert result is True
-    queries = [" ".join(q.split()) for q, _ in connection.executed]
-
-    assert any("SELECT id FROM conversations" in q for q in queries)
-    # Research children must be resolved before research_jobs (RESTRICT FKs).
-    for child in (
-        "research_candidates",
-        "research_validation_outcomes",
-        "research_decisions",
-        "research_artifact_versions",
-        "research_job_attempts",
-    ):
-        assert any(
-            f"DELETE FROM {child} WHERE job_id IN"
-            " (SELECT id FROM research_jobs WHERE conversation_id = %s)" in q
-            for q in queries
-        ), f"missing dependent delete for {child}"
-    assert any("DELETE FROM research_jobs WHERE conversation_id = %s" in q for q in queries)
-    assert any("DELETE FROM jobs WHERE conversation_id = %s" in q for q in queries)
-    assert any("DELETE FROM messages WHERE conversation_id = %s" in q for q in queries)
-    assert any(
-        "DELETE FROM conversations WHERE id = %s AND user_id = %s" in q
-        for q in queries
-    )
+    query, params = connection.executed[0]
+    assert "UPDATE conversations" in query
+    assert "SET archived_at = NOW()" in query
+    # Solo conversaciones en papelera y todavía no archivadas.
+    assert "deleted_at IS NOT NULL" in query
+    assert "archived_at IS NULL" in query
+    # Archivar nunca borra filas (los artefactos de research son inmutables).
+    assert "DELETE FROM" not in query
+    assert params == (conversation_id, user_id)
 
 
-def test_delete_conversation_permanently_skips_missing_research_tables():
-    conversation_id, user_id = uuid4(), uuid4()
-    connection = ScriptedConnection(
-        _scripted_permanent_delete(conversation_id, tables_present=False)
-    )
+def test_archive_conversation_returns_false_when_not_archivable():
+    connection = ScriptedConnection([{"rowcount": 0}])
 
-    result = delete_conversation_permanently(
-        FakePool(connection), conversation_id, user_id
-    )
-
-    assert result is True
-    queries = [" ".join(q.split()) for q, _ in connection.executed]
-    assert not any("DELETE FROM research_" in q for q in queries)
-    assert any("DELETE FROM conversations" in q for q in queries)
-
-
-def test_delete_conversation_permanently_returns_false_when_not_owned():
-    connection = ScriptedConnection([{"one": None}])
-
-    result = delete_conversation_permanently(
-        FakePool(connection), uuid4(), uuid4()
-    )
+    result = archive_conversation(FakePool(connection), uuid4(), uuid4())
 
     assert result is False
-    queries = [" ".join(q.split()) for q, _ in connection.executed]
-    assert not any("DELETE FROM" in q for q in queries)
 
 
-def test_empty_trash_permanently_deletes_every_trashed_conversation():
-    user_id = uuid4()
-    id_a, id_b = uuid4(), uuid4()
-    results = [{"rows": [{"id": id_a}, {"id": id_b}]}]
-    for _ in range(2):
-        results.extend(_scripted_to_regclass())
-    connection = ScriptedConnection(results)
+def test_archive_trash_archives_every_trashed_conversation():
+    connection = ScriptedConnection([{"rowcount": 3}])
 
-    count = empty_trash(FakePool(connection), user_id)
+    count = archive_trash(FakePool(connection), uuid4())
 
-    assert count == 2
-    queries = [" ".join(q.split()) for q, _ in connection.executed]
-    assert any("deleted_at IS NOT NULL" in q for q in queries)
-    assert sum("DELETE FROM conversations WHERE id = %s AND user_id = %s" in q for q in queries) == 2
+    assert count == 3
+    query, _ = connection.executed[0]
+    assert "UPDATE conversations" in query
+    assert "SET archived_at = NOW()" in query
+    assert "deleted_at IS NOT NULL" in query
+    assert "archived_at IS NULL" in query
+    assert "DELETE FROM" not in query
 
 
-def test_empty_trash_returns_zero_when_trash_is_empty():
-    connection = ScriptedConnection([{"rows": []}])
+def test_archive_trash_returns_zero_when_trash_is_empty():
+    connection = ScriptedConnection([{"rowcount": 0}])
 
-    count = empty_trash(FakePool(connection), uuid4())
+    count = archive_trash(FakePool(connection), uuid4())
 
     assert count == 0
 

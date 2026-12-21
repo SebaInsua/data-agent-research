@@ -259,26 +259,26 @@ def test_restore_conversation_returns_404_when_missing(client):
     assert response.status_code == 404
 
 
-def test_delete_conversation_permanently_returns_204(client):
-    with patch("app.api.routes.conversations.delete_conversation_permanently_for_user") as fn:
+def test_archive_conversation_returns_204(client):
+    with patch("app.api.routes.conversations.archive_conversation_for_user") as fn:
         response = client.delete(f"/conversations/{uuid4()}/permanent")
 
     assert response.status_code == 204
     fn.assert_called_once()
 
 
-def test_delete_conversation_permanently_returns_404_when_missing(client):
+def test_archive_conversation_returns_404_when_missing(client):
     from app.core.exceptions import ResourceNotFoundError
 
-    with patch("app.api.routes.conversations.delete_conversation_permanently_for_user") as fn:
-        fn.side_effect = ResourceNotFoundError("No se encontró la conversación.")
+    with patch("app.api.routes.conversations.archive_conversation_for_user") as fn:
+        fn.side_effect = ResourceNotFoundError("No se encontró la conversación en la papelera.")
         response = client.delete(f"/conversations/{uuid4()}/permanent")
 
     assert response.status_code == 404
 
 
-def test_empty_trash_returns_204(client):
-    with patch("app.api.routes.conversations.empty_trash_for_user") as fn:
+def test_archive_trash_returns_204(client):
+    with patch("app.api.routes.conversations.archive_trash_for_user") as fn:
         fn.return_value = 3
         response = client.post("/conversations/trash/empty")
 

@@ -3,9 +3,9 @@ from uuid import UUID, uuid4
 from psycopg_pool import ConnectionPool
 
 from app.repositories.conversation_repository import (
+    archive_conversation,
+    archive_trash,
     create_conversation,
-    delete_conversation_permanently,
-    empty_trash,
     get_conversation,
     get_conversation_any,
     get_conversations,
@@ -141,24 +141,26 @@ def restore_conversation_for_user(
     return ConversationResponse(**restored)
 
 
-def delete_conversation_permanently_for_user(
+def archive_conversation_for_user(
     db_pool: ConnectionPool,
     conversation_id: UUID,
     user_id: UUID,
 ) -> None:
-    if not delete_conversation_permanently(
+    """Oculta una conversación de la papelera (archiva) conservando los datos."""
+    if not archive_conversation(
         pool=db_pool,
         conversation_id=conversation_id,
         user_id=user_id,
     ):
-        raise ResourceNotFoundError("No se encontró la conversación.")
+        raise ResourceNotFoundError("No se encontró la conversación en la papelera.")
 
 
-def empty_trash_for_user(
+def archive_trash_for_user(
     db_pool: ConnectionPool,
     user_id: UUID,
 ) -> int:
-    return empty_trash(pool=db_pool, user_id=user_id)
+    """Archiva (oculta) todas las conversaciones de la papelera del usuario."""
+    return archive_trash(pool=db_pool, user_id=user_id)
 
 
 def get_conversation_detail(

@@ -12,9 +12,9 @@ from app.schemas.conversation import (
     UpdateConversationRequest,
 )
 from app.services.conversation_service import (
+    archive_conversation_for_user,
+    archive_trash_for_user,
     create_conversation_for_user,
-    delete_conversation_permanently_for_user,
-    empty_trash_for_user,
     list_conversations,
     list_trashed_conversations,
     get_conversation_detail,
@@ -73,7 +73,8 @@ def empty_conversation_trash(
     request: Request,
     current_user: dict = Depends(get_current_user)
 ):
-    empty_trash_for_user(
+    """Archiva (oculta) todas las conversaciones de la papelera; conserva los datos."""
+    archive_trash_for_user(
         db_pool=request.app.state.db_pool,
         user_id=current_user["id"]
     )
@@ -126,7 +127,8 @@ def delete_conversation_permanently(
     request: Request,
     current_user: dict = Depends(get_current_user),
 ):
-    delete_conversation_permanently_for_user(
+    """Archiva (oculta) una conversación de la papelera; conserva los datos."""
+    archive_conversation_for_user(
         db_pool=request.app.state.db_pool,
         conversation_id=conversation_id,
         user_id=current_user["id"],
