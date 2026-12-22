@@ -18,12 +18,29 @@ _FOREIGN_SCRIPT_RE = re.compile(
 def _sanitize_body(text):
     """Deterministic S4/T4 cleanup of generated section text.
 
-    Strips non-Latin script artifacts and collapses whitespace. Latin-script
-    contamination (foreign words, typos) is addressed by the prompt rules below;
-    deterministic typo correction is not generalizable.
+    Strips non-Latin script artifacts and normalizes whitespace while PRESERVING
+    newlines, so the markdown block structure (headings, lists, horizontal rules)
+    survives into the product artifact and renders correctly. Runs of spaces/tabs
+    within a line collapse to a single space; consecutive blank lines collapse to
+    at most one blank line. Latin-script contamination (foreign words, typos) is
+    addressed by the prompt rules below; deterministic typo correction is not
+    generalizable.
+
+    History: this originally returned ``" ".join(cleaned.split())``, which collapsed
+    every newline and flattened each section body into a single line, destroying the
+    block structure the PDF product renderer relies on.
     """
     cleaned = _FOREIGN_SCRIPT_RE.sub("", str(text))
-    return " ".join(cleaned.split())
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in cleaned.split("\n")]
+    normalized = []
+    previous_blank = False
+    for line in lines:
+        is_blank = not line
+        if is_blank and previous_blank:
+            continue
+        normalized.append(line)
+        previous_blank = is_blank
+    return "\n".join(normalized)
 
 
 def _draft_section_prompt(spec, chapter_title):
