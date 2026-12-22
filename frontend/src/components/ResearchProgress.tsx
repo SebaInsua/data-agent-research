@@ -3,6 +3,8 @@ import type { ResearchJobPollResult } from '../research-job'
 
 export interface ResearchProgressProps {
   status: ResearchJobPollResult
+  onCancel?: () => void
+  cancelling?: boolean
 }
 
 const ASSISTANT_LABEL = 'ResearchFlow AI'
@@ -28,7 +30,7 @@ function formatElapsed(seconds: number): string {
  * Live progress card shown while a research job runs: what is being researched
  * (echoed from the request), elapsed time, and the current phase.
  */
-export function ResearchProgress({ status }: ResearchProgressProps) {
+export function ResearchProgress({ status, onCancel, cancelling }: ResearchProgressProps) {
   const [elapsed, setElapsed] = useState(0)
 
   useEffect(() => {
@@ -61,6 +63,16 @@ export function ResearchProgress({ status }: ResearchProgressProps) {
           <p className="progress-phase">{phaseForElapsed(elapsed)}</p>
           {status.pollingEndedWhileRunning && (
             <small>El seguimiento automático alcanzó el límite de intentos; la investigación continúa en el servidor.</small>
+          )}
+          {onCancel && (
+            <button
+              type="button"
+              className="research-cancel-button"
+              onClick={onCancel}
+              disabled={cancelling}
+            >
+              {cancelling ? 'Cancelando…' : 'Cancelar investigación'}
+            </button>
           )}
         </div>
       </div>

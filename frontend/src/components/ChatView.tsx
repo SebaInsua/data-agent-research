@@ -29,6 +29,8 @@ export interface ChatViewProps {
   activeResearchJobId: string | null
   researchJobStatus: ResearchJobPollResult | null
   researchPollError: string | null
+  onCancelResearch(): void
+  researchCancelling: boolean
   activeExecutorJobId: string | null
   executorJobStatus: ExecutorJobPollResult | null
   executorPollError: string | null
@@ -182,6 +184,11 @@ export function ChatView(props: ChatViewProps) {
                 )}
               </div>
             </div>
+          ) : props.researchJobStatus.status === 'cancelled' ? (
+            <div className="message assistant">
+              <div className="message-role">{ASSISTANT_LABEL}</div>
+              <div className="message-content">Investigación cancelada.</div>
+            </div>
           ) : (
             <div className="message assistant">
               <div className="message-role">{ASSISTANT_LABEL}</div>
@@ -190,7 +197,7 @@ export function ChatView(props: ChatViewProps) {
           )
         ) : props.activeResearchJobId ? (
           props.researchJobStatus ? (
-            <ResearchProgress status={props.researchJobStatus} />
+            <ResearchProgress status={props.researchJobStatus} onCancel={props.onCancelResearch} cancelling={props.researchCancelling} />
           ) : (
             <div className="message assistant">
               <div className="message-role">{ASSISTANT_LABEL}</div>

@@ -61,6 +61,7 @@ function App() {
   const [activeResearchJobId, setActiveResearchJobId] = useState<string | null>(null)
   const [researchJobStatus, setResearchJobStatus] = useState<ResearchJobPollResult | null>(null)
   const [researchPollError, setResearchPollError] = useState<string | null>(null)
+  const [researchCancelling, setResearchCancelling] = useState(false)
   const [researchMarket, setResearchMarket] = useState('')
   const [researchTargetSegment, setResearchTargetSegment] = useState('')
   const [researchObjective, setResearchObjective] = useState('')
@@ -288,6 +289,30 @@ function App() {
     // abort and restart polling on every keystroke. Key on the job id only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeResearchJobId])
+
+  async function cancelResearchJob() {
+    const jobId = activeResearchJobId
+    if (!jobId || researchCancelling) return
+    setResearchCancelling(true)
+    try {
+      await api(`/research-jobs/${jobId}/cancel`, { method: 'POST' })
+      const response = await api(`/research-jobs/${jobId}`)
+      const result = await response.json()
+      setResearchJobStatus(result)
+      const conversationIdOfJob = researchJobsRef.current.get(jobId)
+      if (conversationIdOfJob) {
+        setBadgeConversations(previous => {
+          const next = new Set(previous)
+          next.delete(conversationIdOfJob)
+          return next
+        })
+      }
+    } catch (err) {
+      setResearchPollError(err instanceof Error ? err.message : 'No se pudo cancelar la investigación.')
+    } finally {
+      setResearchCancelling(false)
+    }
+  }
 
   useEffect(() => {
     if (!activeExecutorJobId) return
@@ -683,6 +708,8 @@ function App() {
         activeResearchJobId={activeResearchJobId}
         researchJobStatus={researchJobStatus}
         researchPollError={researchPollError}
+        onCancelResearch={cancelResearchJob}
+        researchCancelling={researchCancelling}
         activeExecutorJobId={activeExecutorJobId}
         executorJobStatus={executorJobStatus}
         executorPollError={executorPollError}
