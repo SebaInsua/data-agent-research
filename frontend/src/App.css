@@ -1738,3 +1738,11 @@
   font-size: 12px;
   line-height: 1.5;
 }
+
+/* Executor launch row under the research artifact (F4). */
+.executor-launch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}

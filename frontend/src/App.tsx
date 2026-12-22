@@ -21,6 +21,7 @@ import {
   buildExecutorBrief,
   pollExecutorJobStatus,
 } from './executor-job'
+import { buildBriefFromNiche, buildBriefFromReport } from './executor-brief-from-research'
 import { exportConversationAsMarkdown } from './export'
 import { Sidebar } from './components/Sidebar'
 import type { ResearchType } from './components/ResearchDrawer'
@@ -442,6 +443,14 @@ function App() {
     setExecutorBriefForm(previous => ({ ...previous, [field]: value }))
   }
 
+  /** Pre-fill the brief form from the research artifact (deterministic mapping) and open the drawer. */
+  function startExecutorFromResearch(nicheIndex: number | null) {
+    const report = researchJobStatus?.result?.report_jsonb
+    if (!report) return
+    setExecutorBriefForm(nicheIndex === null ? buildBriefFromReport(report) : buildBriefFromNiche(report, nicheIndex))
+    setExecutorDrawerOpen(true)
+  }
+
   async function submitExecutor(event?: FormEvent) {
     event?.preventDefault()
     const titleStem = executorBriefForm.titleStem.trim()
@@ -688,6 +697,7 @@ function App() {
         onDeepen={deepenResearch}
         onOpenResearch={() => setResearchDrawerOpen(true)}
         onOpenExecutor={() => setExecutorDrawerOpen(true)}
+        onRunExecutorFromResearch={startExecutorFromResearch}
         onExport={exportCurrentConversation}
         onToggleSidebar={toggleSidebar}
       />

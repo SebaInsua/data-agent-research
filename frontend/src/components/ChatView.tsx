@@ -5,6 +5,7 @@ import type { ResearchJobPollResult, ResearchJobStatusResponse } from '../resear
 import { TERMINAL_STATUSES } from '../research-job'
 import type { ExecutorJobPollResult } from '../executor-job'
 import { isExecutorLiveStatus } from '../executor-job'
+import { listResearchNiches } from '../executor-brief-from-research'
 import { renderMarkdown } from '../markdown'
 import { ResearchReportView } from '../research-report'
 import { ResearchProgress } from './ResearchProgress'
@@ -42,6 +43,8 @@ export interface ChatViewProps {
   onDeepen(job: ResearchJobStatusResponse): void
   onOpenResearch(): void
   onOpenExecutor(): void
+  /** null = whole investigation; otherwise the niche_ranking index chosen by the user. */
+  onRunExecutorFromResearch(nicheIndex: number | null): void
   onExport(): void
   onToggleSidebar(): void
 }
@@ -50,6 +53,12 @@ export interface ChatViewProps {
 export function ChatView(props: ChatViewProps) {
   const fileInput = useRef<HTMLInputElement>(null)
   const isTerminal = (status: string): boolean => (TERMINAL_STATUSES as readonly string[]).includes(status)
+  const researchReport = props.researchJobStatus?.result ?? null
+  const nicheOptions = researchReport ? listResearchNiches(researchReport.report_jsonb) : []
+  const executorBusy =
+    props.activeExecutorJobId !== null &&
+    props.executorJobStatus !== null &&
+    isExecutorLiveStatus(props.executorJobStatus.status)
 
   return (
     <main className="chat-container">
@@ -142,6 +151,34 @@ export function ChatView(props: ChatViewProps) {
                   <button type="button" className="deepen-button" onClick={() => props.onDeepen(props.researchJobStatus as ResearchJobStatusResponse)}>
                     Profundizar esta investigación
                   </button>
+                )}
+                {researchReport && (
+                  <div className="executor-launch-row" role="group" aria-label="Lanzar el ejecutor desde esta investigación">
+                    {nicheOptions.length > 0 ? (
+                      nicheOptions.map(option => (
+                        <button
+                          key={option.index}
+                          type="button"
+                          className="header-button"
+                          disabled={executorBusy}
+                          title={executorBusy ? 'El ejecutor ya está generando el artefacto de esta conversación' : `Completar el brief desde el nicho «${option.label}»`}
+                          onClick={() => props.onRunExecutorFromResearch(option.index)}
+                        >
+                          Ejecutar «{option.label}»
+                        </button>
+                      ))
+                    ) : (
+                      <button
+                        type="button"
+                        className="header-button"
+                        disabled={executorBusy}
+                        title={executorBusy ? 'El ejecutor ya está generando el artefacto de esta conversación' : 'Completar el brief desde toda la investigación'}
+                        onClick={() => props.onRunExecutorFromResearch(null)}
+                      >
+                        Ejecutar con esta investigación
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
