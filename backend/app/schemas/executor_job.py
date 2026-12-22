@@ -358,6 +358,21 @@ class ExecutorJobStatusResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class ExecutorDecisionSubmitRequest(BaseModel):
+    """Client-facing gate-2 decision submission (HTTP body).
+
+    Server-derived fields are intentionally NOT client-supplied: the route
+    derives ``actor_user_id`` from the authenticated user, ``content_digest``
+    from the stored artifact, a fresh ``idempotency_key`` UUID, and ``job_id``
+    from the path. The client only states WHICH artifact version it reviewed
+    and the binary decision (plus an optional comment).
+    """
+
+    artifact_version_id: UUID = Field(..., description="UUID FK binding of the reviewed artifact")
+    decision: Literal["approved", "rejected"]
+    comment: str | None = Field(default=None, description="Optional reviewer note")
+
+
 class ExecutorDecisionCreateRequest(BaseModel):
     """Binds to UUID artifact_version_id, not numeric version.
 
