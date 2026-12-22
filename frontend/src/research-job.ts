@@ -27,6 +27,14 @@ export interface ResearchArtifactResult {
   created_at: string;
 }
 
+// Live progress the Agent reports for the current research execution (F6).
+// `current_node` is the research-graph node the job is on; it is null until the
+// Agent starts the execution or the Agent progress migration (006) is not applied.
+export interface ResearchJobProgress {
+  current_node: string | null;
+  node_updated_at: string | null;
+}
+
 export interface ResearchJobStatusResponse {
   job_id: string;
   conversation_id: string;
@@ -43,6 +51,9 @@ export interface ResearchJobStatusResponse {
     error_message?: string;
   }>;
   result: ResearchArtifactResult | null;
+  // Passthrough of the Agent's live progress. Present on every status response;
+  // null when the Agent does not report it (older Agent or migration not applied).
+  progress?: ResearchJobProgress | null;
 }
 
 // Result of polling: the status response, plus a marker set when the polling

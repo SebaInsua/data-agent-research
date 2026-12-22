@@ -10,14 +10,37 @@ export interface ResearchProgressProps {
 const ASSISTANT_LABEL = 'ResearchFlow AI'
 
 /**
- * Elapsed-time phase labels. The API does not expose the pipeline's exact stage,
- * so the label advances with elapsed time as an approximation of the real stages
- * (plan -> search sources -> analyze/write report).
+ * Friendly labels for the real research-graph stages. The Agent reports the
+ * current graph node via `progress.current_node`; this maps it to the phase
+ * copy shown in the card.
+ */
+const NODE_PHASE_LABELS: Record<string, string> = {
+  research_planner: 'Planificando la búsqueda…',
+  research_worker: 'Buscando y recopilando fuentes…',
+  aggregate_evidence: 'Analizando y sintetizando la evidencia…',
+  evaluate_opportunity: 'Evaluando la oportunidad comercial…',
+  generate_report: 'Redactando el informe final…',
+}
+
+/**
+ * Elapsed-time fallback used only while the Agent has not reported a node yet
+ * (job just created, or the Agent progress migration is not applied). Once a
+ * real node is available it takes precedence.
  */
 function phaseForElapsed(seconds: number): string {
   if (seconds < 45) return 'Planificando la búsqueda…'
   if (seconds < 180) return 'Buscando y recopilando fuentes…'
   return 'Analizando y redactando el informe…'
+}
+
+/**
+ * The phase shown in the progress card: the real graph stage when the Agent
+ * reports one, otherwise the elapsed-time approximation.
+ */
+function currentPhaseLabel(status: ResearchJobPollResult, elapsed: number): string {
+  const node = status.progress?.current_node
+  if (node && NODE_PHASE_LABELS[node]) return NODE_PHASE_LABELS[node]
+  return phaseForElapsed(elapsed)
 }
 
 function formatElapsed(seconds: number): string {
@@ -60,7 +83,7 @@ export function ResearchProgress({ status, onCancel, cancelling }: ResearchProgr
             <p className="progress-topic">{market}{segment ? ` · ${segment}` : ''}</p>
           )}
           {objective && <p className="progress-objective">{objective}</p>}
-          <p className="progress-phase">{phaseForElapsed(elapsed)}</p>
+          <p className="progress-phase">{currentPhaseLabel(status, elapsed)}</p>
           {status.pollingEndedWhileRunning && (
             <small>El seguimiento automático alcanzó el límite de intentos; la investigación continúa en el servidor.</small>
           )}
