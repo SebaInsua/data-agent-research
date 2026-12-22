@@ -495,6 +495,10 @@ async def get_research_execution(request: Request, execution_id: str):
         "state": execution["state"],
         "created_at": execution["created_at"],
         "deadline_at": execution["deadline_at"],
+        "progress": {
+            "current_node": execution.get("current_node"),
+            "node_updated_at": execution.get("node_updated_at"),
+        },
     }
 
     if execution.get("started_at"):

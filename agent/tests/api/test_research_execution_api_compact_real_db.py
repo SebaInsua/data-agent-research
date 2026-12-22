@@ -715,6 +715,55 @@ class TestGET_PersistedState:
         assert body["state"] in ("accepted", "running"), \
             f"Expected state accepted/running, got {body.get('state')}"
 
+    def test_get_execution_includes_progress(self, compact_test_pool):
+        """T2/F6: GET exposes progress (current_node, node_updated_at)."""
+        client = compact_test_pool["client"]
+        pool = compact_test_pool["pool"]
+        register_uuid = compact_test_pool["_register_uuid"]
+
+        payload = build_request_payload()
+        idempotency_key = f"test-get-progress-key-{uuid4().hex[:16]}"
+
+        response_create = client.post(
+            "/v1/research-executions",
+            json=payload,
+            headers={
+                "Authorization": "Bearer test-service-token-2026",
+                "Content-Type": "application/json",
+                "Idempotency-Key": idempotency_key,
+            },
+        )
+        assert response_create.status_code == 202, \
+            f"POST should succeed: {response_create.text}"
+
+        exec_id = payload["execution_id"]
+        register_uuid(exec_id)
+
+        # Persist a current node directly (mirrors the worker's update_progress)
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE agent.research_executions "
+                    "SET current_node = %s, node_updated_at = now() "
+                    "WHERE execution_id = %s::uuid",
+                    ("research_planner", exec_id),
+                )
+            conn.commit()
+
+        response_get = client.get(
+            f"/v1/research-executions/{exec_id}",
+            headers={"Authorization": "Bearer test-service-token-2026"},
+        )
+        assert response_get.status_code == 200, \
+            f"GET should return 200, got {response_get.status_code}: {response_get.text}"
+
+        body = response_get.json()
+        assert "progress" in body, f"GET response must include progress: {body}"
+        assert body["progress"]["current_node"] == "research_planner", \
+            f"progress.current_node mismatch: {body['progress']}"
+        assert body["progress"]["node_updated_at"] is not None, \
+            f"progress.node_updated_at should be set: {body['progress']}"
+
 
 # ==============================================================================
 # GREEN Phase: DELETE cancellation - 202 for non-terminal state
