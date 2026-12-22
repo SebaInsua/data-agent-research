@@ -67,6 +67,18 @@ def test_executor_graph_invalid_brief_fails():
     assert any("brief" in error.lower() for error in result["errors"])
 
 
+@patch("app.nodes.executor.content_generator.call_executor_model", return_value="Anexo con R-28 y R-01")
+@patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Anexos"]}')
+def test_graph_flags_recipe_ids_outside_promised_count(_planner, _generator):
+    """S2/T2: a 25-recipe promise with R-28 cited in content surfaces as a warning."""
+    graph = build_executor_graph()
+    result = graph.invoke({"executor_id": "ex-warn", "brief": BRIEF}, config=CONFIG)
+
+    assert result["status"] == "succeeded"
+    warnings = result["product"]["warnings"]
+    assert any("R-28" in w for w in warnings)
+
+
 @patch("app.nodes.executor.content_generator.call_executor_model", side_effect=ServiceUnavailableError("down"))
 @patch("app.nodes.executor.product_planner.call_executor_model", side_effect=ServiceUnavailableError("down"))
 def test_executor_graph_llm_unavailable_degrades_to_failed(_planner, _generator):

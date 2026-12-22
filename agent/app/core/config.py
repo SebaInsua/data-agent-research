@@ -19,11 +19,19 @@ class Settings(BaseSettings):
     EXECUTOR_LLM_BASE_URL: str = "http://127.0.0.1:8080/v1"
     EXECUTOR_LLM_API_KEY: str | None = None
     EXECUTOR_LLM_MODEL: str = "qwen4-35b-a3b-gsq-rco-iq3_xxs"
-    # Timeout (segundos) de cada llamada al modelo del ejecutor. Las secciones lentas de
-    # Strata pueden superarlo; es configurable para poder ajustarlo sin tocar codigo.
-    EXECUTOR_LLM_TIMEOUT_SECONDS: int = 300
-    # Cuantas secciones redacta en paralelo el generador de contenido (Strata paraleliza).
-    EXECUTOR_CONTENT_CONCURRENCY: int = 6
+    # Timeout (segundos) de cada llamada al modelo del ejecutor. Strata puede tardar
+    # ~250s bajo carga en secciones largas; 600s da margen para que no expire
+    # (odd/tasks/executor-quality-hardening.md S1/T1, antes 300s).
+    EXECUTOR_LLM_TIMEOUT_SECONDS: int = 600
+    # Cuantas secciones redacta en paralelo el generador de contenido. Paralelismo alto
+    # contra una sola instancia Strata causa contencion y timeouts (job 2daa4c6f: 4 de 10
+    # secciones fallaron con concurrency 6); se mantiene bajo (antes 6).
+    EXECUTOR_CONTENT_CONCURRENCY: int = 2
+    # Retry por seccion con backoff exponencial: un timeout transitorio de Strata no debe
+    # descartar una seccion del outline (odd/tasks/executor-quality-hardening.md S1/T1).
+    EXECUTOR_CONTENT_MAX_ATTEMPTS: int = 3
+    # Base del backoff (segundos); el delay del intento n es base * 2**(n-1).
+    EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS: float = 2.0
     # Maximo de secciones del outline. Cada seccion cuesta ~85s en Strata (hasta ~250s
     # bajo carga); sin tope, un outline de 18-23 secciones no entra en el deadline de 15 min.
     EXECUTOR_MAX_OUTLINE_SECTIONS: int = 10
