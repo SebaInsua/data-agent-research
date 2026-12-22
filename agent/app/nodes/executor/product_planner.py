@@ -37,6 +37,23 @@ def _fallback_outline(brief):
     ]
 
 
+_ALLOWED_TITLE_CHARS = set(
+    "abcdefghijklmnopqrstuvwxyz"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "0123456789"
+    "áéíóúüñÁÉÍÓÚÜÑ"
+    " :;,.()/%&+-?!¡¿#\t"
+    "'\""
+)
+
+
+def _sanitize_title(title):
+    """Drop characters the model sometimes emits outside Latin/Spanish (e.g. Cyrillic or
+    CJK tokens) and collapse whitespace, so artifact titles stay readable."""
+    cleaned = "".join(ch for ch in str(title) if ch in _ALLOWED_TITLE_CHARS)
+    return " ".join(cleaned.split())
+
+
 def _propose_outline(brief):
     """Ask the model for an outline; degrade to a brief-derived outline honestly."""
     max_sections = max(1, get_settings().EXECUTOR_MAX_OUTLINE_SECTIONS)
@@ -53,10 +70,10 @@ def _propose_outline(brief):
         data = json.loads(raw)
         outline = data.get("outline")
         if isinstance(outline, list) and outline:
-            return [str(item) for item in outline][:max_sections], "llm"
+            return [_sanitize_title(item) for item in outline][:max_sections], "llm"
     except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
         pass
-    return _fallback_outline(brief)[:max_sections], "derived"
+    return [_sanitize_title(item) for item in _fallback_outline(brief)][:max_sections], "derived"
 
 
 def product_planner(state: ExecutorState) -> dict:
