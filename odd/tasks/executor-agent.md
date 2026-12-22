@@ -20,7 +20,7 @@ S6 (diseño aprobado por usuario): el backend orquesta (el frontend no habla dir
 
 ## Contrato del ejecutor (diseño cerrado)
 
-- **Entrada:** `executor_brief` (campos de `agent/app/services/research/executor_brief.py`: `concept`, `audience`, `objective`, `sellability`, `price_band`, `competition`, `demand_signals`, `audience_channel`, `differentiation`, `mvp_scope`, `success_criteria`, `provenance`, `warnings`) + envelope (`contract_version`, `job_id`, `attempt_id`, `execution_id`, `deadline_at`) + header `Idempotency-Key`.
+- **Entrada:** `brief` (el executor brief que el backend despacha bajo esta clave; campos de `agent/app/services/research/executor_brief.py`: `concept`, `audience`, `objective`, `sellability`, `price_band`, `competition`, `demand_signals`, `audience_channel`, `differentiation`, `mvp_scope`, `success_criteria`, `provenance`, `warnings`) + envelope (`contract_version`, `job_id`, `attempt_id`, `execution_id`, `deadline_at`) + header `Idempotency-Key`.
 - **Salida:** artefacto de producto inmutable `{ spec, content, metadata, provenance }` donde `content` son las secciones/capítulos redactados (Nivel 2). Estado `queued → running → succeeded/failed` (espejo de research).
 - **Modelo:** cliente OpenAI-compatible hacia Strata (`{EXECUTOR_LLM_BASE_URL}/chat/completions`, `Authorization: Bearer {EXECUTOR_LLM_API_KEY}`).
 

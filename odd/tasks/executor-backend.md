@@ -20,7 +20,7 @@ S6 (heredado de F1 S6, diseño aprobado): el backend orquesta (el frontend NO ha
 
 ## Contrato backend → agent (F1 ya lo define)
 
-- **Submit:** `POST {DATA_AGENT_URL}/v1/executor-executions` con header `Authorization: Bearer {DATA_AGENT_SERVICE_BEARER_TOKEN}` + `Idempotency-Key` (= execution UUID) + body con `executor_brief` + envelope (`contract_version`, `job_id`, `attempt_id`, `execution_id`, `deadline_at`). Respuesta esperada **202 + `Location: /v1/executor-executions/{execution_id}`**.
+- **Submit:** `POST {DATA_AGENT_URL}/v1/executor-executions` con header `Authorization: Bearer {DATA_AGENT_SERVICE_BEARER_TOKEN}` + `Idempotency-Key` (= execution UUID) + body con `brief` (el executor brief, con `concept`/`mvp_scope` en top-level) + envelope (`contract_version`, `job_id`, `attempt_id`, `execution_id`, `deadline_at`). Respuesta esperada **202 + `Location: /v1/executor-executions/{execution_id}`**. *(Fix: el agent lee la clave `brief`, no `executor_brief`; commit `0fb51d3`.)*
 - **Poll:** `GET {DATA_AGENT_URL}/v1/executor-executions/{execution_id}` con Bearer. Estados `queued/running/succeeded/failed/cancelled`.
 - **Auth:** `DATA_AGENT_SERVICE_BEARER_TOKEN` (SecretStr, `backend/app/core/config.py`); `ensure_service_auth_configured()` lanza `DataAgentConfigurationError` → 503 si falta.
 - **Timeouts de transporte:** espejar los de research (connect 3 / pool 3 / read 5 / write 5); el poll del agent puede tardar (el ejecutor corre ~6–10 min), así que el GET de poll no usa `raise_for_status` y tolera no-200.
