@@ -14,6 +14,31 @@ from app.schemas.research_job import (
 )
 
 
+def test_status_response_progress_optional_passthrough():
+    """F6 T3: ResearchJobStatusResponse exposes an optional progress passthrough."""
+    from datetime import datetime, timezone
+
+    from app.schemas.research_job import ResearchJobStatusResponse
+
+    now = datetime.now(timezone.utc)
+    base = {
+        "job_id": uuid4(),
+        "conversation_id": uuid4(),
+        "request_json": {"market": "fintech"},
+        "status": "researching",
+        "created_at": now,
+        "updated_at": now,
+    }
+    default = ResearchJobStatusResponse(**base)
+    assert default.progress is None
+
+    forwarded = ResearchJobStatusResponse(
+        **base,
+        progress={"current_node": "research_planner", "node_updated_at": "2026-12-18T00:01:00Z"},
+    )
+    assert forwarded.progress == {"current_node": "research_planner", "node_updated_at": "2026-12-18T00:01:00Z"}
+
+
 def test_researching_to_cancelled_transition_allowed():
     """F5 T1: a user-initiated cancel must allow researching -> cancelled."""
     _validate_valid_transition("researching", "cancelled", "job")

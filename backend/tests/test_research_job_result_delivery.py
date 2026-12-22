@@ -74,7 +74,7 @@ def _artifact(job_id, attempt_id, version=1, report=None, **extra):
     }
 
 
-def _agent_response(state, execution_id, result=None, error=None, contract_version="1.0"):
+def _agent_response(state, execution_id, result=None, error=None, contract_version="1.0", progress=None):
     body = {
         "contract_version": contract_version,
         "execution_id": str(execution_id),
@@ -88,6 +88,8 @@ def _agent_response(state, execution_id, result=None, error=None, contract_versi
         body["result"] = result
     if error is not None:
         body["error"] = error
+    if progress is not None:
+        body["progress"] = progress
     return httpx.Response(200, json=body)
 
 
@@ -640,6 +642,59 @@ class TestGetResearchJobRoute:
             assert response.status_code == 404
             sync.assert_not_called()
             assert client.calls == []
+        finally:
+            route_client.app.dependency_overrides.clear()
+            route_client.app.state.data_agent_client = None
+
+    def test_owner_gets_live_progress_passthrough(self, route_client, current_user):
+        from app.api.routes import research_jobs
+
+        job = _job(status="researching")
+        attempt = _attempt(status="running", job_id=job["id"])
+        client = FakeAgentClient(
+            response=_agent_response(
+                "running",
+                attempt["agent_research_id"],
+                progress={"current_node": "research_planner", "node_updated_at": "2026-12-18T00:01:00Z"},
+            )
+        )
+        route_client.app.state.data_agent_client = client
+        _override_auth(route_client, current_user)
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job),
+                patch.object(research_jobs, "get_conversation", return_value={"id": job["conversation_id"], "user_id": current_user["id"]}),
+                patch.object(research_jobs, "sync_research_job_with_agent", return_value=job),
+                patch.object(research_jobs, "get_research_job_result", return_value={"job": job, "attempts": [attempt], "result": None}),
+            ):
+                response = route_client.get(f"/research-jobs/{job['id']}")
+
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["progress"] == {"current_node": "research_planner", "node_updated_at": "2026-12-18T00:01:00Z"}
+        finally:
+            route_client.app.dependency_overrides.clear()
+            route_client.app.state.data_agent_client = None
+
+    def test_owner_gets_null_progress_when_agent_has_no_progress(self, route_client, current_user):
+        from app.api.routes import research_jobs
+
+        job = _job(status="researching")
+        attempt = _attempt(status="running", job_id=job["id"])
+        client = FakeAgentClient(response=_agent_response("running", attempt["agent_research_id"]))
+        route_client.app.state.data_agent_client = client
+        _override_auth(route_client, current_user)
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job),
+                patch.object(research_jobs, "get_conversation", return_value={"id": job["conversation_id"], "user_id": current_user["id"]}),
+                patch.object(research_jobs, "sync_research_job_with_agent", return_value=job),
+                patch.object(research_jobs, "get_research_job_result", return_value={"job": job, "attempts": [attempt], "result": None}),
+            ):
+                response = route_client.get(f"/research-jobs/{job['id']}")
+
+            assert response.status_code == 200, response.text
+            assert response.json()["progress"] is None
         finally:
             route_client.app.dependency_overrides.clear()
             route_client.app.state.data_agent_client = None

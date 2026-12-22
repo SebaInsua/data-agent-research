@@ -333,6 +333,14 @@ class ResearchJobStatusResponse(BaseModel):
     updated_at: datetime
     attempts: list[ResearchJobAttemptResponse] = Field(default_factory=list)
     result: ResearchArtifactVersionResponse | None = None
+    progress: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "Live Agent progress passthrough (F6 T3): the current research graph node and "
+            "when it last changed. None when the Agent does not report it (older Agent or "
+            "migration 006 not applied)."
+        ),
+    )
 
 
 class ResearchCandidateResponse(BaseModel):

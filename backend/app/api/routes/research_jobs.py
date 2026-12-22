@@ -267,6 +267,45 @@ def _map_artifact(artifact: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _fetch_agent_progress(
+    data_agent_client: Any,
+    attempts: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Best-effort passthrough of the live execution's Agent progress (F6 T3).
+
+    The Agent persists the current research graph node per execution (migration 006)
+    and exposes it on ``GET /v1/research-executions/{id}``. The backend keeps no copy,
+    so this reads it from the Agent for the latest attempt's execution and forwards it
+    unchanged. Returns ``None`` whenever progress is unavailable (no Agent client, no
+    attempt with an execution id, non-200 response, or a body without progress), so the
+    status endpoint never fails because progress is missing.
+    """
+    if data_agent_client is None or not attempts:
+        return None
+    latest = None
+    for attempt in attempts:
+        if not attempt.get("agent_research_id"):
+            continue
+        if latest is None or attempt.get("attempt_no", 0) >= latest.get("attempt_no", 0):
+            latest = attempt
+    if latest is None:
+        return None
+    try:
+        response = data_agent_client.get_research_execution(latest["agent_research_id"])
+    except Exception:
+        return None
+    if getattr(response, "status_code", None) != 200:
+        return None
+    try:
+        body = response.json()
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
+    progress = body.get("progress")
+    return progress if isinstance(progress, dict) else None
+
+
 @router.get("/{job_id}", response_model=ResearchJobStatusResponse)
 def get_research_job(
     job_id: UUID,
@@ -331,6 +370,7 @@ def get_research_job(
         "updated_at": job_row["updated_at"],
         "attempts": [_map_attempt(attempt) for attempt in assembled["attempts"]],
         "result": _map_artifact(assembled["result"]) if assembled["result"] else None,
+        "progress": _fetch_agent_progress(data_agent_client, assembled["attempts"]),
     }
 
 
