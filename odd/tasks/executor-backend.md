@@ -33,7 +33,7 @@ S6 (heredado de F1 S6, diseño aprobado): el backend orquesta (el frontend NO ha
 | T2 | S2,S4 | schemas `backend/app/schemas/executor_job.py` (Pydantic espejando los CHECKs + mapa de transiciones consistente) | 7e4c180 |
 | T3 | S2,S3,S4 | repository `backend/app/repositories/executor_job_repository.py` (create + dispatch CAS + status updates + finalize + decisions) | 1827c7e |
 | T4 | Contrato | client: endpoints executor en `backend/app/services/data_agent_client.py` (`submit_executor_execution` + `get_executor_execution`) | c8a5f96 |
-| T5 | S1,S6 | service `backend/app/services/executor_job_service.py` (dispatch con Idempotency-Key + polling daemon thread, espejando 5s × 240) | — |
+| T5 | S1,S6 | service `backend/app/services/executor_job_service.py` (dispatch con Idempotency-Key + polling daemon thread, espejando 5s × 240) | d0ad3f4 |
 | T6 | S1,S3,S6 | route `backend/app/api/routes/executor_jobs.py` (POST crear + GET estado/result + GET lista + POST/GET decisions) | — |
 | T7 | S1,S6 | wiring `backend/app/main.py` (register router + cliente executor) + regresión del suite backend | — |
 
@@ -51,10 +51,13 @@ Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cie
 
 **L5** (T4 cerrado — client endpoints executor): TDD RED→GREEN. RED: 4 fallos (`AttributeError: submit_executor_execution`/`get_executor_execution`). GREEN: 9 passed (5 research + 4 executor). `submit_executor_execution` (POST `/v1/executor-executions`, Bearer + Idempotency-Key, `raise_for_status`) y `get_executor_execution` (GET poll, sin `raise_for_status`). Espeja la política de transporte research exacta (connect 3.0 / pool 2.0 / read 5.0 / write 5.0; el Contrato del doc decía pool 3 pero el código real de research es pool 2.0 — se espeja el código). Regression backend: 365 passed. RDD assess (baseRef `d8b831f`): risk medium, reviewDue false (under_budget). Commit `c8a5f96` (2 files, +114).
 
+**L6** (T5 cerrado — service executor_job_service): TDD RED→GREEN. RED: `ImportError: cannot import name 'executor_job_service'`. GREEN: 21 passed (dispatch accepted/rejected/unknown + digest canónico + ownership 404 + client None → DataAgentConfigurationError + sync 404/410/no-200 + succeeded/warnings/sin-result/failed + contract mismatch no-muta + non-syncable + transporte error + polling terminal/max_polls + thread daemon). Decisiones espejando research adaptadas al ejecutor: estado `executing` (sin `needs_clarification`); columna de attempt `agent_execution_id`; `report_status` derivado honestamente de `warnings`/`errors` del producto (`completed`/`completed_with_warnings`, pues el product del agent no trae status); accepted 202 exige echo de identidad (`job_id`/`attempt_id`/`execution_id`) + `state in {queued, running}` + `Location /v1/executor-executions/{id}`. Polling daemon thread 5.0s × 240 (~20 min > deadline de 15 min). Contrato verificado contra la ruta del agent (POST 202 ecoa job_id/attempt_id/execution_id + `state: queued`; GET trae contract_version/execution_id/state/result/error.code). Regression backend: 386 passed in 35.65s. RDD assess (baseRef `ae21088`): risk medium, reviewDue false (under_budget). Commit `d0ad3f4` (2 files, +886).
+
 ## Slice boundary
 
 - **F2 slice 1 (T1):** commit `4748056` — migración 006 + test de contrato SQL estático (410 líneas autoría).
 - **F2 slice 2 (T2):** commit `7e4c180` — schemas executor_job + test de validación (652 líneas autoría).
 - **F2 slice 3 (T3):** commit `1827c7e` — repository executor_job_repository + test de fakes (1654 líneas autoría).
 - **F2 slice 4 (T4):** commit `c8a5f96` — client endpoints executor (114 líneas autoría).
-- **Boundary acumulado de rama:** 4916 líneas autoría en 19 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
+- **F2 slice 5 (T5):** commit `d0ad3f4` — service executor_job_service + test de dispatch (886 líneas autoría; slice >400 = código + tests de una misma unidad de comportamiento, se mantienen juntos).
+- **Boundary acumulado de rama:** 5805 líneas autoría en 21 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
