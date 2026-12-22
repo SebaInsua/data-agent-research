@@ -37,7 +37,9 @@ def call_executor_model(
         payload["response_format"] = response_format
 
     try:
-        response = requests.post(url, json=payload, headers=headers, timeout=120)
+        response = requests.post(
+            url, json=payload, headers=headers, timeout=settings.EXECUTOR_LLM_TIMEOUT_SECONDS
+        )
         response.raise_for_status()
         data = response.json()
     except requests.exceptions.Timeout as exc:

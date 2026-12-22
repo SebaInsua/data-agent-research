@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     EXECUTOR_LLM_BASE_URL: str = "http://127.0.0.1:8080/v1"
     EXECUTOR_LLM_API_KEY: str | None = None
     EXECUTOR_LLM_MODEL: str = "qwen4-35b-a3b-gsq-rco-iq3_xxs"
+    # Timeout (segundos) de cada llamada al modelo del ejecutor. Las secciones lentas de
+    # Strata pueden superarlo; es configurable para poder ajustarlo sin tocar codigo.
+    EXECUTOR_LLM_TIMEOUT_SECONDS: int = 300
+    # Cuantas secciones redacta en paralelo el generador de contenido (Strata paraleliza).
+    EXECUTOR_CONTENT_CONCURRENCY: int = 6
 
     DATABASE_URL: str | None = None
     TAVILY_API_KEY: str | None = None

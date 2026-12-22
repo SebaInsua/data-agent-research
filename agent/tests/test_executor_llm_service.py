@@ -14,6 +14,7 @@ def _settings(api_key="test-key"):
         EXECUTOR_LLM_BASE_URL="http://127.0.0.1:8080/v1",
         EXECUTOR_LLM_API_KEY=api_key,
         EXECUTOR_LLM_MODEL="qwen4-35b-a3b-gsq-rco-iq3_xxs",
+        EXECUTOR_LLM_TIMEOUT_SECONDS=300,
     )
 
 
@@ -40,6 +41,19 @@ def test_builds_openai_request_and_returns_content(mock_post, _get_settings):
 def test_missing_api_key_raises_unavailable(_get_settings):
     with pytest.raises(ServiceUnavailableError):
         call_executor_model([{"role": "user", "content": "ping"}])
+
+
+@patch.object(executor_llm_service, "get_settings", return_value=_settings())
+@patch("app.services.executor_llm_service.requests.post")
+def test_uses_configured_timeout(mock_post, _get_settings):
+    mock_post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "hola"}}]
+    }
+
+    call_executor_model([{"role": "user", "content": "ping"}])
+
+    _args, kwargs = mock_post.call_args
+    assert kwargs["timeout"] == 300
 
 
 @patch.object(executor_llm_service, "get_settings", return_value=_settings())
