@@ -1335,3 +1335,406 @@
     font-size: 12px;
   }
 }
+
+/* ===== Executor drawer (F3 · dirección 01 panel lateral) ===== */
+.executor-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 71;
+  width: min(460px, 100vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.executor-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.executor-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.executor-badge::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.executor-badge-submitted::before,
+.executor-badge-executing::before,
+.executor-badge-reconciliation_required::before {
+  background: var(--accent);
+  animation: badge-pulse 1.6s ease-in-out infinite;
+}
+
+.executor-badge-review_required::before,
+.executor-badge-approved::before {
+  background: var(--accent);
+}
+
+.executor-badge-rejected::before,
+.executor-badge-failed::before,
+.executor-badge-cancelled::before {
+  background: var(--danger);
+}
+
+.executor-job-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.executor-card {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.executor-card h4 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.executor-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.executor-chip {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.executor-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.executor-progress-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.executor-progress-note {
+  flex-basis: 100%;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+/* --- Artifact --- */
+.executor-artifact {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.executor-artifact-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.executor-report-status {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.executor-report-status-completed_with_warnings {
+  background: rgba(250, 204, 21, 0.14);
+  color: #facc15;
+}
+
+.executor-artifact-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.executor-artifact-audience {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.executor-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.executor-section {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.executor-section-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.executor-section-empty {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.executor-error-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.executor-error-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.executor-error-note {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.executor-warning-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid rgba(250, 204, 21, 0.4);
+  border-radius: var(--radius);
+  background: rgba(250, 204, 21, 0.08);
+  color: #facc15;
+  font-size: 13px;
+}
+
+.executor-artifact-empty {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.executor-artifact-meta {
+  margin: 0;
+  color: var(--text-faint);
+}
+
+/* --- Gate 2 --- */
+.executor-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.executor-version {
+  color: var(--text-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.executor-gate label {
+  display: grid;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.executor-gate input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.executor-gate input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.executor-gate-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.executor-btn {
+  flex: 1;
+  min-height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.executor-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.executor-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.executor-btn-primary {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.executor-btn-primary:hover:not(:disabled) {
+  background: var(--accent);
+  color: #08110b;
+}
+
+.executor-btn-danger {
+  border-color: rgba(248, 113, 113, 0.5);
+  color: var(--danger);
+}
+
+.executor-btn-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+.executor-decided {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 13px;
+}
+
+.executor-decided-approved {
+  border-color: var(--accent-strong);
+  color: var(--accent);
+}
+
+.executor-decided-rejected,
+.executor-decided-failed {
+  border-color: rgba(248, 113, 113, 0.5);
+  color: var(--danger);
+}
+
+/* --- Brief form --- */
+.executor-form {
+  display: grid;
+  gap: 12px;
+}
+
+.executor-form label {
+  display: grid;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.executor-form input,
+.executor-form textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.executor-form textarea {
+  resize: vertical;
+}
+
+.executor-form input:focus-visible,
+.executor-form textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.executor-form > button {
+  min-height: 42px;
+  justify-self: start;
+  padding: 10px 16px;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #08110b;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.executor-form > button:hover:not(:disabled) {
+  background: var(--accent-strong);
+  color: var(--text);
+}
+
+.executor-form > button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.executor-hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1.5;
+}

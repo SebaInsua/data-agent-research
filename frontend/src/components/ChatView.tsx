@@ -3,6 +3,8 @@ import type { ChangeEvent } from 'react'
 import type { JobResult, Message, UploadedFile } from '../types'
 import type { ResearchJobPollResult, ResearchJobStatusResponse } from '../research-job'
 import { TERMINAL_STATUSES } from '../research-job'
+import type { ExecutorJobPollResult } from '../executor-job'
+import { isExecutorLiveStatus } from '../executor-job'
 import { renderMarkdown } from '../markdown'
 import { ResearchReportView } from '../research-report'
 import { ResearchProgress } from './ResearchProgress'
@@ -26,6 +28,9 @@ export interface ChatViewProps {
   activeResearchJobId: string | null
   researchJobStatus: ResearchJobPollResult | null
   researchPollError: string | null
+  activeExecutorJobId: string | null
+  executorJobStatus: ExecutorJobPollResult | null
+  executorPollError: string | null
   backendOnline: boolean
   input: string
   selectedFiles: UploadedFile[]
@@ -36,6 +41,7 @@ export interface ChatViewProps {
   onRemoveFile(fileId: string): void
   onDeepen(job: ResearchJobStatusResponse): void
   onOpenResearch(): void
+  onOpenExecutor(): void
   onExport(): void
   onToggleSidebar(): void
 }
@@ -70,6 +76,9 @@ export function ChatView(props: ChatViewProps) {
           </button>
           <button type="button" className="header-button accent" onClick={props.onOpenResearch}>
             Investigación
+          </button>
+          <button type="button" className="header-button" onClick={props.onOpenExecutor}>
+            Ejecutor
           </button>
         </div>
       </header>
@@ -149,6 +158,48 @@ export function ChatView(props: ChatViewProps) {
             <div className="message assistant">
               <div className="message-role">{ASSISTANT_LABEL}</div>
               <div className="message-content loading-text">Investigación en curso…</div>
+            </div>
+          )
+        ) : null}
+
+        {props.executorPollError ? (
+          <div className="message assistant">
+            <div className="message-role">{ASSISTANT_LABEL}</div>
+            <div className="message-content">
+              El ejecutor no pudo completarse.<br />
+              <small className="error">{props.executorPollError}</small>
+            </div>
+          </div>
+        ) : props.activeExecutorJobId && props.executorJobStatus ? (
+          props.executorJobStatus.status === 'review_required' ? (
+            <div className="message assistant">
+              <div className="message-role">{ASSISTANT_LABEL}</div>
+              <div className="message-content">
+                El artefacto está listo para tu revisión.
+                <button type="button" className="deepen-button" onClick={props.onOpenExecutor}>
+                  Revisar artefacto
+                </button>
+              </div>
+            </div>
+          ) : props.executorJobStatus.status === 'approved' ? (
+            <div className="message assistant">
+              <div className="message-role">{ASSISTANT_LABEL}</div>
+              <div className="message-content">Artefacto aprobado.</div>
+            </div>
+          ) : props.executorJobStatus.status === 'rejected' ? (
+            <div className="message assistant">
+              <div className="message-role">{ASSISTANT_LABEL}</div>
+              <div className="message-content">Artefacto rechazado.</div>
+            </div>
+          ) : isExecutorLiveStatus(props.executorJobStatus.status) ? (
+            <div className="message assistant">
+              <div className="message-role">{ASSISTANT_LABEL}</div>
+              <div className="message-content loading-text">El ejecutor está generando el artefacto…</div>
+            </div>
+          ) : (
+            <div className="message assistant">
+              <div className="message-role">{ASSISTANT_LABEL}</div>
+              <div className="message-content">El ejecutor no pudo completar el trabajo (estado: {props.executorJobStatus.status}).</div>
             </div>
           )
         ) : null}

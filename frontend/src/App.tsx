@@ -14,10 +14,18 @@ import type {
 } from './types'
 import type { ResearchJobPollResult, ResearchJobStatusResponse } from './research-job'
 import { pollResearchJobStatus, TERMINAL_STATUSES } from './research-job'
+import type { ExecutorBriefForm, ExecutorJobPollResult } from './executor-job'
+import {
+  EMPTY_EXECUTOR_BRIEF_FORM,
+  EXECUTOR_TERMINAL_STATUSES,
+  buildExecutorBrief,
+  pollExecutorJobStatus,
+} from './executor-job'
 import { exportConversationAsMarkdown } from './export'
 import { Sidebar } from './components/Sidebar'
 import type { ResearchType } from './components/ResearchDrawer'
 import { ResearchDrawer } from './components/ResearchDrawer'
+import { ExecutorDrawer } from './components/ExecutorDrawer'
 import { ChatView } from './components/ChatView'
 
 // Storage key kept from the previous build so existing sessions survive the redesign.
@@ -62,6 +70,19 @@ function App() {
   // used to drive the sidebar badge for conversations with an active job.
   const researchJobsRef = useRef<Map<string, string>>(new Map())
 
+  // Executor state (F3): mirrors the research block. The executor drawer is the
+  // executor's home (brief form -> live job view -> gate-2 decision).
+  const [executorDrawerOpen, setExecutorDrawerOpen] = useState(false)
+  const [activeExecutorJobId, setActiveExecutorJobId] = useState<string | null>(null)
+  const [executorJobStatus, setExecutorJobStatus] = useState<ExecutorJobPollResult | null>(null)
+  const [executorPollError, setExecutorPollError] = useState<string | null>(null)
+  const [executorBriefForm, setExecutorBriefForm] = useState<ExecutorBriefForm>(EMPTY_EXECUTOR_BRIEF_FORM)
+  const [deciding, setDeciding] = useState(false)
+  const [decideComment, setDecideComment] = useState('')
+  // Local map of executor jobs this client knows about (job id → conversation id),
+  // used to drive the sidebar badge for conversations with an active executor job.
+  const executorJobsRef = useRef<Map<string, string>>(new Map())
+
   async function api(path: string, options: RequestInit = {}) {
     const headers = new Headers(options.headers)
     if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -87,6 +108,9 @@ function App() {
     setConversationId(null); setPendingJob(null); setLatestJob(null)
     setBadgeConversations(new Set()); researchJobsRef.current.clear()
     clearResearchState()
+    executorJobsRef.current.clear()
+    clearExecutorState()
+    setExecutorBriefForm(EMPTY_EXECUTOR_BRIEF_FORM)
   }
 
   function clearChatState() {
@@ -95,6 +119,10 @@ function App() {
 
   function clearResearchState() {
     setActiveResearchJobId(null); setResearchJobStatus(null); setResearchPollError(null); setPreviousResearchJobId(null)
+  }
+
+  function clearExecutorState() {
+    setActiveExecutorJobId(null); setExecutorJobStatus(null); setExecutorPollError(null); setDecideComment(''); setDeciding(false)
   }
 
   async function authenticate(event: FormEvent) {
@@ -139,11 +167,14 @@ function App() {
     setConversationId(id); clearChatState(); setLoadingHistory(true)
     setMobileNavOpen(false)
     clearResearchState()
+    clearExecutorState()
+    setExecutorBriefForm(EMPTY_EXECUTOR_BRIEF_FORM)
     try {
       const response = await api(`/conversations/${id}/messages`)
       const data: ConversationDetail = await response.json()
       setMessages(data.messages.map(message => ({ id: message.id, role: message.role === 'user' ? 'user' : 'assistant', content: message.content })))
       await restoreLatestResearch(id)
+      await restoreLatestExecutor(id)
     } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo recuperar el historial.') }
     finally { setLoadingHistory(false) }
   }
@@ -162,6 +193,27 @@ function App() {
           else next.delete(targetConversationId)
           return next
         })
+      }
+    } catch { /* Re-display is best-effort: the conversation stays usable without it. */ }
+  }
+
+  function isExecutorTerminalStatus(status: string): boolean {
+    return (EXECUTOR_TERMINAL_STATUSES as readonly string[]).includes(status)
+  }
+
+  async function restoreLatestExecutor(targetConversationId: string) {
+    try {
+      const response = await api(`/executor-jobs?conversation_id=${targetConversationId}`)
+      const jobs = await response.json()
+      if (Array.isArray(jobs) && jobs.length > 0) {
+        setActiveExecutorJobId(jobs[0].job_id)
+        executorJobsRef.current.set(jobs[0].job_id, targetConversationId)
+        // Additive badge: only flag a running executor job; never clear one the
+        // research flow may still own for the same conversation.
+        const running = !(EXECUTOR_TERMINAL_STATUSES as readonly string[]).includes(jobs[0].status)
+        if (running) {
+          setBadgeConversations(previous => new Set(previous).add(targetConversationId))
+        }
       }
     } catch { /* Re-display is best-effort: the conversation stays usable without it. */ }
   }
@@ -235,6 +287,48 @@ function App() {
     // abort and restart polling on every keystroke. Key on the job id only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeResearchJobId])
+
+  useEffect(() => {
+    if (!activeExecutorJobId) return
+    const jobId = activeExecutorJobId
+
+    const controller = new AbortController()
+
+    async function startPolling() {
+      try {
+        const result = await pollExecutorJobStatus(
+          jobId,
+          // Pass the abort signal through so an in-flight fetch is cancelled on abort.
+          (id: string, signal?: AbortSignal) => api(`/executor-jobs/${id}`, { signal }),
+          { signal: controller.signal }
+        )
+        // Never let a stale poll land after the controller aborted.
+        if (controller.signal.aborted) return
+        setExecutorJobStatus(result)
+        if (isExecutorTerminalStatus(result.status)) {
+          const conversationIdOfJob = executorJobsRef.current.get(jobId)
+          if (conversationIdOfJob) {
+            setBadgeConversations(previous => {
+              const next = new Set(previous)
+              next.delete(conversationIdOfJob)
+              return next
+            })
+          }
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return
+        if (err instanceof Error && err.message !== 'polling aborted') {
+          setExecutorPollError(err.message)
+        }
+      }
+    }
+
+    startPolling()
+
+    return () => controller.abort()
+    // api/isExecutorTerminalStatus are recreated each render; key on the job id only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeExecutorJobId])
 
   async function uploadFiles(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? [])
@@ -344,6 +438,66 @@ function App() {
     } finally { setLoading(false) }
   }
 
+  function onExecutorBriefChange(field: keyof ExecutorBriefForm, value: string) {
+    setExecutorBriefForm(previous => ({ ...previous, [field]: value }))
+  }
+
+  async function submitExecutor(event?: FormEvent) {
+    event?.preventDefault()
+    const titleStem = executorBriefForm.titleStem.trim()
+    if (!titleStem) { setError('Por favor completá el título del producto.'); return }
+    setLoading(true); setError('')
+    try {
+      let targetConversationId = conversationId
+      if (!targetConversationId) {
+        targetConversationId = await createConversation(`Ejecutor: ${titleStem}`)
+        setConversationId(targetConversationId)
+      }
+      const response = await api('/executor-jobs', {
+        method: 'POST',
+        body: JSON.stringify({
+          conversation_id: targetConversationId,
+          executor_brief: buildExecutorBrief(executorBriefForm),
+        }),
+      })
+      const data = await response.json()
+      // Clear the form only once the submission succeeded; on failure the user's
+      // input must survive so they can retry.
+      setExecutorBriefForm(EMPTY_EXECUTOR_BRIEF_FORM)
+      setExecutorJobStatus(null); setExecutorPollError(null); setDecideComment('')
+      setActiveExecutorJobId(data.job_id)
+      executorJobsRef.current.set(data.job_id, targetConversationId)
+      setBadgeConversations(previous => new Set(previous).add(targetConversationId))
+      setExecutorDrawerOpen(false)
+      await loadConversations().catch(() => {})
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar el trabajo del ejecutor.')
+    } finally { setLoading(false) }
+  }
+
+  async function submitExecutorDecision(decision: 'approved' | 'rejected') {
+    const jobId = activeExecutorJobId
+    const artifactId = executorJobStatus?.result?.artifact_id
+    if (!jobId || !artifactId || deciding) return
+    setDeciding(true); setError('')
+    try {
+      await api(`/executor-jobs/${jobId}/decisions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          artifact_version_id: artifactId,
+          decision,
+          comment: decideComment.trim() || null,
+        }),
+      })
+      // Refresh so the panel reflects the new state (approved/rejected).
+      const response = await api(`/executor-jobs/${jobId}`)
+      setExecutorJobStatus(await response.json())
+      setDecideComment('')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar la decisión.')
+    } finally { setDeciding(false) }
+  }
+
   function createConversation(title: string): Promise<string> {
     return api('/conversations', { method: 'POST', body: JSON.stringify({ title }) }).then(r => r.json()).then(d => d.id)
   }
@@ -367,9 +521,11 @@ function App() {
   function newConversation() {
     if (loading || loadingHistory) return
     setConversationId(null); clearChatState(); setMobileNavOpen(false)
-    // Clear research state too, mirroring selectConversation: an active job
-    // would otherwise keep polling and leave its status panel on the fresh chat.
+    // Clear research and executor state too, mirroring selectConversation: an active
+    // job would otherwise keep polling and leave its status panel on the fresh chat.
     clearResearchState()
+    clearExecutorState()
+    setExecutorBriefForm(EMPTY_EXECUTOR_BRIEF_FORM)
   }
 
   function toggleSidebar() {
@@ -430,7 +586,7 @@ function App() {
   async function handleDeleteConversation(id: string) {
     try {
       await api(`/conversations/${id}`, { method: 'DELETE' })
-      if (conversationId === id) { setConversationId(null); clearChatState(); clearResearchState() }
+      if (conversationId === id) { setConversationId(null); clearChatState(); clearResearchState(); clearExecutorState() }
       await loadConversations()
       if (trashOpen) await loadTrash()
     } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo eliminar la conversación.') }
@@ -446,7 +602,7 @@ function App() {
   async function handlePermanentDeleteConversation(id: string) {
     try {
       await api(`/conversations/${id}/permanent`, { method: 'DELETE' })
-      if (conversationId === id) { setConversationId(null); clearChatState(); clearResearchState() }
+      if (conversationId === id) { setConversationId(null); clearChatState(); clearResearchState(); clearExecutorState() }
       await loadTrash()
     } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo eliminar la conversación definitivamente.') }
   }
@@ -518,6 +674,9 @@ function App() {
         activeResearchJobId={activeResearchJobId}
         researchJobStatus={researchJobStatus}
         researchPollError={researchPollError}
+        activeExecutorJobId={activeExecutorJobId}
+        executorJobStatus={executorJobStatus}
+        executorPollError={executorPollError}
         backendOnline={backendOnline}
         input={input}
         selectedFiles={selectedFiles}
@@ -528,6 +687,7 @@ function App() {
         onRemoveFile={fileId => setSelectedFiles(items => items.filter(item => item.file_id !== fileId))}
         onDeepen={deepenResearch}
         onOpenResearch={() => setResearchDrawerOpen(true)}
+        onOpenExecutor={() => setExecutorDrawerOpen(true)}
         onExport={exportCurrentConversation}
         onToggleSidebar={toggleSidebar}
       />
@@ -547,6 +707,21 @@ function App() {
         onChangeObjective={setResearchObjective}
         onChangeGeography={setResearchGeography}
         onSubmit={submitResearch}
+      />
+      <ExecutorDrawer
+        open={executorDrawerOpen}
+        loading={loading}
+        brief={executorBriefForm}
+        onBriefChange={onExecutorBriefChange}
+        onSubmitBrief={submitExecutor}
+        activeExecutorJobId={activeExecutorJobId}
+        executorJobStatus={executorJobStatus}
+        executorPollError={executorPollError}
+        deciding={deciding}
+        decideComment={decideComment}
+        onDecideCommentChange={setDecideComment}
+        onDecide={submitExecutorDecision}
+        onClose={() => setExecutorDrawerOpen(false)}
       />
     </div>
   )
