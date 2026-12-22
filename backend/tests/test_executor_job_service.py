@@ -146,7 +146,7 @@ class TestExecutorDispatch:
 
         payload = recorded_payloads[0]
         assert payload["contract_version"] == "1.0"
-        assert payload["executor_brief"] == EXECUTOR_BRIEF
+        assert payload["brief"] == EXECUTOR_BRIEF
         assert payload["job_id"] == str(state["job_id"])
         assert payload["attempt_id"] == str(state["created"]["attempt_id"])
         assert payload["execution_id"]

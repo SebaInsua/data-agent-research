@@ -152,7 +152,9 @@ def create_executor_job_from_initial_request(
         raise DataAgentConfigurationError("Data Agent client is not initialized.")
     data_agent_client.ensure_service_auth_configured()
 
-    request_json = {"executor_brief": executor_brief}
+    # The brief is persisted as-is (top-level concept/mvp_scope) and dispatched
+    # under the Agent's contract key ``brief``.
+    request_json = executor_brief
     job = create_executor_job(
         pool=db_pool,
         job_id=uuid4(),
@@ -170,7 +172,7 @@ def create_executor_job_from_initial_request(
         "attempt_id": str(attempt_id),
         "execution_id": str(execution_id),
         "deadline_at": deadline_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
-        **request_json,
+        "brief": executor_brief,
     }
     request_digest = _canonical_digest(payload)
     create_executor_job_attempt(
