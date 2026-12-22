@@ -30,7 +30,7 @@ S6 (heredado de F1 S6, diseño aprobado): el backend orquesta (el frontend NO ha
 | ID | Linked | Route | Commit |
 |----|--------|-------|--------|
 | T1 | S2,S4,S5 | migración `backend/migrations/006_create_executor_jobs.sql` (4 tablas + triggers de inmutabilidad de artefactos) | 4748056 |
-| T2 | S2,S4 | schemas `backend/app/schemas/executor_job.py` (Pydantic espejando los CHECKs + mapa de transiciones consistente) | — |
+| T2 | S2,S4 | schemas `backend/app/schemas/executor_job.py` (Pydantic espejando los CHECKs + mapa de transiciones consistente) | 7e4c180 |
 | T3 | S2,S3,S4 | repository `backend/app/repositories/executor_job_repository.py` (create + dispatch CAS + status updates + finalize + decisions) | — |
 | T4 | Contrato | client: endpoints executor en `backend/app/services/data_agent_client.py` (`submit_executor_execution` + `get_executor_execution`) | — |
 | T5 | S1,S6 | service `backend/app/services/executor_job_service.py` (dispatch con Idempotency-Key + polling daemon thread, espejando 5s × 240) | — |
@@ -45,7 +45,10 @@ Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cie
 
 **L2** (T1 cerrado — migración 006 + test de contrato): TDD RED→GREEN. RED: 9 fallos (`Migration file missing`). GREEN: 9 passed. Decisiones de schema cerradas con el usuario: enum de status de 8 valores (sin `needs_clarification`; `executing` reemplaza `researching`) y columna de contenido `product_jsonb` (nombre fiel). Commit `4748056` (2 files, +410).
 
+**L3** (T2 cerrado — schemas + mapa de transiciones único): TDD RED→GREEN. RED: `ModuleNotFoundError: app.schemas.executor_job`. GREEN: 28 passed (enums de 8/5/2/2 estados, validadores espejando los CHECKs de 006, `_validate_valid_transition` con `current=None` para creación). Decisión de diseño (no preguntada, concern técnico): el mapa `EXECUTOR_VALID_TRANSITIONS` se define UNA vez en schemas y el repository (T3) lo reutiliza — corrige la deriva de research (schema permitía `failed→prepared` que el repository no). Decisión sobre el brief: llega en el request (`executor_brief` como dict no vacío); su estructura interna es concern del agente (valida `concept`/`mvp_scope`), el backend solo exige objeto JSON no vacío. Regresión backend: 314 passed. Commit `7e4c180` (2 files, +652).
+
 ## Slice boundary
 
 - **F2 slice 1 (T1):** commit `4748056` — migración 006 + test de contrato SQL estático (410 líneas autoría).
-- **Boundary acumulado de rama:** 2439 líneas autoría en 13 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
+- **F2 slice 2 (T2):** commit `7e4c180` — schemas executor_job + test de validación (652 líneas autoría).
+- **Boundary acumulado de rama:** 3142 líneas autoría en 15 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
