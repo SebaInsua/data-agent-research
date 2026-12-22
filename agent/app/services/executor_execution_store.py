@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Generator, Optional
 from unittest.mock import MagicMock
 
+from psycopg.rows import dict_row
+
 from app.services.research_execution_store import (
     ConnectionAdapter,
     StoreDataSource,
