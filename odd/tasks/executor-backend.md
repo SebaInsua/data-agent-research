@@ -34,7 +34,7 @@ S6 (heredado de F1 S6, diseño aprobado): el backend orquesta (el frontend NO ha
 | T3 | S2,S3,S4 | repository `backend/app/repositories/executor_job_repository.py` (create + dispatch CAS + status updates + finalize + decisions) | 1827c7e |
 | T4 | Contrato | client: endpoints executor en `backend/app/services/data_agent_client.py` (`submit_executor_execution` + `get_executor_execution`) | c8a5f96 |
 | T5 | S1,S6 | service `backend/app/services/executor_job_service.py` (dispatch con Idempotency-Key + polling daemon thread, espejando 5s × 240) | d0ad3f4 |
-| T6 | S1,S3,S6 | route `backend/app/api/routes/executor_jobs.py` (POST crear + GET estado/result + GET lista + POST/GET decisions) | — |
+| T6 | S1,S3,S6 | route `backend/app/api/routes/executor_jobs.py` (POST crear + GET estado/result + GET lista + POST/GET decisions) | 0aa3eab |
 | T7 | S1,S6 | wiring `backend/app/main.py` (register router + cliente executor) + regresión del suite backend | — |
 
 Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cierre de cada slice.
@@ -53,6 +53,8 @@ Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cie
 
 **L6** (T5 cerrado — service executor_job_service): TDD RED→GREEN. RED: `ImportError: cannot import name 'executor_job_service'`. GREEN: 21 passed (dispatch accepted/rejected/unknown + digest canónico + ownership 404 + client None → DataAgentConfigurationError + sync 404/410/no-200 + succeeded/warnings/sin-result/failed + contract mismatch no-muta + non-syncable + transporte error + polling terminal/max_polls + thread daemon). Decisiones espejando research adaptadas al ejecutor: estado `executing` (sin `needs_clarification`); columna de attempt `agent_execution_id`; `report_status` derivado honestamente de `warnings`/`errors` del producto (`completed`/`completed_with_warnings`, pues el product del agent no trae status); accepted 202 exige echo de identidad (`job_id`/`attempt_id`/`execution_id`) + `state in {queued, running}` + `Location /v1/executor-executions/{id}`. Polling daemon thread 5.0s × 240 (~20 min > deadline de 15 min). Contrato verificado contra la ruta del agent (POST 202 ecoa job_id/attempt_id/execution_id + `state: queued`; GET trae contract_version/execution_id/state/result/error.code). Regression backend: 386 passed in 35.65s. RDD assess (baseRef `ae21088`): risk medium, reviewDue false (under_budget). Commit `d0ad3f4` (2 files, +886).
 
+**L7** (T6 cerrado — route executor_jobs): TDD RED→GREEN. RED: `ImportError: cannot import name 'executor_jobs'`. GREEN: 26 passed (auth 401 ×2, validación 422 ×2, creación 201/404/503 ×3, lista por conversación ×3, estado con lazy sync ×5, decisions POST ×8, decisions GET ×3). Decisiones de diseño (concern técnico, no preguntadas): (a) el body del cliente en gate 2 solo trae `artifact_version_id`, `decision` y `comment?` — el server deriva `actor_user_id` (usuario autenticado), `content_digest` (del artefacto almacenado), `idempotency_key` (UUID fresco) y `job_id` (path); nuevo schema `ExecutorDecisionSubmitRequest`; (b) POST `/{job_id}/decisions` hace el gate 2 completo: transición CAS (`review_required→approved/rejected`) + fila de decisión, espejando el orden de research (transición primero); si persistir la falla → 500 honesto (el response ES la decisión; el retry es seguro porque la transición es idempotente y el repo permite re-decidir); (c) ownership dos pasos (job → conversación) colapsado a 404 `resource_not_found` vía helper `_require_owned_job`. Coexistencia módulos executor: 140 passed. Regression backend: 412 passed in 19.62s. RDD assess (baseRef `71da0b7`): risk medium, reviewDue false (under_budget). Commit `0aa3eab` (3 files, +1357).
+
 ## Slice boundary
 
 - **F2 slice 1 (T1):** commit `4748056` — migración 006 + test de contrato SQL estático (410 líneas autoría).
@@ -60,4 +62,5 @@ Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cie
 - **F2 slice 3 (T3):** commit `1827c7e` — repository executor_job_repository + test de fakes (1654 líneas autoría).
 - **F2 slice 4 (T4):** commit `c8a5f96` — client endpoints executor (114 líneas autoría).
 - **F2 slice 5 (T5):** commit `d0ad3f4` — service executor_job_service + test de dispatch (886 líneas autoría; slice >400 = código + tests de una misma unidad de comportamiento, se mantienen juntos).
-- **Boundary acumulado de rama:** 5805 líneas autoría en 21 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
+- **F2 slice 6 (T6):** commit `0aa3eab` — route executor_jobs + schema de submit + test de routes (1357 líneas autoría; slice >400 = código + tests de una misma unidad de comportamiento, se mantienen juntos).
+- **Boundary acumulado de rama:** 7165 líneas autoría en 23 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
