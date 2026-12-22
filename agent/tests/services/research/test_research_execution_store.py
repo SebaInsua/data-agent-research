@@ -379,3 +379,42 @@ class TestFinalizeExecutionErrorBehavior:
             error_code_param = call_args[1][4]  # 5th positional arg is error_code
             assert error_code_param == ERROR_CODE, f"error_code should be bound literally as {ERROR_CODE}, got {error_code_param}"
             assert isinstance(error_code_param, str), "error_code should remain a string, not transformed"
+
+
+class TestUpdateProgress:
+    """RED: ResearchExecutionStore.update_progress persists the active graph node (F6 T1)."""
+
+    def test_update_progress_sets_current_node_with_fencing(self, unit_store):
+        from unittest.mock import MagicMock, patch
+
+        execution_id = str(uuid4())
+        fencing_token = str(uuid4())
+
+        class FakeCursor:
+            rowcount = 1
+            sql = None
+            params = None
+
+            def execute(self, sql, params):
+                FakeCursor.sql = sql
+                FakeCursor.params = params
+
+            def fetchone(self):
+                return None
+
+        fake_cursor = FakeCursor()
+        mock_txn = MagicMock()
+        mock_txn.__enter__ = lambda s: fake_cursor
+        mock_txn.__exit__ = lambda s, *a: None
+
+        with patch(
+            'app.services.research_execution_store.transaction_context',
+            return_value=mock_txn,
+        ):
+            result = unit_store.update_progress(execution_id, fencing_token, "research_planner")
+
+        assert result is True, "update_progress should report a row updated"
+        assert FakeCursor.sql is not None, "update_progress must execute an UPDATE"
+        assert "current_node" in FakeCursor.sql, "must set current_node"
+        assert "node_updated_at" in FakeCursor.sql, "must set node_updated_at"
+        assert "lease_token" in FakeCursor.sql, "must fence on lease_token"

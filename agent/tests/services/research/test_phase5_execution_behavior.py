@@ -152,6 +152,13 @@ class TestFreshAcceptedExecutionMustRunGraph:
         assert finalize_calls[0]['fencing_token'] == fencing_token, \
             f"Fencing token mismatch: expected {fencing_token}, got {finalize_calls[0]['fencing_token']}"
         
+        # F6: the worker persists the active graph node as best-effort progress.
+        # The single streamed event was {"status": "node_completed"} -> current_node == "status".
+        assert mock_store.update_progress.called, \
+            "Worker must call store.update_progress to persist the active graph node"
+        assert mock_store.update_progress.call_args.kwargs.get('current_node') == 'status', \
+            f"update_progress must record the active node name; got {mock_store.update_progress.call_args}"
+        
         # Assertion 7: Heartbeat task MUST be started concurrently (sleep duration means first call may not occur in quick execution)
         # The heartbeat loop starts immediately with HEARTBEAT_INTERVAL_SECONDS = 15s sleep
         # We verify the task exists; actual call timing requires integration test

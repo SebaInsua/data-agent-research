@@ -535,6 +535,43 @@ class ResearchExecutionStore:
 
         return updated
 
+    def update_progress(self, execution_id: str, lease_fencing_token: str, current_node: str) -> bool:
+        """Persist the active research graph node for real-time progress (F6).
+
+        Best-effort progress bookkeeping: updates current_node and
+        node_updated_at only when the fencing token matches (the lease that
+        currently owns the execution). Returns True when a row was updated,
+        False on fencing mismatch or missing row. Callers must treat a False
+        result as non-fatal and never let it interrupt the research run.
+
+        Args:
+            execution_id: Execution ID whose progress is updated
+            lease_fencing_token: Current worker's lease token (must match row)
+            current_node: Name of the graph node currently executing
+
+        Returns:
+            True if the progress row was updated, False otherwise
+        """
+        now = datetime.now(timezone.utc)
+
+        updated = False
+        with transaction_context(self._source) as cursor:
+            update_sql = """
+                UPDATE agent.research_executions
+                SET current_node=%s, node_updated_at=%s
+                WHERE execution_id = %s::uuid AND lease_token = %s::uuid;
+            """
+            cursor.execute(update_sql, (
+                current_node, now,
+                self._uuid_str_to_bytes(execution_id),
+                self._uuid_str_to_bytes(lease_fencing_token)
+            ))
+            # Capture rowcount before transaction_context closes the cursor;
+            # psycopg may report -1 after close, which is truthy but not a claim.
+            updated = cursor.rowcount > 0
+
+        return updated
+
     def finalize_execution(
         self,
         execution_id: str,

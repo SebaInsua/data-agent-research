@@ -380,6 +380,19 @@ async def _bounded_worker_task(store, checkpointer, research_graph, execution_id
                     cancellation_detected = True
                     break
                 
+                # F6: persist the active graph node as best-effort progress.
+                if event:
+                    try:
+                        await _run_sync_call_to_completion(
+                            store.update_progress,
+                            execution_id=execution_id,
+                            lease_fencing_token=fencing_token,
+                            current_node=next(iter(event)),
+                        )
+                    except Exception:
+                        # Progress is best-effort; never interrupt the research.
+                        pass
+                
                 collected_events.append(event)
             
             # Step 4: Stop heartbeat AFTER graph completes
