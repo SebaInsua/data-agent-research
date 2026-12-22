@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     EXECUTOR_LLM_TIMEOUT_SECONDS: int = 300
     # Cuantas secciones redacta en paralelo el generador de contenido (Strata paraleliza).
     EXECUTOR_CONTENT_CONCURRENCY: int = 6
+    # Maximo de secciones del outline. Cada seccion cuesta ~85s en Strata (hasta ~250s
+    # bajo carga); sin tope, un outline de 18-23 secciones no entra en el deadline de 15 min.
+    EXECUTOR_MAX_OUTLINE_SECTIONS: int = 10
 
     DATABASE_URL: str | None = None
     TAVILY_API_KEY: str | None = None

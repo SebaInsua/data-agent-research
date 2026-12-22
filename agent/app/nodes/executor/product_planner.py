@@ -1,5 +1,6 @@
 import json
 
+from app.core.config import get_settings
 from app.core.exceptions import ServiceUnavailableError
 from app.graph.executor.state import ExecutorState
 from app.services.executor_llm_service import call_executor_model
@@ -38,8 +39,9 @@ def _fallback_outline(brief):
 
 def _propose_outline(brief):
     """Ask the model for an outline; degrade to a brief-derived outline honestly."""
+    max_sections = max(1, get_settings().EXECUTOR_MAX_OUTLINE_SECTIONS)
     prompt = (
-        "Propone un outline de capitulos para este producto digital. "
+        f"Propone un outline de como maximo {max_sections} capitulos para este producto digital. "
         'Responde SOLO con JSON: {"outline": ["titulo", ...]}. '
         f"Basic: {json.dumps(brief, ensure_ascii=False)}"
     )
@@ -51,10 +53,10 @@ def _propose_outline(brief):
         data = json.loads(raw)
         outline = data.get("outline")
         if isinstance(outline, list) and outline:
-            return [str(item) for item in outline], "llm"
+            return [str(item) for item in outline][:max_sections], "llm"
     except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
         pass
-    return _fallback_outline(brief), "derived"
+    return _fallback_outline(brief)[:max_sections], "derived"
 
 
 def product_planner(state: ExecutorState) -> dict:
