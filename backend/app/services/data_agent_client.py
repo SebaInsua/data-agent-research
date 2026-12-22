@@ -57,6 +57,45 @@ class DataAgentClient:
             timeout=timeout,
         )
 
+    def submit_executor_execution(
+        self,
+        payload: dict[str, Any],
+        idempotency_key: str,
+    ) -> httpx.Response:
+        """Submit one durable contract-v1 executor execution (F2 T4).
+
+        Mirrors ``submit_research_execution``: Bearer service auth + Idempotency-Key
+        (= execution UUID), same transport timeouts, ``raise_for_status`` on submit.
+        """
+        self.ensure_service_auth_configured()
+        timeout = httpx.Timeout(connect=3.0, pool=2.0, read=5.0, write=5.0)
+        response = self._client.post(
+            "/v1/executor-executions",
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {self._service_token}",
+                "Idempotency-Key": idempotency_key,
+            },
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return response
+
+    def get_executor_execution(self, execution_id: str) -> httpx.Response:
+        """Fetch contract-v1 executor execution state for polling (F2 T4).
+
+        Mirrors ``get_research_execution``: no ``raise_for_status`` (the executor runs
+        ~6-10 min, so the poll tolerates slow/non-200 responses); the caller maps
+        200/404/410/other outcomes to backend job/attempt transitions.
+        """
+        self.ensure_service_auth_configured()
+        timeout = httpx.Timeout(connect=3.0, pool=2.0, read=5.0, write=5.0)
+        return self._client.get(
+            f"/v1/executor-executions/{execution_id}",
+            headers={"Authorization": f"Bearer {self._service_token}"},
+            timeout=timeout,
+        )
+
     def create_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         response = self._client.post("/tasks/plan", json=payload)
         response.raise_for_status()
