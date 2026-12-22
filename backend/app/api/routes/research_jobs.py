@@ -40,11 +40,12 @@ from app.schemas.research_job import (
 )
 from app.services import research_job_service
 from app.services.research_job_service import (
+    ResearchCancellationError,
     create_research_job_from_initial_request,
     get_research_job_result,
     sync_research_job_with_agent,
 )
-from app.core.exceptions import ResourceNotFoundError
+from app.core.exceptions import ResourceNotFoundError, BusinessRuleError
 from app.services.data_agent_client import DataAgentConfigurationError
 
 
@@ -119,6 +120,76 @@ def create_research_job(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"error": "data_agent_unconfigured", "message": str(e)},
         )
+
+
+@router.post("/{job_id}/cancel", response_model=ResearchJobResponse)
+def cancel_research_job(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Cancel a live ResearchJob (F5): push the cancel to the Agent and settle the job.
+
+    Only jobs in a cancellable status with a live Agent execution can be cancelled.
+    The Agent marks the execution ``cancellation_requested`` and finalizes it
+    ``cancelled``; the backend settles the job ``cancelled`` and the attempt ``failed``.
+
+    Raises:
+        HTTPException: 404 when the job is missing or its conversation is not
+            owned; 409 when the job is not cancellable or the CAS loses the race;
+            502 when the Agent cannot honour the cancellation.
+    """
+    db_pool = request.app.state.db_pool
+
+    job = get_research_job_by_id(db_pool, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    conversation = get_conversation(
+        pool=db_pool,
+        conversation_id=job["conversation_id"],
+        user_id=current_user["id"],
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    try:
+        updated = research_job_service.cancel_research_job(
+            db_pool=db_pool,
+            data_agent_client=getattr(request.app.state, "data_agent_client", None),
+            job_id=job_id,
+        )
+    except ResourceNotFoundError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": str(e)},
+        )
+    except BusinessRuleError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "business_rule_violation", "message": str(e)},
+        )
+    except ResearchCancellationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"error": "agent_unavailable", "message": str(e)},
+        )
+
+    return {
+        "job_id": updated["id"],
+        "conversation_id": updated["conversation_id"],
+        "request_json": updated["request_json"],
+        "status": updated["status"],
+        "current_version": updated["current_version"],
+        "created_at": updated["created_at"],
+        "updated_at": updated["updated_at"],
+    }
 
 
 @router.get("", response_model=list[ResearchJobResponse])

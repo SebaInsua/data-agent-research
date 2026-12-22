@@ -100,6 +100,120 @@ def mock_db_pool():
     return MagicMock()
 
 
+class TestCancelResearchJobRoute:
+    """F5 T4: POST /research-jobs/{job_id}/cancel behavior (401/404/409/502/200)."""
+
+    def _job(self, status="researching"):
+        return {
+            "id": uuid4(),
+            "conversation_id": uuid4(),
+            "request_json": {"market": "fintech", "target_segment": "urban"},
+            "status": status,
+            "current_version": None,
+            "created_at": datetime.now(timezone.utc),
+            "updated_at": datetime.now(timezone.utc),
+        }
+
+    def test_cancel_denies_without_credentials(self, client):
+        response = client.post(f"/research-jobs/{uuid4()}/cancel")
+        assert response.status_code == 401
+
+    def test_cancel_404_when_job_missing(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            with patch.object(research_jobs, "get_research_job_by_id", return_value=None):
+                response = client.post(
+                    f"/research-jobs/{uuid4()}/cancel",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+            assert response.status_code == 404
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_cancel_409_when_not_cancellable(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+        from app.core.exceptions import BusinessRuleError
+
+        job = self._job(status="cancelled")
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job),
+                patch.object(research_jobs, "get_conversation", return_value={"id": job["conversation_id"]}),
+                patch.object(
+                    research_jobs.research_job_service,
+                    "cancel_research_job",
+                    side_effect=BusinessRuleError("no cancellable"),
+                ),
+            ):
+                response = client.post(
+                    f"/research-jobs/{job['id']}/cancel",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+            assert response.status_code == 409
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_cancel_502_when_agent_unavailable(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+        from app.services.research_job_service import ResearchCancellationError
+
+        job = self._job(status="researching")
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job),
+                patch.object(research_jobs, "get_conversation", return_value={"id": job["conversation_id"]}),
+                patch.object(
+                    research_jobs.research_job_service,
+                    "cancel_research_job",
+                    side_effect=ResearchCancellationError("agent down"),
+                ),
+            ):
+                response = client.post(
+                    f"/research-jobs/{job['id']}/cancel",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+            assert response.status_code == 502
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_cancel_200_marks_job_cancelled(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        job = self._job(status="researching")
+        cancelled = {**job, "status": "cancelled"}
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job),
+                patch.object(research_jobs, "get_conversation", return_value={"id": job["conversation_id"]}),
+                patch.object(
+                    research_jobs.research_job_service,
+                    "cancel_research_job",
+                    return_value=cancelled,
+                ),
+            ):
+                response = client.post(
+                    f"/research-jobs/{job['id']}/cancel",
+                    headers={"Authorization": "Bearer any_token"},
+                )
+            assert response.status_code == 200
+            assert response.json()["status"] == "cancelled"
+        finally:
+            client.app.dependency_overrides.clear()
+
+
 class TestResearchJobRouteAuth:
     """Test authentication requirements (no credentials, invalid token)."""
 

@@ -8,7 +8,15 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.research_job import ResearchJobInitialCreateRequest
+from app.schemas.research_job import (
+    ResearchJobInitialCreateRequest,
+    _validate_valid_transition,
+)
+
+
+def test_researching_to_cancelled_transition_allowed():
+    """F5 T1: a user-initiated cancel must allow researching -> cancelled."""
+    _validate_valid_transition("researching", "cancelled", "job")
 
 
 def test_initial_create_request_accepts_all_required_fields():

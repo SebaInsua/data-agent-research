@@ -57,6 +57,23 @@ class DataAgentClient:
             timeout=timeout,
         )
 
+    def cancel_research_execution(self, execution_id: str) -> httpx.Response:
+        """Request cancellation of a contract-v1 research execution (F5 T2).
+
+        Mirrors ``get_research_execution``: Bearer service auth, no
+        ``raise_for_status`` (the caller maps 202/200/404/401/503 outcomes to
+        backend job transitions). The agent returns 202 with state
+        ``cancellation_requested`` for a live execution, or 200 with the terminal
+        snapshot when it already finished.
+        """
+        self.ensure_service_auth_configured()
+        timeout = httpx.Timeout(connect=3.0, pool=2.0, read=5.0, write=5.0)
+        return self._client.delete(
+            f"/v1/research-executions/{execution_id}",
+            headers={"Authorization": f"Bearer {self._service_token}"},
+            timeout=timeout,
+        )
+
     def submit_executor_execution(
         self,
         payload: dict[str, Any],

@@ -92,11 +92,13 @@ def _agent_response(state, execution_id, result=None, error=None, contract_versi
 
 
 class FakeAgentClient:
-    """Minimal stand-in for DataAgentClient used by sync/poll tests."""
+    """Minimal stand-in for DataAgentClient used by sync/poll/cancel tests."""
 
-    def __init__(self, response=None, error=None):
+    def __init__(self, response=None, error=None, cancel_response=None, cancel_error=None):
         self._response = response
         self._error = error
+        self._cancel_response = cancel_response
+        self._cancel_error = cancel_error
         self.calls = []
 
     def ensure_service_auth_configured(self):
@@ -107,6 +109,72 @@ class FakeAgentClient:
         if self._error is not None:
             raise self._error
         return self._response
+
+    def cancel_research_execution(self, execution_id):
+        self.calls.append(execution_id)
+        if self._cancel_error is not None:
+            raise self._cancel_error
+        return self._cancel_response
+
+
+class TestCancelResearchJob:
+    """F5 T3: user-initiated cancellation of a live research job."""
+
+    def test_cancel_marks_job_cancelled_on_accepted(self):
+        from app.services import research_job_service
+
+        job = _job(status="researching")
+        attempt = _attempt(status="running", job_id=job["id"], agent_research_id=str(uuid4()))
+        client = FakeAgentClient(
+            cancel_response=httpx.Response(
+                202, json={"execution_id": attempt["agent_research_id"], "state": "cancellation_requested"}
+            )
+        )
+
+        with (
+            patch.object(research_job_service, "get_research_job_by_id", side_effect=[job, {**job, "status": "cancelled"}]),
+            patch.object(research_job_service, "get_latest_research_job_attempt", return_value=attempt),
+            patch.object(research_job_service, "update_research_job_attempt_status", return_value=True) as upd_attempt,
+            patch.object(research_job_service, "update_research_job_status", return_value=True) as upd_job,
+        ):
+            result = research_job_service.cancel_research_job(
+                db_pool=MagicMock(), data_agent_client=client, job_id=job["id"]
+            )
+
+        assert upd_attempt.call_args.kwargs.get("status") == "failed"
+        assert upd_job.call_args.kwargs.get("status") == "cancelled"
+        assert upd_job.call_args.kwargs.get("current_status") == "researching"
+        assert result["status"] == "cancelled"
+
+    def test_cancel_raises_when_job_already_terminal(self):
+        from app.services import research_job_service
+        from app.core.exceptions import BusinessRuleError
+
+        job = _job(status="cancelled")
+        client = FakeAgentClient()
+
+        with patch.object(research_job_service, "get_research_job_by_id", return_value=job):
+            with pytest.raises(BusinessRuleError):
+                research_job_service.cancel_research_job(
+                    db_pool=MagicMock(), data_agent_client=client, job_id=job["id"]
+                )
+
+    def test_cancel_raises_when_no_live_attempt(self):
+        from app.services import research_job_service
+        from app.core.exceptions import BusinessRuleError
+
+        job = _job(status="researching")
+        attempt = _attempt(status="succeeded", job_id=job["id"])
+        client = FakeAgentClient()
+
+        with (
+            patch.object(research_job_service, "get_research_job_by_id", return_value=job),
+            patch.object(research_job_service, "get_latest_research_job_attempt", return_value=attempt),
+        ):
+            with pytest.raises(BusinessRuleError):
+                research_job_service.cancel_research_job(
+                    db_pool=MagicMock(), data_agent_client=client, job_id=job["id"]
+                )
 
 
 class TestSyncSucceeded:
@@ -221,10 +289,10 @@ class TestSyncFailureStates:
         assert job_kwargs.get("status") == "failed"
         assert job_kwargs.get("current_status") == "researching"
 
-    def test_agent_cancelled_marks_attempt_and_job_failed(self):
+    def test_agent_cancelled_marks_attempt_failed_and_job_cancelled(self):
         from app.services import research_job_service
 
-        job = _job(status="reconciliation_required")
+        job = _job(status="researching")
         attempt = _attempt(status="outcome_unknown", job_id=job["id"])
         client = FakeAgentClient(
             response=_agent_response(
@@ -244,7 +312,7 @@ class TestSyncFailureStates:
 
         assert upd_attempt.call_args.kwargs.get("status") == "failed"
         assert upd_attempt.call_args.kwargs.get("current_status") == "outcome_unknown"
-        assert upd_job.call_args.kwargs.get("status") == "failed"
+        assert upd_job.call_args.kwargs.get("status") == "cancelled"
 
     def test_execution_not_found_marks_reconciliation(self):
         from app.services import research_job_service

@@ -344,6 +344,11 @@ def test_reconciliation_required_allowed_transitions():
     _validate_valid_transition("reconciliation_required", "failed", "job")
 
 
+def test_researching_to_cancelled_transition_allowed():
+    """F5 T1: a user-initiated cancel must allow researching -> cancelled."""
+    _validate_valid_transition("researching", "cancelled", "job")
+
+
 def test_artifact_join_proves_attempt_belongs_to_job():
     """RED: Artifact INSERT proves attempt.job_id == supplied job_id via JOIN."""
     pool = FakePool(FakeConnection(FakeCursor(row={"id": str(uuid4())})))

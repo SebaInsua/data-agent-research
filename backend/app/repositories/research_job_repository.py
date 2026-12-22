@@ -98,7 +98,8 @@ def _validate_valid_transition(
                 "needs_clarification", 
                 "review_required", 
                 "failed", 
-                "reconciliation_required"
+                "reconciliation_required",
+                "cancelled",  # F5: user-initiated cancel while research is running
             ],
             "needs_clarification": ["researching", "cancelled"],  # NO back to submitted
             "review_required": ["approved", "rejected", "researching"],

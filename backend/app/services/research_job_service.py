@@ -285,6 +285,28 @@ def _mark_attempt_and_job_failed(db_pool: ConnectionPool, job: dict, attempt: di
     )
 
 
+def _mark_attempt_and_job_cancelled(db_pool: ConnectionPool, job: dict, attempt: dict, error_message: str) -> None:
+    """Map an Agent-side cancellation to attempt failed + job cancelled (CAS-guarded).
+
+    F5: a user-initiated cancel must settle the job as ``cancelled`` (not ``failed``),
+    so the result is honest about why the research stopped.
+    """
+    update_research_job_attempt_status(
+        db_pool,
+        attempt["id"],
+        status="failed",
+        current_status=attempt["status"],
+        ended_at=datetime.now(timezone.utc),
+        error_message=error_message,
+    )
+    update_research_job_status(
+        db_pool,
+        job["id"],
+        status="cancelled",
+        current_status=job["status"],
+    )
+
+
 def _persist_candidates_best_effort(
     db_pool: ConnectionPool,
     job_id: UUID,
@@ -416,16 +438,98 @@ def sync_research_job_with_agent(
     if state in ("failed", "cancelled"):
         error = body.get("error") if isinstance(body.get("error"), dict) else {}
         code = error.get("code") or str(state).upper()
-        _mark_attempt_and_job_failed(
-            db_pool,
-            job,
-            attempt,
-            f"Agent execution {state}: {code}",
+        marker = (
+            _mark_attempt_and_job_cancelled
+            if state == "cancelled"
+            else _mark_attempt_and_job_failed
         )
+        marker(db_pool, job, attempt, f"Agent execution {state}: {code}")
         return get_research_job_by_id(db_pool, job_id) or job
 
     # accepted / running / cancellation_requested: still in flight.
     return job
+
+
+# Job statuses from which a user-initiated cancel is a valid transition to ``cancelled``.
+_CANCELLABLE_JOB_STATUSES = frozenset({"submitted", "researching", "needs_clarification"})
+
+
+class ResearchCancellationError(RuntimeError):
+    """Raised when the Agent cannot honour a cancellation request (maps to HTTP 502)."""
+
+
+def cancel_research_job(
+    db_pool: ConnectionPool,
+    data_agent_client: DataAgentClient,
+    job_id: UUID,
+) -> dict:
+    """Cancel a live research job: push the cancel to the Agent and settle the job.
+
+    Only jobs in a cancellable status with a live Agent attempt can be cancelled.
+    Maps the Agent response onto backend states:
+    - 200/202 -> attempt failed + job ``cancelled`` (CAS-guarded).
+    - 404     -> attempt reconciliation (Agent no longer tracks the execution).
+    - other   -> ``ResearchCancellationError`` (honest failure, no state change).
+
+    Raises ``ResourceNotFoundError`` when the job is unknown and ``BusinessRuleError``
+    when the job is not cancellable or the CAS loses the race.
+    """
+    job = get_research_job_by_id(db_pool, job_id)
+    if job is None:
+        raise ResourceNotFoundError("No se encontró el ResearchJob solicitado.")
+
+    if job["status"] not in _CANCELLABLE_JOB_STATUSES:
+        raise BusinessRuleError(
+            "La investigación no se puede cancelar en su estado actual."
+        )
+
+    attempt = get_latest_research_job_attempt(db_pool, job_id)
+    if (
+        attempt is None
+        or attempt["status"] not in _LIVE_ATTEMPT_STATUSES
+        or not attempt.get("agent_research_id")
+    ):
+        raise BusinessRuleError("La investigación no tiene una ejecución activa cancelable.")
+
+    try:
+        response = data_agent_client.cancel_research_execution(attempt["agent_research_id"])
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ResearchCancellationError(
+            "El agente de investigación no está disponible para cancelar."
+        ) from exc
+
+    if response.status_code in (200, 202):
+        update_research_job_attempt_status(
+            db_pool,
+            attempt["id"],
+            status="failed",
+            current_status=attempt["status"],
+            ended_at=datetime.now(timezone.utc),
+            error_message="Cancelled by user.",
+        )
+        updated = update_research_job_status(
+            db_pool,
+            job["id"],
+            status="cancelled",
+            current_status=job["status"],
+        )
+        if not updated:
+            raise BusinessRuleError(
+                "El estado del job cambió concurrentemente; la cancelación no se aplicó."
+            )
+        return get_research_job_by_id(db_pool, job_id) or job
+
+    if response.status_code == 404:
+        transition_attempt_to_reconciliation(
+            db_pool,
+            attempt_id=attempt["id"],
+            error_message="Agent execution not found while cancelling.",
+        )
+        return get_research_job_by_id(db_pool, job_id) or job
+
+    raise ResearchCancellationError(
+        f"El agente de investigación rechazó la cancelación (HTTP {response.status_code})."
+    )
 
 
 def poll_research_execution_until_terminal(

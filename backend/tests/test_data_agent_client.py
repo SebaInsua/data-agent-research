@@ -163,3 +163,36 @@ def test_get_executor_execution_does_not_raise_on_error_status():
     response = client.get_executor_execution("execution-id")
     assert response.status_code == 500
     client.close()
+
+
+# ---------------------------------------------------------------------------
+# Research cancellation (F5 T2) - mirrors the get_research_execution pattern
+# ---------------------------------------------------------------------------
+
+
+def test_cancel_research_execution_issues_delete_with_service_auth():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "DELETE"
+        assert request.url.path == "/v1/research-executions/execution-id"
+        assert request.headers["authorization"] == "Bearer test-service-token"
+        return httpx.Response(
+            202,
+            json={"execution_id": "execution-id", "state": "cancellation_requested"},
+        )
+
+    client = make_client(handler, service_token="test-service-token")
+    response = client.cancel_research_execution("execution-id")
+    assert response.status_code == 202
+    assert response.json()["state"] == "cancellation_requested"
+    client.close()
+
+
+def test_cancel_research_execution_does_not_raise_on_error_status():
+    # The caller maps 202/200/404/401/503 outcomes to job transitions, so no raise.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    client = make_client(handler, service_token="test-service-token")
+    response = client.cancel_research_execution("execution-id")
+    assert response.status_code == 404
+    client.close()
