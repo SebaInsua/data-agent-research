@@ -1,0 +1,51 @@
+# Feature: executor-backend — F2 (orquestación del ejecutor en el lado backend)
+
+**Status:** IN PROGRESS (F2)
+**Branch:** `feat/executor-backend` (stacked on `feat/executor-agent`, base `c90fdea`)
+**Scope:** solo F2 (backend: dispatch + persistencia del ejecutor). F3 (frontend: UI) es feature posterior, NO incluida acá. F2 cuelga del runtime de F1 (el agente ejecutor ya existe en `/v1/executor-executions`).
+
+## Specs
+
+S1 (verbatim usuario): «Vamos con F2 y F3» — construir F2 (backend) y F3 (frontend) como features separadas (docs y commits propios).
+
+S2 (decisión usuario, seleccionada): «Tabla propia + migración (espeja research)» — el backend persiste cada executor job en su propia tabla y espeja el patrón research (NO proxy stateless).
+
+S3 (decisión usuario, seleccionada): «Cuelga de una conversación» — ownership conversation-bound: `executor_jobs.conversation_id` FK → `conversations`; el ownership se valida igual que en research (`get_conversation(pool, conversation_id, user_id)` → 404 `resource_not_found`).
+
+S4 (decisión usuario, seleccionada): «Espejo completo (4 tablas)» — `executor_jobs`, `executor_job_attempts`, `executor_artifact_versions`, `executor_decisions`; el gate 2 («revisar artefacto») persiste una decisión approved/rejected por versión de artefacto.
+
+S5 (decisión usuario, seleccionada): «backend/migrations/006_...sql» — la migración vive en `backend/migrations/` (numeración backend continua 001→006; las de raíz `migrations/` son 001–003 y las de agent son `agent/migrations/`).
+
+S6 (heredado de F1 S6, diseño aprobado): el backend orquesta (el frontend NO habla directo con el agent). F2 es solo el lado backend; el agente ejecutor (F1) ya existe.
+
+## Contrato backend → agent (F1 ya lo define)
+
+- **Submit:** `POST {DATA_AGENT_URL}/v1/executor-executions` con header `Authorization: Bearer {DATA_AGENT_SERVICE_BEARER_TOKEN}` + `Idempotency-Key` (= execution UUID) + body con `executor_brief` + envelope (`contract_version`, `job_id`, `attempt_id`, `execution_id`, `deadline_at`). Respuesta esperada **202 + `Location: /v1/executor-executions/{execution_id}`**.
+- **Poll:** `GET {DATA_AGENT_URL}/v1/executor-executions/{execution_id}` con Bearer. Estados `queued/running/succeeded/failed/cancelled`.
+- **Auth:** `DATA_AGENT_SERVICE_BEARER_TOKEN` (SecretStr, `backend/app/core/config.py`); `ensure_service_auth_configured()` lanza `DataAgentConfigurationError` → 503 si falta.
+- **Timeouts de transporte:** espejar los de research (connect 3 / pool 3 / read 5 / write 5); el poll del agent puede tardar (el ejecutor corre ~6–10 min), así que el GET de poll no usa `raise_for_status` y tolera no-200.
+
+## Tasks
+
+| ID | Linked | Route | Commit |
+|----|--------|-------|--------|
+| T1 | S2,S4,S5 | migración `backend/migrations/006_create_executor_jobs.sql` (4 tablas + triggers de inmutabilidad de artefactos) | 4748056 |
+| T2 | S2,S4 | schemas `backend/app/schemas/executor_job.py` (Pydantic espejando los CHECKs + mapa de transiciones consistente) | — |
+| T3 | S2,S3,S4 | repository `backend/app/repositories/executor_job_repository.py` (create + dispatch CAS + status updates + finalize + decisions) | — |
+| T4 | Contrato | client: endpoints executor en `backend/app/services/data_agent_client.py` (`submit_executor_execution` + `get_executor_execution`) | — |
+| T5 | S1,S6 | service `backend/app/services/executor_job_service.py` (dispatch con Idempotency-Key + polling daemon thread, espejando 5s × 240) | — |
+| T6 | S1,S3,S6 | route `backend/app/api/routes/executor_jobs.py` (POST crear + GET estado/result + GET lista + POST/GET decisions) | — |
+| T7 | S1,S6 | wiring `backend/app/main.py` (register router + cliente executor) + regresión del suite backend | — |
+
+Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cierre de cada slice.
+
+## Log
+
+**L1** (verbatim usuario + decisiones de diseño): «Vamos con F2 y F3». Decisiones: «Tabla propia + migración (espeja research)»; «Cuelga de una conversación»; «Espejo completo (4 tablas)»; «backend/migrations/006_...sql». Orden de ejecución: F2 antes que F3 (F3 depende del backend y además tiene un paso interactivo = revisión de mockups). exploración del patrón research CERRADA (handoff de route/service/migración/repository/schemas/wiring/auth/gaps).
+
+**L2** (T1 cerrado — migración 006 + test de contrato): TDD RED→GREEN. RED: 9 fallos (`Migration file missing`). GREEN: 9 passed. Decisiones de schema cerradas con el usuario: enum de status de 8 valores (sin `needs_clarification`; `executing` reemplaza `researching`) y columna de contenido `product_jsonb` (nombre fiel). Commit `4748056` (2 files, +410).
+
+## Slice boundary
+
+- **F2 slice 1 (T1):** commit `4748056` — migración 006 + test de contrato SQL estático (410 líneas autoría).
+- **Boundary acumulado de rama:** 2439 líneas autoría en 13 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
