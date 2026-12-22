@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager, ExitStack
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import health, chat, conversations, auth, files, folders, jobs, research_jobs
+from app.api.routes import health, chat, conversations, auth, files, folders, jobs, research_jobs, executor_jobs
 from app.core.config import get_settings
 from app.services.data_agent_client import DataAgentClient
 from app.core.database import (
@@ -117,3 +117,4 @@ app.include_router(auth.router)
 app.include_router(files.router)
 app.include_router(jobs.router)
 app.include_router(research_jobs.router)
+app.include_router(executor_jobs.router)
