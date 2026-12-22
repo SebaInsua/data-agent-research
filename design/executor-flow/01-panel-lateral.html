@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>01 · Panel lateral — Ejecutor</title>
+<style>
+:root{
+  --bg:#0e1116; --surface:#151a21; --surface-2:#1c232d; --surface-3:#232c38;
+  --border:#2a3441; --text:#e7ebf0; --text-muted:#9aa6b4; --text-faint:#677484;
+  --accent:#22c55e; --accent-strong:#16a34a; --accent-soft:rgba(34,197,94,0.14);
+  --danger:#f87171; --danger-soft:rgba(248,113,113,0.12);
+  --radius:10px; --radius-lg:14px; --shadow:0 10px 30px rgba(0,0,0,0.35);
+  font-family:Inter,system-ui,Arial,sans-serif; -webkit-font-smoothing:antialiased;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);height:900px;overflow:hidden}
+.shell{display:grid;grid-template-columns:1fr 430px;height:100%}
+.chat{padding:28px 32px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.chat .msg{max-width:70%;padding:10px 14px;border-radius:var(--radius);font-size:14px;line-height:1.5}
+.chat .msg.user{align-self:flex-end;background:var(--surface-3);border:1px solid var(--border)}
+.chat .msg.agent{align-self:flex-start;background:var(--surface);border:1px solid var(--border)}
+.chat .meta{font-size:12px;color:var(--text-faint)}
+.drawer{background:var(--surface);border-left:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;min-width:0}
+.drawer header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:16px 18px;border-bottom:1px solid var(--border)}
+.drawer header h1{font-size:16px;margin:0}
+.badge{display:inline-flex;align-items:center;gap:6px;border-radius:20px;padding:3px 10px;font-size:12px;font-weight:600}
+.badge.review{background:var(--accent-soft);color:var(--accent)}
+.badge .dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.scroll{flex:1;overflow-y:auto;padding:16px 18px;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px}
+.card h2{font-size:12px;text-transform:uppercase;letter-spacing:0.07em;color:var(--text-muted);margin:0 0 8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{background:var(--surface-3);border:1px solid var(--border);border-radius:6px;padding:3px 8px;font-size:12px;color:var(--text-muted)}
+.progress-row{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-muted)}
+.progress-row .ok{color:var(--accent);font-weight:600}
+.section{border-bottom:1px solid var(--border);padding:10px 0}
+.section:last-of-type{border-bottom:none}
+.section h3{font-size:14px;margin:0 0 4px}
+.section p{font-size:13px;color:var(--text-muted);margin:0;line-height:1.5}
+.error-card{background:var(--danger-soft);border:1px solid var(--danger);border-radius:var(--radius);padding:10px 12px;font-size:13px;color:var(--danger)}
+.error-card strong{display:block;margin-bottom:2px}
+.error-card span{color:var(--text-muted)}
+.gate{border-top:1px solid var(--border);padding:14px 18px;display:flex;flex-direction:column;gap:10px}
+.gate label{font-size:12px;color:var(--text-muted)}
+.gate input{font:inherit;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);color:var(--text);padding:8px 12px;width:100%}
+.gate input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.gate .actions{display:flex;gap:10px}
+.btn{font:inherit;border-radius:var(--radius);padding:9px 16px;font-weight:600;cursor:pointer;border:1px solid transparent;flex:1}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn-primary{background:var(--accent);color:#06210f}
+.btn-primary:hover{background:var(--accent-strong)}
+.btn-danger{background:var(--danger-soft);color:var(--danger);border-color:var(--danger)}
+.version{font-size:12px;color:var(--text-faint)}
+@media (prefers-reduced-motion: reduce){.badge .dot{animation:none}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <main class="chat" aria-label="Chat">
+    <span class="meta">Conversación · Recetario food trucks</span>
+    <div class="msg agent">Investigué el nicho: 12 productos comparables en Gumroad, saturación media, sellability 5.0. ¿Quiero que el ejecutor genere la guía?</div>
+    <div class="msg user">Sí, generá la v1 con 25 recetas.</div>
+    <div class="msg agent">Listo. El ejecutor está generando el artefacto…</div>
+  </main>
+
+  <aside class="drawer" aria-label="Panel del ejecutor">
+    <header>
+      <h1>Ejecutor</h1>
+      <span class="badge review"><span class="dot" aria-hidden="true"></span> En revisión</span>
+    </header>
+
+    <div class="scroll">
+      <section class="card" aria-label="Brief enviado">
+        <h2>Brief</h2>
+        <div class="chips">
+          <span class="chip">Recetario food trucks</span>
+          <span class="chip">Gumroad</span>
+          <span class="chip">PDF</span>
+          <span class="chip">25 recetas</span>
+          <span class="chip">5–15 USD</span>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Estado del job">
+        <h2>Generación</h2>
+        <div class="progress-row">
+          <span class="ok" aria-hidden="true">✓</span>
+          <span>Completado en 6m46s · 6 secciones · outline: LLM</span>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Artefacto generado">
+        <h2>Artefacto · versión 1</h2>
+        <article class="section">
+          <h3>Validación del nicho: food trucks en Gumroad</h3>
+          <p>Demanda media: 12 productos comparables, saturación media. La guía se posiciona como atajo operativo para quien arranca un food truck sin experiencia en ventas digitales.</p>
+        </article>
+        <article class="section">
+          <h3>Estructura de las 25 recetas</h3>
+          <p>Cinco categorías de dificultad creciente: desayunos express, platos únicos, vegetarianas, premium y menú de evento. Cada receta trae ingredients, margen y tiempo de servicio.</p>
+        </article>
+        <article class="section">
+          <h3>Precios y bandas de valor (5–15 USD)</h3>
+          <p>Tres bandas cubren entrada, núcleo y premium. La banda de 9 USD concentra la conversión esperada según los comparables relevados.</p>
+        </article>
+        <div class="error-card" role="alert">
+          <strong>1 sección no pudo generarse</strong>
+          <span>«Marketing en TikTok»: el modelo no devolvió contenido. No se fabricó texto; la sección falta en la v1.</span>
+        </div>
+      </section>
+    </div>
+
+    <form class="gate" aria-label="Decisión sobre el artefacto">
+      <span class="version">Gate 2 · artifact_version_id 9f2c…a1 · versión 1</span>
+      <label for="comment">Comentario (opcional)</label>
+      <input id="comment" type="text" placeholder="Por qué aprobás o rechazás…">
+      <div class="actions">
+        <button type="submit" class="btn btn-primary">Aprobar</button>
+        <button type="button" class="btn btn-danger">Rechazar</button>
+      </div>
+    </form>
+  </aside>
+</div>
+</body>
+</html>

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design system — OfficeFlow AI</title>
+<style>
+:root{
+  --bg:#0e1116; --surface:#151a21; --surface-2:#1c232d; --surface-3:#232c38;
+  --border:#2a3441; --text:#e7ebf0; --text-muted:#9aa6b4; --text-faint:#677484;
+  --accent:#22c55e; --accent-strong:#16a34a; --accent-soft:rgba(34,197,94,0.14);
+  --danger:#f87171; --danger-soft:rgba(248,113,113,0.12);
+  --radius:10px; --radius-lg:14px;
+  --shadow:0 10px 30px rgba(0,0,0,0.35);
+  font-family:Inter,system-ui,Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);padding:40px}
+main{max-width:1360px;margin:0 auto}
+h1{font-size:28px;margin:0 0 6px}
+h2{font-size:16px;margin:36px 0 12px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.08em}
+.lead{color:var(--text-muted);margin:0 0 8px;font-size:14px}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--text-muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.swatch{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+.swatch .chip{height:44px;border-radius:7px;margin-bottom:10px;border:1px solid var(--border)}
+.swatch .name{font-size:13px;font-weight:600}
+.swatch .val{font-size:12px;color:var(--text-muted);font-family:ui-monospace,Menlo,Consolas,monospace}
+.type-row{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;margin-bottom:10px}
+.card-demo{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow);padding:20px;max-width:420px}
+.btn{font:inherit;border-radius:var(--radius);padding:9px 16px;font-weight:600;cursor:pointer;border:1px solid transparent}
+.btn-primary{background:var(--accent);color:#06210f}
+.btn-primary:hover{background:var(--accent-strong)}
+.btn-danger{background:var(--danger-soft);color:var(--danger);border-color:var(--danger)}
+.btn-ghost{background:transparent;color:var(--text-muted);border-color:var(--border)}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.input-demo{display:block;width:100%;font:inherit;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);color:var(--text);padding:9px 12px}
+.input-demo:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.badge{display:inline-flex;align-items:center;gap:6px;background:var(--accent-soft);color:var(--accent);border-radius:20px;padding:3px 10px;font-size:12px;font-weight:600}
+.badge .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);animation:badge-pulse 1.6s ease-in-out infinite}
+.spinner{width:18px;height:18px;border-radius:50%;border:2px solid var(--border);border-top-color:var(--accent);animation:progress-spin 0.9s linear infinite;display:inline-block;vertical-align:middle}
+@keyframes badge-pulse{0%,100%{opacity:1}50%{opacity:0.35}}
+@keyframes progress-spin{to{transform:rotate(360deg)}}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+@media (prefers-reduced-motion: reduce){
+  .badge .dot,.spinner{animation:none}
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>Design system — OfficeFlow AI</h1>
+  <p class="lead">Tokens capturados de <code>frontend/src/index.css</code> y <code>frontend/src/App.css</code>. Sin Tailwind; fuente Inter con fallbacks de sistema. Solo valores encontrados en las fuentes.</p>
+
+  <h2>Colores</h2>
+  <div class="grid">
+    <div class="swatch"><div class="chip" style="background:var(--bg)"></div><div class="name">--bg</div><div class="val">#0e1116</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--surface)"></div><div class="name">--surface</div><div class="val">#151a21</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--surface-2)"></div><div class="name">--surface-2</div><div class="val">#1c232d</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--surface-3)"></div><div class="name">--surface-3</div><div class="val">#232c38</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--border)"></div><div class="name">--border</div><div class="val">#2a3441</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--text)"></div><div class="name">--text</div><div class="val">#e7ebf0</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--text-muted)"></div><div class="name">--text-muted</div><div class="val">#9aa6b4</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--text-faint)"></div><div class="name">--text-faint</div><div class="val">#677484</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--accent)"></div><div class="name">--accent</div><div class="val">#22c55e</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--accent-strong)"></div><div class="name">--accent-strong</div><div class="val">#16a34a</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--accent-soft)"></div><div class="name">--accent-soft</div><div class="val">rgba(34,197,94,0.14)</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--danger)"></div><div class="name">--danger</div><div class="val">#f87171</div></div>
+    <div class="swatch"><div class="chip" style="background:var(--danger-soft)"></div><div class="name">--danger-soft</div><div class="val">rgba(248,113,113,0.12)</div></div>
+  </div>
+
+  <h2>Tipografía</h2>
+  <div class="type-row" style="font-size:24px;font-weight:700">Heading — Inter, system-ui, Arial</div>
+  <div class="type-row" style="font-size:15px">Texto primario <code>--text</code> · secundario <code>--text-muted</code> · terciario <code>--text-faint</code></div>
+  <div class="type-row" style="font-size:13px;color:var(--text-faint)">Labels, hints y metadatos de job</div>
+
+  <h2>Radius y sombras</h2>
+  <div class="row">
+    <div class="swatch" style="width:150px"><div class="chip" style="border-radius:10px;background:var(--surface-2)"></div><div class="name">--radius 10px</div></div>
+    <div class="swatch" style="width:150px"><div class="chip" style="border-radius:14px;background:var(--surface-2)"></div><div class="name">--radius-lg 14px</div></div>
+    <div class="swatch" style="width:220px"><div class="chip" style="box-shadow:var(--shadow);background:var(--surface-2)"></div><div class="name">--shadow</div><div class="val">0 10px 30px rgba(0,0,0,0.35)</div></div>
+    <div class="swatch" style="width:220px"><div class="chip" style="box-shadow:inset 2px 0 0 var(--accent);background:var(--surface-2)"></div><div class="name">Inset bar (item activo)</div></div>
+  </div>
+
+  <h2>Motion</h2>
+  <div class="row">
+    <span class="badge"><span class="dot"></span> job en curso (badge-pulse 1.6s)</span>
+    <span class="row"><span class="spinner" aria-hidden="true"></span> <span style="font-size:13px;color:var(--text-muted)">progress-spin 0.9s</span></span>
+  </div>
+  <p class="lead">Todo motion se desactiva bajo <code>prefers-reduced-motion: reduce</code>.</p>
+
+  <h2>Componentes</h2>
+  <div class="row" style="margin-bottom:16px">
+    <button class="btn btn-primary">Aprobar</button>
+    <button class="btn btn-danger">Rechazar</button>
+    <button class="btn btn-ghost">Cancelar</button>
+    <button class="btn btn-primary" disabled style="opacity:0.5;cursor:not-allowed">Enviando…</button>
+  </div>
+  <div class="card-demo">
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <strong style="font-size:15px">Recetario food trucks</strong>
+      <span class="badge">v1 · en revisión</span>
+    </div>
+    <label for="demo-input" style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:6px">Comentario (opcional)</label>
+    <input id="demo-input" class="input-demo" type="text" placeholder="Por qué aprobás o rechazás…">
+  </div>
+</main>
+</body>
+</html>

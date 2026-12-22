@@ -1,0 +1,10 @@
+{
+  "title": "Flujo del ejecutor (F3)",
+  "brief": "UI del ejecutor en OfficeFlow AI: brief → job en curso → revisión del artefacto generado con el gate humano de decisión (aprobar/rechazar). El frontend habla solo con el backend (orquestador). v1 = Nivel 2 (spec + contenido generado); el ejecutor no publica nada.",
+  "feature": "odd/tasks/executor-frontend.md",
+  "artboards": [
+    { "file": "01-panel-lateral.html", "title": "Panel lateral", "tradeoff": "Consistente con el drawer de research; espacio de lectura limitado por el ancho del panel", "width": 1440, "height": 900 },
+    { "file": "02-revision-completa.html", "title": "Revisión a pantalla completa", "tradeoff": "Máximo foco de lectura del artefacto; se separa del patrón de drawer", "width": 1440, "height": 900 },
+    { "file": "03-split-decisiones.html", "title": "Split documento + decisiones", "tradeoff": "Decisiones, procedencia y errores siempre visibles; documento más angosto", "width": 1440, "height": 900 }
+  ]
+}

@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02 · Revisión a pantalla completa — Ejecutor</title>
+<style>
+:root{
+  --bg:#0e1116; --surface:#151a21; --surface-2:#1c232d; --surface-3:#232c38;
+  --border:#2a3441; --text:#e7ebf0; --text-muted:#9aa6b4; --text-faint:#677484;
+  --accent:#22c55e; --accent-strong:#16a34a; --accent-soft:rgba(34,197,94,0.14);
+  --danger:#f87171; --danger-soft:rgba(248,113,113,0.12);
+  --radius:10px; --radius-lg:14px; --shadow:0 10px 30px rgba(0,0,0,0.35);
+  font-family:Inter,system-ui,Arial,sans-serif; -webkit-font-smoothing:antialiased;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);height:900px;display:flex;flex-direction:column}
+.topbar{display:flex;align-items:center;gap:12px;padding:14px 28px;border-bottom:1px solid var(--border);background:var(--surface);position:sticky;top:0}
+.topbar h1{font-size:17px;margin:0}
+.topbar .sub{font-size:13px;color:var(--text-muted)}
+.provenance{display:flex;gap:6px;margin-left:auto}
+.chip{background:var(--surface-3);border:1px solid var(--border);border-radius:6px;padding:3px 8px;font-size:12px;color:var(--text-muted)}
+.badge{display:inline-flex;align-items:center;gap:6px;background:var(--accent-soft);color:var(--accent);border-radius:20px;padding:3px 10px;font-size:12px;font-weight:600}
+.badge .dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.doc{flex:1;overflow-y:auto;padding:36px 28px}
+.doc article{max-width:760px;margin:0 auto}
+.doc .lede{font-size:14px;color:var(--text-muted);margin-bottom:24px;line-height:1.6}
+.doc section{margin-bottom:28px}
+.doc h2{font-size:18px;margin:0 0 8px}
+.doc p{font-size:15px;color:var(--text-muted);margin:0;line-height:1.65}
+.error-block{background:var(--danger-soft);border:1px solid var(--danger);border-radius:var(--radius);padding:14px 16px;font-size:14px;color:var(--danger);margin-bottom:28px}
+.error-block strong{display:block;margin-bottom:4px}
+.error-block span{color:var(--text-muted)}
+.gatebar{border-top:1px solid var(--border);background:var(--surface);padding:14px 28px;position:sticky;bottom:0}
+.gatebar .inner{max-width:760px;margin:0 auto;display:flex;gap:12px;align-items:center}
+.gatebar input{font:inherit;flex:1;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);color:var(--text);padding:9px 12px}
+.gatebar input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.btn{font:inherit;border-radius:var(--radius);padding:9px 20px;font-weight:600;cursor:pointer;border:1px solid transparent}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn-primary{background:var(--accent);color:#06210f}
+.btn-primary:hover{background:var(--accent-strong)}
+.btn-danger{background:var(--danger-soft);color:var(--danger);border-color:var(--danger)}
+.hint{font-size:12px;color:var(--text-faint)}
+@media (prefers-reduced-motion: reduce){.badge .dot{animation:none}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <span class="badge"><span class="dot" aria-hidden="true"></span> En revisión</span>
+  <div>
+    <h1>Recetario food trucks — Guía de 25 recetas</h1>
+    <span class="sub">Versión 1 · completado en 6m46s · gate 2 de decisión</span>
+  </div>
+  <div class="provenance" aria-label="Procedencia">
+    <span class="chip">spec: derived</span>
+    <span class="chip">outline: llm</span>
+    <span class="chip">content: generated</span>
+  </div>
+</header>
+
+<main class="doc">
+  <article>
+    <p class="lede">Artefacto generado por el ejecutor (Nivel 2: spec + contenido). El ejecutor no publica nada: esta revisión es el gate humano. Una sección no pudo generarse y se muestra como falta honesta.</p>
+
+    <section>
+      <h2>1 · Validación del nicho: food trucks en Gumroad</h2>
+      <p>El nicho muestra demanda media: 12 productos comparables y saturación media. La guía se posiciona como atajo operativo para quien arranca un food truck sin experiencia en ventas digitales.</p>
+    </section>
+    <section>
+      <h2>2 · Estructura de las 25 recetas</h2>
+      <p>Cinco categorías de dificultad creciente: desayunos express, platos únicos, opciones vegetarianas, versiones premium y menú de evento. Cada receta incluye ingredients list, margen estimado y tiempo de servicio.</p>
+    </section>
+    <section>
+      <h2>3 · Fotografía y presentación visual</h2>
+      <p>La luz natural con fondo neutro eleva la percibida de valor sin equipo profesional. Se incluyen ocho encuadres base replicables con celular.</p>
+    </section>
+    <section>
+      <h2>4 · Precios y bandas de valor (5–15 USD)</h2>
+      <p>Tres bandas de precio cubren entrada, núcleo y premium. La banda de 9 USD concentra la conversión esperada según los comparables relevados.</p>
+    </section>
+    <section>
+      <h2>5 · Canales de venta y lanzamiento</h2>
+      <p>Gumroad como canal principal: página de producto, upsell de la banda premium y email de lanzamiento a la lista corta, con checklist de siete días.</p>
+    </section>
+
+    <div class="error-block" role="alert">
+      <strong>Sección faltante: «Marketing en TikTok»</strong>
+      <span>El modelo no devolvió contenido. No se fabricó texto: la v1 queda con esta sección ausente y marcada.</span>
+    </div>
+  </article>
+</main>
+
+<form class="gatebar" aria-label="Decisión sobre el artefacto">
+  <div class="inner">
+    <span class="hint">artifact_version_id 9f2c…a1</span>
+    <input type="text" placeholder="Comentario (opcional)" aria-label="Comentario de la decisión">
+    <button type="submit" class="btn btn-primary">Aprobar</button>
+    <button type="button" class="btn btn-danger">Rechazar</button>
+  </div>
+</form>
+</body>
+</html>
