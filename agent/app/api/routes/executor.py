@@ -8,6 +8,7 @@ odd/tasks/executor-agent.md S4. F1 exposes POST + GET only; cancellation is a fo
 from datetime import datetime, timezone
 import hashlib
 import json
+import uuid
 
 from fastapi import APIRouter, HTTPException, Request, Header, status
 from fastapi.responses import JSONResponse
@@ -144,6 +145,22 @@ async def create_executor_execution(
             "Missing required fields: execution_id, job_id, attempt_id, deadline_at, brief (object)",
             EXECUTOR_INSTANCE,
         )
+
+    # Strict UUID validation: the store parses these as UUID bytes, so a non-UUID would
+    # raise ValueError inside the store and surface as a 500. Reject malformed IDs here.
+    for field_name, field_value in (
+        ("execution_id", execution_id),
+        ("job_id", job_id),
+        ("attempt_id", attempt_id),
+    ):
+        try:
+            uuid.UUID(hex=str(field_value))
+        except (ValueError, TypeError):
+            _http_error(
+                status.HTTP_400_BAD_REQUEST, "INVALID_REQUEST", "Invalid Request",
+                f"Field {field_name} must be a valid UUID",
+                EXECUTOR_INSTANCE,
+            )
 
     deadline_at = _parse_deadline(deadline_at_str, EXECUTOR_INSTANCE)
 

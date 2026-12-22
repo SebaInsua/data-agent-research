@@ -8,6 +8,7 @@ import hashlib
 import importlib
 import json
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -66,13 +67,13 @@ class FakeExecutorStore:
         return self.executions.get(execution_id), False
 
 
-def _valid_body(execution_id="exec-001", job_id="job-001", attempt_id="att-001"):
+def _valid_body(execution_id=None, job_id=None, attempt_id=None):
     deadline = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
     return {
         "contract_version": "1.0",
-        "execution_id": execution_id,
-        "job_id": job_id,
-        "attempt_id": attempt_id,
+        "execution_id": execution_id or str(uuid.uuid4()),
+        "job_id": job_id or str(uuid.uuid4()),
+        "attempt_id": attempt_id or str(uuid.uuid4()),
         "deadline_at": deadline,
         "brief": {
             "concept": {"title_stem": "Recetario de cocina peruana"},
@@ -111,16 +112,17 @@ def test_executor_route_requires_bearer(client):
 
 
 def test_executor_route_accepts_valid_brief(client):
+    request_body = _valid_body()
     response = client.post(
         "/v1/executor-executions",
-        json=_valid_body(),
+        json=request_body,
         headers=_auth() | {"Idempotency-Key": "key-1"},
     )
     assert response.status_code == 202
     body = response.json()
-    assert body["execution_id"] == "exec-001"
+    assert body["execution_id"] == request_body["execution_id"]
     assert body["state"] == "queued"
-    assert response.headers["location"] == "/v1/executor-executions/exec-001"
+    assert response.headers["location"] == "/v1/executor-executions/" + request_body["execution_id"]
 
 
 def test_executor_route_rejects_missing_idempotency_key(client):
@@ -138,6 +140,17 @@ def test_executor_route_rejects_missing_brief(client):
         headers=_auth() | {"Idempotency-Key": "key-1"},
     )
     assert response.status_code == 400
+
+
+def test_executor_route_rejects_invalid_uuid(client):
+    body = _valid_body(execution_id="not-a-uuid")
+    response = client.post(
+        "/v1/executor-executions",
+        json=body,
+        headers=_auth() | {"Idempotency-Key": "key-1"},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "INVALID_REQUEST"
 
 
 def test_executor_route_rejects_past_deadline(client):
@@ -164,7 +177,7 @@ def test_executor_route_idempotent_replay(client):
 def test_executor_route_idempotency_conflict(client):
     headers = _auth() | {"Idempotency-Key": "key-1"}
     client.post("/v1/executor-executions", json=_valid_body(), headers=headers)
-    different = _valid_body(execution_id="exec-002")
+    different = _valid_body(execution_id=str(uuid.uuid4()))
     response = client.post("/v1/executor-executions", json=different, headers=headers)
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "IDEMPOTENCY_CONFLICT"
@@ -172,10 +185,11 @@ def test_executor_route_idempotency_conflict(client):
 
 def test_executor_route_execution_id_conflict(client):
     headers = _auth() | {"Idempotency-Key": "key-1"}
-    client.post("/v1/executor-executions", json=_valid_body(execution_id="exec-dup"), headers=headers)
+    dup_id = str(uuid.uuid4())
+    client.post("/v1/executor-executions", json=_valid_body(execution_id=dup_id), headers=headers)
     response = client.post(
         "/v1/executor-executions",
-        json=_valid_body(execution_id="exec-dup", job_id="job-002", attempt_id="att-002"),
+        json=_valid_body(execution_id=dup_id, job_id=str(uuid.uuid4()), attempt_id=str(uuid.uuid4())),
         headers=_auth() | {"Idempotency-Key": "key-2"},
     )
     assert response.status_code == 409
