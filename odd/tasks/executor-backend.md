@@ -1,6 +1,6 @@
 # Feature: executor-backend — F2 (orquestación del ejecutor en el lado backend)
 
-**Status:** IN PROGRESS (F2)
+**Status:** CERRADA (F2 — T1–T7; pendiente operativo: migración 006 manual + push/PR del usuario)
 **Branch:** `feat/executor-backend` (stacked on `feat/executor-agent`, base `c90fdea`)
 **Scope:** solo F2 (backend: dispatch + persistencia del ejecutor). F3 (frontend: UI) es feature posterior, NO incluida acá. F2 cuelga del runtime de F1 (el agente ejecutor ya existe en `/v1/executor-executions`).
 
@@ -35,7 +35,7 @@ S6 (heredado de F1 S6, diseño aprobado): el backend orquesta (el frontend NO ha
 | T4 | Contrato | client: endpoints executor en `backend/app/services/data_agent_client.py` (`submit_executor_execution` + `get_executor_execution`) | c8a5f96 |
 | T5 | S1,S6 | service `backend/app/services/executor_job_service.py` (dispatch con Idempotency-Key + polling daemon thread, espejando 5s × 240) | d0ad3f4 |
 | T6 | S1,S3,S6 | route `backend/app/api/routes/executor_jobs.py` (POST crear + GET estado/result + GET lista + POST/GET decisions) | 0aa3eab |
-| T7 | S1,S6 | wiring `backend/app/main.py` (register router + cliente executor) + regresión del suite backend | — |
+| T7 | S1,S6 | wiring `backend/app/main.py` (register router + cliente executor) + regresión del suite backend | cbed1f8 |
 
 Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cierre de cada slice.
 
@@ -55,6 +55,8 @@ Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cie
 
 **L7** (T6 cerrado — route executor_jobs): TDD RED→GREEN. RED: `ImportError: cannot import name 'executor_jobs'`. GREEN: 26 passed (auth 401 ×2, validación 422 ×2, creación 201/404/503 ×3, lista por conversación ×3, estado con lazy sync ×5, decisions POST ×8, decisions GET ×3). Decisiones de diseño (concern técnico, no preguntadas): (a) el body del cliente en gate 2 solo trae `artifact_version_id`, `decision` y `comment?` — el server deriva `actor_user_id` (usuario autenticado), `content_digest` (del artefacto almacenado), `idempotency_key` (UUID fresco) y `job_id` (path); nuevo schema `ExecutorDecisionSubmitRequest`; (b) POST `/{job_id}/decisions` hace el gate 2 completo: transición CAS (`review_required→approved/rejected`) + fila de decisión, espejando el orden de research (transición primero); si persistir la falla → 500 honesto (el response ES la decisión; el retry es seguro porque la transición es idempotente y el repo permite re-decidir); (c) ownership dos pasos (job → conversación) colapsado a 404 `resource_not_found` vía helper `_require_owned_job`. Coexistencia módulos executor: 140 passed. Regression backend: 412 passed in 19.62s. RDD assess (baseRef `71da0b7`): risk medium, reviewDue false (under_budget). Commit `0aa3eab` (3 files, +1357).
 
+**L8** (T7 cerrado — wiring + regresión final): wiring mínimo en `backend/app/main.py` (import + `include_router(executor_jobs.router)`; el cliente executor es el mismo `DataAgentClient` de T4 ya construido en lifespan, cero deploy nuevo). Test de wiring de comportamiento (no estructural): esta versión de FastAPI no aplana rutas (`_IncludedRouter` sin `.path`), así que el test verifica 401 sin credenciales en las 4 superficies (POST/lista/estado/decisions) — prueba registro + auth activa. RED→GREEN real: sin router → 404 ≠ 401 (falla); con router → 1 passed. Regression backend final: 413 passed in 33.00s. RDD assess (baseRef `6acb436`): risk medium, reviewDue false (under_budget). Commit `cbed1f8` (2 files, +40). **F2 CERRADA** (T1–T7); pendiente operativo: migración 006 la aplica el usuario a mano con `BACKEND_DATABASE_URL`; push/PR (PR apilado F1→F2) = decisión del usuario. Pendiente de diseño: recovery de pollers al arranque (`get_unresolved_attempts`).
+
 ## Slice boundary
 
 - **F2 slice 1 (T1):** commit `4748056` — migración 006 + test de contrato SQL estático (410 líneas autoría).
@@ -63,4 +65,5 @@ Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cie
 - **F2 slice 4 (T4):** commit `c8a5f96` — client endpoints executor (114 líneas autoría).
 - **F2 slice 5 (T5):** commit `d0ad3f4` — service executor_job_service + test de dispatch (886 líneas autoría; slice >400 = código + tests de una misma unidad de comportamiento, se mantienen juntos).
 - **F2 slice 6 (T6):** commit `0aa3eab` — route executor_jobs + schema de submit + test de routes (1357 líneas autoría; slice >400 = código + tests de una misma unidad de comportamiento, se mantienen juntos).
-- **Boundary acumulado de rama:** 7165 líneas autoría en 23 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
+- **F2 slice 7 (T7):** commit `cbed1f8` — wiring main.py + test de wiring (40 líneas autoría; cierra la feature F2).
+- **Boundary acumulado de rama:** 7209 líneas autoría en 25 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
