@@ -32,7 +32,7 @@ S6 (heredado de F1 S6, diseño aprobado): el backend orquesta (el frontend NO ha
 | T1 | S2,S4,S5 | migración `backend/migrations/006_create_executor_jobs.sql` (4 tablas + triggers de inmutabilidad de artefactos) | 4748056 |
 | T2 | S2,S4 | schemas `backend/app/schemas/executor_job.py` (Pydantic espejando los CHECKs + mapa de transiciones consistente) | 7e4c180 |
 | T3 | S2,S3,S4 | repository `backend/app/repositories/executor_job_repository.py` (create + dispatch CAS + status updates + finalize + decisions) | 1827c7e |
-| T4 | Contrato | client: endpoints executor en `backend/app/services/data_agent_client.py` (`submit_executor_execution` + `get_executor_execution`) | — |
+| T4 | Contrato | client: endpoints executor en `backend/app/services/data_agent_client.py` (`submit_executor_execution` + `get_executor_execution`) | c8a5f96 |
 | T5 | S1,S6 | service `backend/app/services/executor_job_service.py` (dispatch con Idempotency-Key + polling daemon thread, espejando 5s × 240) | — |
 | T6 | S1,S3,S6 | route `backend/app/api/routes/executor_jobs.py` (POST crear + GET estado/result + GET lista + POST/GET decisions) | — |
 | T7 | S1,S6 | wiring `backend/app/main.py` (register router + cliente executor) + regresión del suite backend | — |
@@ -49,9 +49,12 @@ Cada task lleva sus tests (TDD RED→GREEN). Regresión del suite backend al cie
 
 **L4** (T3 cerrado — repository executor_job_repository): TDD RED→GREEN. RED: `ModuleNotFoundError: app.repositories.executor_job_repository`. GREEN: 47 passed (repository) / 84 conviviendo schemas+migración+repository. Decisión técnica (no preguntada, concern técnico): el repository NO redefine enums ni mapa de transiciones — reexporta `EXECUTOR_JOB_STATUSES`, `EXECUTOR_JOB_ATTEMPT_STATUSES`, `EXECUTOR_ARTIFACT_REPORT_STATUSES`, `EXECUTOR_DECISION_TYPES`, `EXECUTOR_VALID_TRANSITIONS` y `_validate_valid_transition` desde `app.schemas.executor_job` (mapa y validación únicos; cierra la deriva de research). Sin DDL, sin artifact UPDATE (inmutable), SQL parametrizado, CAS guards, `PartialWriteRollbackRequired` como sentinel de rollback. Regression backend: 361 passed in 24.12s. RDD assess (baseRef `ed0b009`): risk medium, reviewDue false (under_budget). Commit `1827c7e` (2 files, +1654).
 
+**L5** (T4 cerrado — client endpoints executor): TDD RED→GREEN. RED: 4 fallos (`AttributeError: submit_executor_execution`/`get_executor_execution`). GREEN: 9 passed (5 research + 4 executor). `submit_executor_execution` (POST `/v1/executor-executions`, Bearer + Idempotency-Key, `raise_for_status`) y `get_executor_execution` (GET poll, sin `raise_for_status`). Espeja la política de transporte research exacta (connect 3.0 / pool 2.0 / read 5.0 / write 5.0; el Contrato del doc decía pool 3 pero el código real de research es pool 2.0 — se espeja el código). Regression backend: 365 passed. RDD assess (baseRef `d8b831f`): risk medium, reviewDue false (under_budget). Commit `c8a5f96` (2 files, +114).
+
 ## Slice boundary
 
 - **F2 slice 1 (T1):** commit `4748056` — migración 006 + test de contrato SQL estático (410 líneas autoría).
 - **F2 slice 2 (T2):** commit `7e4c180` — schemas executor_job + test de validación (652 líneas autoría).
 - **F2 slice 3 (T3):** commit `1827c7e` — repository executor_job_repository + test de fakes (1654 líneas autoría).
-- **Boundary acumulado de rama:** 4799 líneas autoría en 17 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
+- **F2 slice 4 (T4):** commit `c8a5f96` — client endpoints executor (114 líneas autoría).
+- **Boundary acumulado de rama:** 4916 líneas autoría en 19 commits desde `origin/main` (F1 `feat/executor-agent` apilado bajo F2). Push/PR (forma de entrega: PR apilado F1→F2) = decisión del usuario.
