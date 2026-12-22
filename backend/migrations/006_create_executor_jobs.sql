@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS executor_job_attempts (
     agent_execution_id VARCHAR(255) NOT NULL UNIQUE,
     
     -- Composite unique key enabling FK from artifacts referencing attempt+job combo
-    CONSTRAINT uk_attempts_job_id UNIQUE (job_id, id),
+    CONSTRAINT uk_executor_attempts_job_id UNIQUE (job_id, id),
     
     -- 64-hex digest of request content; CHECK enforces 64-char hex format
     request_digest  VARCHAR(64) NOT NULL CHECK (request_digest ~ '^[0-9a-fA-F]{64}$'),
@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS executor_artifact_versions (
                 ON DELETE RESTRICT,
     
     -- Composite unique key enabling decisions FK to same-job verification
-    CONSTRAINT uk_artifacts_job_id UNIQUE (job_id, id),
+    CONSTRAINT uk_executor_artifacts_job_id UNIQUE (job_id, id),
     
     -- Version within job globally unique; positive integer CHECK below
     version             INTEGER NOT NULL CHECK (version > 0),

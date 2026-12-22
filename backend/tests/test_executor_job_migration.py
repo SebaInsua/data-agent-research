@@ -94,7 +94,7 @@ def test_executor_job_attempts_schema():
     # Unique agent execution id (mirror of agent_research_id).
     assert "agent_execution_id VARCHAR(255) NOT NULL UNIQUE" in section
     # Composite unique anchor for the artifact FK.
-    assert "CONSTRAINT uk_attempts_job_id UNIQUE (job_id, id)" in section
+    assert "CONSTRAINT uk_executor_attempts_job_id UNIQUE (job_id, id)" in section
     # 64-hex request digest.
     assert "request_digest  VARCHAR(64) NOT NULL" in section
     assert "request_digest ~ '^[0-9a-fA-F]{64}$'" in section
@@ -114,7 +114,7 @@ def test_executor_artifact_versions_schema():
     assert "FOREIGN KEY (job_id, attempt_id)" in section
     assert "REFERENCES executor_job_attempts(job_id, id)" in section
     # Composite unique anchor for the decision FK.
-    assert "CONSTRAINT uk_artifacts_job_id UNIQUE (job_id, id)" in section
+    assert "CONSTRAINT uk_executor_artifacts_job_id UNIQUE (job_id, id)" in section
     assert "version             INTEGER NOT NULL CHECK (version > 0)" in section
     assert "schema_version      VARCHAR(100) NOT NULL" in section
     # product_jsonb (faithful name for the executor's product).
