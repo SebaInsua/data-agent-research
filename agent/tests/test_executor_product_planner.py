@@ -8,6 +8,86 @@ BRIEF = {
     "mvp_scope": {"format": "pdf", "first_version": "25 recetas"},
 }
 
+# Brief evaluated in job 2daa4c6f: no product_type, differentiation, objective
+# or success_criteria, so the spec used to come out with product_type "",
+# value_prop null and success_criteria null (executor-quality-hardening S3).
+EVALUATED_BRIEF = {
+    "concept": {"title_stem": "Recetario vegano semanal", "niche": "gastronomia"},
+    "audience": "personas que cocinan en casa",
+    "tone": "claro",
+    "mvp_scope": {"format": "pdf", "first_version": "25 recetas"},
+}
+
+
+def _outline_payload(monkeypatch):
+    """Stub the model so tests never touch Strata (port 8080)."""
+    payload = json.dumps({"outline": ["Introduccion"]}, ensure_ascii=False)
+    monkeypatch.setattr(
+        pp, "call_executor_model", lambda messages, response_format=None: payload
+    )
+
+
+def test_planner_fills_missing_spec_fields_from_brief(monkeypatch):
+    """S3/T3: value_prop, success_criteria and product_type must be non-empty
+    even when the brief lacks them, derived from niche/audience/tone/format/
+    first_version count."""
+    _outline_payload(monkeypatch)
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+
+    value_prop = spec["value_prop"]
+    assert isinstance(value_prop, str) and value_prop.strip(), value_prop
+    # Derived from the brief: title, promised count, audience, tone and format.
+    assert "Recetario vegano semanal" in value_prop
+    assert "25 recetas" in value_prop
+    assert "personas que cocinan en casa" in value_prop
+    assert "claro" in value_prop
+    assert "pdf" in value_prop
+
+    criteria = spec["success_criteria"]
+    assert isinstance(criteria, list) and criteria
+    assert all(isinstance(item, str) and item.strip() for item in criteria)
+    # Tied to the promised count and the brief inputs (S2 coherence anchor).
+    assert any("25" in item for item in criteria)
+    assert any("personas que cocinan en casa" in item for item in criteria)
+    assert any("claro" in item for item in criteria)
+    assert any("pdf" in item for item in criteria)
+
+    product_type = spec["product_type"]
+    assert isinstance(product_type, str) and product_type.strip(), product_type
+    assert "pdf" in product_type
+
+
+def test_planner_derives_spec_fields_without_any_brief_hints(monkeypatch):
+    """Even a near-empty brief must still produce non-empty spec fields."""
+    _outline_payload(monkeypatch)
+
+    spec = pp.product_planner({"brief": {}})["spec"]
+
+    assert isinstance(spec["value_prop"], str) and spec["value_prop"].strip()
+    assert isinstance(spec["success_criteria"], list) and spec["success_criteria"]
+    assert all(item.strip() for item in spec["success_criteria"])
+    assert isinstance(spec["product_type"], str) and spec["product_type"].strip()
+
+
+def test_planner_preserves_explicit_spec_fields(monkeypatch):
+    """PRESERVE: explicit brief values still pass through untouched."""
+    _outline_payload(monkeypatch)
+
+    brief = {
+        "concept": {"title_stem": "Curso de jazz", "product_type": "course"},
+        "objective": "enseñar jazz desde cero",
+        "differentiation": ["enrollment abierto"],
+        "success_criteria": ["primeros 10 alumnos"],
+        "mvp_scope": {"format": "video", "first_version": "5 lecciones"},
+    }
+
+    spec = pp.product_planner({"brief": brief})["spec"]
+
+    assert spec["product_type"] == "course"
+    assert spec["value_prop"] == ["enrollment abierto"]
+    assert spec["success_criteria"] == ["primeros 10 alumnos"]
+
 
 def test_product_planner_caps_long_outline(monkeypatch):
     """El planner recorta el outline al tope configurado (default 10).
