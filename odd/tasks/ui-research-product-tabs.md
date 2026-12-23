@@ -5,7 +5,7 @@ Redesign the frontend layout: research stays in the chat, but artifacts/products
 ## Status
 
 - **Design**: directions in `design/research-product-tabs/` (see Log L2).
-- **Design approved by user (L5)**; implementation in progress (T2–T8, workers frontend/backend in parallel).
+- **Design approved by user (L5)**; implementation COMPLETE (L7): frontend unit `da35f25`, backend unit `d4c0f74` on `feat/ui-research-product-tabs`; backend regression 478 passed (baseline 454 + 24 new); live smoke green. Remaining: user's push decision and browser UX check.
 
 ## Specs
 
@@ -25,14 +25,14 @@ Agent decisions (recorded here, user may override):
 
 | ID | Spec | Route | Commit |
 |----|------|-------|--------|
-| T1 | S1-S6 | design — artboards for the new layout in `design/research-product-tabs/` | pendiente |
-| T2 | S1,S6 | frontend — top tabs «Investigaciones»/«Productos»; research chat keeps conversation + research panels, loses executor/product panels | pendiente |
-| T3 | S2,D1 | frontend — Productos section: product list with statuses; gate-2 approve/reject moved here from ExecutorDrawer/chat | pendiente |
-| T4 | S3,S5 | frontend — product split view: embedded PDF viewer (blob fetch with auth) + download | pendiente |
-| T5 | S3,S4,D3 | backend — product chat endpoint (persisted messages, artifact context) | pendiente |
-| T6 | S4,D2 | backend — change pipeline: agent edit -> new artifact version -> PDF re-render | pendiente |
-| T7 | S4,S5 | frontend — wire product chat to T5/T6; viewer refreshes on new version | pendiente |
-| T8 | all | verification — frontend build, backend regression, live flow check | pendiente |
+| T1 | S1-S6 | design — artboards for the new layout in `design/research-product-tabs/` | 459ccbb |
+| T2 | S1,S6 | frontend — top tabs «Investigaciones»/«Productos»; research chat keeps conversation + research panels, loses executor/product panels | da35f25 |
+| T3 | S2,D1 | frontend — Productos section: product list with statuses; gate-2 approve/reject moved here from ExecutorDrawer/chat | da35f25 |
+| T4 | S3,S5 | frontend — product split view: embedded PDF viewer (blob fetch with auth) + download | da35f25 |
+| T5 | S3,S4,D3 | backend — product chat endpoint (client-side messages v1, artifact context) | d4c0f74 |
+| T6 | S4,D2 | backend — change pipeline: agent edit -> new artifact version -> PDF renders latest | d4c0f74 |
+| T7 | S4,S5 | frontend — wire product chat to T5/T6; viewer refreshes on new version | da35f25 |
+| T8 | all | verification — frontend build, backend regression, live flow check | — (see L7) |
 
 ## Log
 
@@ -41,3 +41,5 @@ Agent decisions (recorded here, user may override):
 - **L3 (user, decisions via questionnaire)**: «Chat real que modifica el producto» (S4); «Visor de PDF embebido» (S5); «Tabs arriba» (S6).
 - **L4 (user, verbatim)**: «Perfecto me encanta el diseño, te pido tambien si le cambias el diseño visual tipos el tema y los colores, quiero una tonalidad verde marino con beige y intenta hacerlo un poco mas interactivo ponele mas onda» — layout approved; visual restyle to verde marino + beige with real interactivity. All three artboards rewritten in place with the new palette and working interactions (composer replies, PDF page navigation, gate-2 approve/reject state changes, split-view overlay, toasts); `prefers-reduced-motion` respected.
 - **L5 (user, verbatim)**: «Me gusta, implementalo asi de momento, no te olvides de agregar igualmente las funciones para eliminar la conversacion la papelera etc» — design approved, implementation authorized; the redesign MUST keep all existing conversation management (delete conversation, trash/papelera with restore and permanent delete) working. Agent revision: D3 changed to client-side messages for v1 (no migration).
+- **L6 (work)**: frontend worker (my033jgw-2-no5p) completed T2/T3/T4/T7-UI + palette: build exit 0, lint exit 0, `Sidebar.tsx` untouched (L5 flows intact), new components ProductsTab/ProductSplitView/ProductChat + product.ts. Committed on `feat/ui-research-product-tabs`: `459ccbb` (docs: feature doc + artboards) and `da35f25` (frontend unit, ~738 changed lines + 4 new files). Slice boundary note: cumulative authored diff vs `origin/main` spans 56 commits (54 pre-existing); delivery shape is decided at publish time, not here. Backend worker (my033jh1-3-pohn) running T5/T6.
+- **L7 (work)**: backend worker (my033jh1-3-pohn) completed T5/T6 + freshness: new `POST /executor-jobs/{job_id}/product-chat` (owner-scoped, 400/401/404/409/500), change pipeline validates fenced-JSON artifact against the assemble_product shape and inserts a new `executor_artifact_versions` row (no migration, no agent-side change — reuses the backend's LangGraph `app.state.graph`); `GET .../product` now renders the LATEST version (new repo fn `get_latest_executor_artifact_version`). Tests: 24 new + related 110 focused passed; full regression 478 passed (baseline 454 + 24). Committed `d4c0f74`. Incident: the long-running backend process (job-2) predated the new code (product-chat answered 404); stopped it and restarted as job-6 (`uvicorn app.main:app --port 8000`); live smoke after restart: health OK, product-chat unauth -> 401 (route + auth gate live), frontend 200, agent healthy. Known v1 degradations (accepted): artifacts > 24000 chars serialized are question-only with honest refusal of changes; ephemeral checkpointer threads accumulate one chain per turn.
