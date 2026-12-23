@@ -191,7 +191,12 @@ _MEDIA_SKIP_HINTS = (
 # Bonus types v1: weekly_planner + checklist (recipe_card deferred); only those
 # keys may appear in bonus_plan. Mapping is deterministic by product_type/title.
 _COOKING_HINTS = ("cooking", "cook", "recipes", "recipe", "cocina", "cocinar", "recetario", "receta")
-_FITNESS_HINTS = ("fitness", "workout", "ejercicio", "entrenamiento", "gym", "gimnasio")
+# Spanish/running terms matter: titles like «Nutrición para corredores» normalize to
+# accent-free lowercase, so hints must be written that way (L8, post-QA fix).
+_FITNESS_HINTS = (
+    "fitness", "workout", "ejercicio", "entrenamiento", "gym", "gimnasio",
+    "correr", "corredor", "running", "maraton", "nutricion", "deporte", "atleta",
+)
 
 # "Capitulo 3: X", "Paso 1 - X", "3. X", "Seccion 2) X": leading numbering/markers.
 _SECTION_NUMBER_RE = re.compile(

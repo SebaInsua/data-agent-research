@@ -218,6 +218,9 @@ def test_bonus_plan_maps_product_keywords(monkeypatch):
         ({"concept": {"title_stem": "Guia de cocina vegana"}}, ["weekly_planner", "checklist"]),
         ({"concept": {"title_stem": "Rutina de ejercicio en casa"}}, ["weekly_planner", "checklist"]),
         ({"concept": {"title_stem": "Programa de entrenamiento"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Nutrición para corredores amateur"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Running para principiantes"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Guía de nutrición deportiva"}}, ["weekly_planner", "checklist"]),
         ({"concept": {"title_stem": "Curso de jazz"}}, ["checklist"]),
         ({"concept": {"title_stem": "Plan de finanzas"}}, ["checklist"]),
     ]
