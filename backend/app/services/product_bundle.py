@@ -5,8 +5,8 @@ Stdlib ``zipfile`` (ZIP_DEFLATED) — no new dependencies. Structure:
 - ``producto.pdf`` — the image-embedded product PDF,
 - ``imagenes/<section-slug>.jpg`` — every embedded stock image (sanitized slug),
 - ``bonuses/<type>.pdf`` — each rendered printable bonus,
-- ``README.txt`` — what the bundle contains, the Pexels credit line with the
-  photographers used, and the note that images are stock.
+- ``README.txt`` — what the bundle contains, the stock-credit line with the
+  photographers used and the image banks named, and the note that images are stock.
 
 One fetch per query is shared between the PDF render and the ``imagenes/``
 files, so the embedded and shipped images are byte-identical. Stock image
@@ -41,8 +41,8 @@ def _slugify(text: str) -> str:
     return slug or "imagen"
 
 
-def _readme_text(photographer_credits: list[str], has_images: bool, bonus_names: list[str]) -> str:
-    """Plain-text README: bundle contents, stock note, and Pexels credit line."""
+def _readme_text(photographer_credits: list[str], sources: list[str], has_images: bool, bonus_names: list[str]) -> str:
+    """Plain-text README: bundle contents, stock note, and stock-credit line."""
     lines = [
         "Este ZIP contiene el producto digital terminado:",
         "",
@@ -53,11 +53,12 @@ def _readme_text(photographer_credits: list[str], has_images: bool, bonus_names:
     if bonus_names:
         lines.append("- bonuses/: bonuses imprimibles (" + ", ".join(bonus_names) + ").")
     lines.append("")
+    bank_names = ", ".join(sources) if sources else "Pexels/Pixabay"
     lines.append(
-        "Las imágenes son de banco de imágenes Pexels (uso comercial permitido)."
+        f"Las imágenes son de banco de imágenes ({bank_names} — uso comercial permitido)."
     )
     if photographer_credits:
-        lines.append("Fotos de: " + ", ".join(photographer_credits) + " (Pexels).")
+        lines.append("Fotos de: " + ", ".join(photographer_credits) + ".")
     else:
         lines.append("No se incluyeron imágenes de stock en este paquete.")
     lines.append("")
@@ -91,6 +92,7 @@ def build_product_bundle(artifact: dict, image_fetcher=None) -> bytes:
     # Images: one entry per resolved media-plan entry with a fetchable image.
     image_entries: list[tuple[str, bytes]] = []
     credits: list[str] = []
+    sources: list[str] = []
     used_slugs: set[str] = set()
     for entry in resolve_media_plan(artifact):
         image = fetch_once(entry["image_query"])
@@ -107,6 +109,9 @@ def build_product_bundle(artifact: dict, image_fetcher=None) -> bytes:
         photographer = str(image.get("photographer") or "").strip()
         if photographer and photographer not in credits:
             credits.append(photographer)
+        source = str(image.get("source") or "").strip()
+        if source and source not in sources:
+            sources.append(source)
 
     # Bonuses: requested types only, unknown types ignored, deduplicated.
     spec = artifact.get("spec") or {}
@@ -129,5 +134,5 @@ def build_product_bundle(artifact: dict, image_fetcher=None) -> bytes:
         archive.writestr("producto.pdf", pdf_bytes)
         for name, data in image_entries + bonus_entries:
             archive.writestr(name, data)
-        archive.writestr("README.txt", _readme_text(credits, bool(image_entries), bonus_names))
+        archive.writestr("README.txt", _readme_text(credits, sources, bool(image_entries), bonus_names))
     return buffer.getvalue()

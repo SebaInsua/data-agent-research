@@ -1,4 +1,4 @@
-"""Tests for the Pexels stock image client (T2, specs S1/S4).
+"""Tests for the stock image client (Pexels/Pixabay providers, T2, specs S1/S4).
 
 httpx is fully mocked — no network access is ever made. Cache files live in
 pytest's ``tmp_path`` (system temp directory), never in the repository.
@@ -27,6 +27,24 @@ SEARCH_PAYLOAD = {
             "height": 750,
         }
     ]
+}
+
+PIXABAY_API_KEY = "test-pixabay-key"
+PIXABAY_SEARCH_URL = "https://pixabay.com/api/"
+PIXABAY_SEARCH_PAYLOAD = {
+    "total": 1,
+    "totalHits": 1,
+    "hits": [
+        {
+            "id": 123,
+            "pageURL": "https://pixabay.com/photos/vegan-bowl-123/",
+            "webformatURL": "https://pixabay.com/get/vegan-bowl_640.jpg",
+            "largeImageURL": "https://pixabay.com/get/vegan-bowl_1280.jpg",
+            "user": "Ana Perez",
+            "imageWidth": 640,
+            "imageHeight": 425,
+        }
+    ],
 }
 
 
@@ -78,6 +96,7 @@ class TestFetchImageSuccess:
             "photographer_url": "https://www.pexels.com/@ana-perez",
             "width": 1260,
             "height": 750,
+            "source": "Pexels",
         }
         # the search request follows the documented contract
         args, kwargs = client.get.call_args_list[0]
@@ -122,6 +141,7 @@ class TestFetchImageSuccess:
 class TestFetchImageDegradation:
     def test_missing_api_key_returns_none_without_http(self, monkeypatch, tmp_path):
         monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+        monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
         module, _client = _make_httpx_module([])
         with patch.object(stock_images, "httpx", module):
             assert stock_images.fetch_image("cualquiera", cache_dir=tmp_path) is None
@@ -178,3 +198,75 @@ class TestFetchImageCache:
         assert first == second
         assert module.Client.call_count == 2
         assert client.get.call_count == 4
+
+
+class TestPixabayProvider:
+    """Pixabay is the fallback provider when no Pexels key is set."""
+
+    def test_success_returns_parsed_image_dict(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PIXABAY_API_KEY", PIXABAY_API_KEY)
+        monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+        module, client = _make_httpx_module(
+            [FakeResponse(payload=PIXABAY_SEARCH_PAYLOAD), FakeResponse(content=IMAGE_BYTES)]
+        )
+        with patch.object(stock_images, "httpx", module):
+            result = stock_images.fetch_image("desayuno vegano", cache_dir=tmp_path)
+        assert result == {
+            "bytes": IMAGE_BYTES,
+            "photographer": "Ana Perez",
+            "photographer_url": "https://pixabay.com/photos/vegan-bowl-123/",
+            "width": 640,
+            "height": 425,
+            "source": "Pixabay",
+        }
+        args, kwargs = client.get.call_args_list[0]
+        assert args[0] == PIXABAY_SEARCH_URL
+        assert kwargs["params"]["key"] == PIXABAY_API_KEY
+        assert kwargs["params"]["q"] == "desayuno vegano"
+        assert kwargs["params"]["image_type"] == "photo"
+        assert kwargs["params"]["per_page"] == 1
+        assert kwargs["params"]["safesearch"] == "true"
+        # the image download uses hits[0].webformatURL
+        assert client.get.call_args_list[1][0][0] == PIXABAY_SEARCH_PAYLOAD["hits"][0]["webformatURL"]
+
+    def test_falls_back_to_large_image_url_when_webformat_missing(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PIXABAY_API_KEY", PIXABAY_API_KEY)
+        monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+        payload = json.loads(json.dumps(PIXABAY_SEARCH_PAYLOAD))
+        del payload["hits"][0]["webformatURL"]
+        module, client = _make_httpx_module(
+            [FakeResponse(payload=payload), FakeResponse(content=IMAGE_BYTES)]
+        )
+        with patch.object(stock_images, "httpx", module):
+            result = stock_images.fetch_image("cena", cache_dir=tmp_path)
+        assert result["bytes"] == IMAGE_BYTES
+        assert client.get.call_args_list[1][0][0] == payload["hits"][0]["largeImageURL"]
+
+    def test_http_error_returns_none(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PIXABAY_API_KEY", PIXABAY_API_KEY)
+        monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+        module, _client = _make_httpx_module([FakeResponse(status_code=500)])
+        with patch.object(stock_images, "httpx", module):
+            assert stock_images.fetch_image("desayuno", cache_dir=tmp_path) is None
+
+    def test_empty_hits_return_none(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PIXABAY_API_KEY", PIXABAY_API_KEY)
+        monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+        module, _client = _make_httpx_module([FakeResponse(payload={"hits": []})])
+        with patch.object(stock_images, "httpx", module):
+            assert stock_images.fetch_image("desayuno", cache_dir=tmp_path) is None
+
+
+class TestProviderSelection:
+    def test_pexels_preferred_when_both_keys_set(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PEXELS_API_KEY", API_KEY)
+        monkeypatch.setenv("PIXABAY_API_KEY", PIXABAY_API_KEY)
+        module, client = _make_httpx_module(
+            [FakeResponse(payload=SEARCH_PAYLOAD), FakeResponse(content=IMAGE_BYTES)]
+        )
+        with patch.object(stock_images, "httpx", module):
+            result = stock_images.fetch_image("desayuno", cache_dir=tmp_path)
+        assert result["source"] == "Pexels"
+        args, kwargs = client.get.call_args_list[0]
+        assert args[0] == SEARCH_URL
+        assert kwargs["headers"]["Authorization"] == API_KEY

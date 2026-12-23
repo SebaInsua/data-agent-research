@@ -32,7 +32,7 @@ Status: **implemented and verified** on branch `feat/product-visual-media` (comm
 ## Tasks (proposed, incremental — implementation NOT yet authorized)
 
 - **T1** (S1, S4) — *Media plan in the executor*: planner emits, per section, an image need + search query, and which bonuses fit the product. Route: **agent**. Commit: `7f3e5d3`
-- **T2** (S1, S4) — *Stock image fetching service* (Pexels/Pixabay API, free key) + local caching. Route: **backend or agent service**. Commit: `401abf2`
+- **T2** (S1, S4) — *Stock image fetching service* (Pexels/Pixabay API, free key) + local caching. Route: **backend or agent service**. Commit: `401abf2` + Pixabay fallback provider (same branch, see `## Log` L6/L7).
 - **T3** (S1) — *Embed stock images in the PDF* (`product_builder.py`, `Image` flowable). Route: **backend**. **Highest value, most reliable → do first.** Commit: `c1c6df1`
 - **T4** (S3) — *Printable bonuses* (planners / checklists / cards) via reportlab. Route: **backend**. Commit: `e7f0390`
 - **T5** (S2) — *ZIP packaging* (stdlib `zipfile`) + download route serving the bundle. Route: **backend**. Commit: `cc6d7f7`
@@ -53,7 +53,7 @@ Status: **implemented and verified** on branch `feat/product-visual-media` (comm
 ## Resolved decisions (implementation session)
 
 - Media plan lives in **`product_planner`** (extends `spec` with `media_plan` + `bonus_plan`); no new node.
-- Provider: **Pexels**; key via env var `PEXELS_API_KEY` (never committed). Graceful degradation: no key / fetch error → product builds without images.
+- Provider: **Pexels preferred, Pixabay fallback** — keys via env vars `PEXELS_API_KEY` / `PIXABAY_API_KEY` (never committed; Pexels paused new-key issuance around Sep 2026, see L6). Graceful degradation: no key / fetch error → product builds without images.
 - Images are **embedded in the PDF AND shipped as separate files** in `imagenes/`.
 - Bonus types v1: **`weekly_planner`** + **`checklist`** (derived only from real artifact content, no fabrication); `recipe_card` deferred.
 - ZIP structure: `producto.pdf`, `imagenes/<slug>.jpg`, `bonuses/<type>.pdf`, `README.txt`; route `GET /executor-jobs/{job_id}/product-bundle` (application/zip).
@@ -70,3 +70,5 @@ Status: **implemented and verified** on branch `feat/product-visual-media` (comm
 - **L3** (user): «Todavia no lo se, segun los tipicos ejemplos de productos digitales vos que me recomendas?» → recommendation given: printable bonuses + stock images are the high-value free core; video deferred (generic B-roll lowers perceived value in an ebook).
 - **L4** (user): «Sí: PDF + bonuses + imágenes» (approach confirmed; video later).
 - **L5** (user): «Guarda la feature completa detallada en un md asi abro sesion nueva y lo arranco ahi» → this doc written; **implementation NOT authorized in this session**.
+- **L6** (user, verbatim): «New API key issuance is currently paused and cannot be requested. esto dice en la pagina de pexels» → confirmed by sources: Pexels paused new API key issuance (~Sep 2026, no reopening date; existing keys frozen at 200 req/h). Pixabay API remains open with free keys (~100 req/min).
+- **L7** (user): chose «Pixabay ahora (recomendado)» when asked which image route to take → `stock_images.py` now supports both providers: Pexels preferred when `PEXELS_API_KEY` is set, Pixabay via `PIXABAY_API_KEY`; image dicts carry a `source` field and PDF captions / bundle README credit the actual bank used.

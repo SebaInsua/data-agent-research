@@ -388,7 +388,9 @@ def _stock_image_flowables(image, styles: dict) -> list:
     scale = min(max_width / width, max_height / height)
     flowables: list = [Image(io.BytesIO(data), width=width * scale, height=height * scale)]
     photographer = str(image.get("photographer") or "").strip()
-    credit = f"Foto: {photographer} · Pexels" if photographer else "Imagen de stock · Pexels"
+    source = str(image.get("source") or "").strip()
+    suffix = f" · {source}" if source else ""
+    credit = f"Foto: {photographer}{suffix}" if photographer else f"Imagen de stock{suffix}"
     flowables.append(Paragraph(md_inline(credit), styles["caption"]))
     return flowables
 

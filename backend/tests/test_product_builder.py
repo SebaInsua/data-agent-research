@@ -201,6 +201,7 @@ class TestProductImageEmbedding:
                 "photographer_url": "https://www.pexels.com/@ana-perez",
                 "width": 120,
                 "height": 80,
+                "source": "Pexels",
             }
 
         return fetch
