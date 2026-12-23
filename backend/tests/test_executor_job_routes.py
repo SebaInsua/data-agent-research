@@ -688,6 +688,86 @@ class TestExecutorDecisionPost:
         finally:
             client.app.dependency_overrides.clear()
 
+    def test_redeciding_already_approved_job_persists_decision(self, client, mock_db_pool, mock_current_user):
+        """Re-deciding a job already in the decided state records the decision instead of 409.
+
+        Regression: the CAS transition commits separately from the decision insert, so a job
+        can end up 'approved' with no decision row. Decided states are terminal in the
+        transition map, so re-running the transition would 409; the route must record the
+        decision idempotently (the repository precheck accepts an already-decided job).
+        """
+        from app.api import dependencies
+        from app.api.routes import executor_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_approved = _job_row(job_id, conversation_id, "approved", version=1)
+        artifact = _artifact_row(job_id, version=1)
+        decision_row = _decision_row(job_id, artifact["id"], decision="approved")
+        decision_row["actor_user_id"] = mock_current_user["id"]
+
+        try:
+            with (
+                patch.object(executor_jobs, "get_executor_job_by_id", return_value=job_approved),
+                patch.object(executor_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(executor_jobs, "get_executor_artifact_version", return_value=artifact),
+                patch.object(executor_jobs, "get_decision_for_version", return_value=None),
+                patch.object(executor_jobs, "update_executor_job_status", side_effect=ValueError("transition not allowed")) as mock_update,
+                patch.object(executor_jobs, "create_executor_decision", return_value=decision_row) as mock_decision,
+            ):
+                response = client.post(
+                    f"/executor-jobs/{job_id}/decisions",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"artifact_version_id": str(artifact["id"]), "decision": "approved"},
+                )
+
+            assert response.status_code == 201, response.text
+            assert response.json()["decision"] == "approved"
+            assert response.json()["actor_user_id"] == str(mock_current_user["id"])
+            mock_update.assert_not_called()
+            mock_decision.assert_called_once()
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_redeciding_already_approved_job_returns_existing_decision(self, client, mock_db_pool, mock_current_user):
+        """Re-deciding an already-decided job with a recorded decision returns it (no new insert)."""
+        from app.api import dependencies
+        from app.api.routes import executor_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+
+        conversation_id = uuid4()
+        job_id = uuid4()
+        job_approved = _job_row(job_id, conversation_id, "approved", version=1)
+        artifact = _artifact_row(job_id, version=1)
+        existing = _decision_row(job_id, artifact["id"], decision="approved")
+
+        try:
+            with (
+                patch.object(executor_jobs, "get_executor_job_by_id", return_value=job_approved),
+                patch.object(executor_jobs, "get_conversation", return_value={"id": conversation_id}),
+                patch.object(executor_jobs, "get_executor_artifact_version", return_value=artifact),
+                patch.object(executor_jobs, "get_decision_for_version", return_value=existing),
+                patch.object(executor_jobs, "update_executor_job_status", side_effect=ValueError("transition not allowed")) as mock_update,
+                patch.object(executor_jobs, "create_executor_decision") as mock_decision,
+            ):
+                response = client.post(
+                    f"/executor-jobs/{job_id}/decisions",
+                    headers={"Authorization": "Bearer any_token"},
+                    json={"artifact_version_id": str(artifact["id"]), "decision": "approved"},
+                )
+
+            assert response.status_code == 201, response.text
+            assert response.json()["decision_id"] == str(existing["id"])
+            mock_update.assert_not_called()
+            mock_decision.assert_not_called()
+        finally:
+            client.app.dependency_overrides.clear()
+
     def test_decision_returns_404_for_missing_job(self, client, mock_db_pool, mock_current_user):
         """Unknown job -> 404 and nothing is transitioned or persisted."""
         from app.api import dependencies

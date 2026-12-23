@@ -806,7 +806,12 @@ def create_executor_decision(
         if not result:
             raise ValueError("Artifact not found or does not belong to this job")
 
-        artifact_id, artifact_version, job_status, job_current_version, conversation_user_id, stored_digest = result
+        artifact_id = _row_value(result, 0, "id")
+        artifact_version = _row_value(result, 1, "version")
+        job_status = _row_value(result, 2, "status")
+        job_current_version = _row_value(result, 3, "current_version")
+        conversation_user_id = _row_value(result, 4, "user_id")
+        stored_digest = _row_value(result, 5, "content_digest")
 
         if job_status not in ("review_required", decision):
             raise ValueError(f"Job must be review_required, got {job_status}")
@@ -837,11 +842,11 @@ def create_executor_decision(
             ),
         )
         ret = cursor.fetchone()
-        if ret:
-            fields = [
-                "id", "job_id", "artifact_version_id", "decision",
-                "actor_user_id", "content_digest", "idempotency_key",
-                "comment", "created_at",
-            ]
-            return {fields[i]: ret[i] for i in range(len(fields))}
-        return None
+        if not ret:
+            return None
+        fields = [
+            "id", "job_id", "artifact_version_id", "decision",
+            "actor_user_id", "content_digest", "idempotency_key",
+            "comment", "created_at",
+        ]
+        return {name: _row_value(ret, i, name) for i, name in enumerate(fields)}

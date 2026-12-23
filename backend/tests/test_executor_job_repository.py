@@ -777,6 +777,52 @@ def test_create_decision_uuid_binding_accepted():
     assert result["decision"] == "approved"
 
 
+def test_create_decision_accepts_dict_rows_from_pool():
+    """The application pool uses row_factory=dict_row, so fetched rows are dicts.
+
+    Regression: create_executor_decision unpacked rows positionally; for a dict
+    row that yields the column *names*, so job_status became the literal string
+    'status' and the insert always raised. Columns must be read via _row_value.
+    """
+    actor = uuid4()
+    select_row = {
+        "id": str(uuid4()),
+        "version": 1,
+        "status": "review_required",
+        "current_version": 1,
+        "user_id": str(actor),
+        "content_digest": "a" * 64,
+    }
+    insert_row = {
+        "id": str(uuid4()),
+        "job_id": str(uuid4()),
+        "artifact_version_id": str(uuid4()),
+        "decision": "approved",
+        "actor_user_id": str(actor),
+        "content_digest": "a" * 64,
+        "idempotency_key": str(uuid4()),
+        "comment": None,
+        "created_at": datetime.now(),
+    }
+    cursor = FakeCursor(rows=[select_row, insert_row])
+    pool = FakePool(FakeConnection(cursor))
+
+    result = create_executor_decision(
+        pool=pool,
+        decision_id=uuid4(),
+        job_id=uuid4(),
+        artifact_version_id=uuid4(),
+        decision="approved",
+        actor_user_id=actor,
+        content_digest="a" * 64,
+        idempotency_key=uuid4(),
+    )
+    assert result is not None
+    assert result["decision"] == "approved"
+    assert result["actor_user_id"] == str(actor)
+    assert len(cursor.executed_queries) == 2
+
+
 # ===== Structural guarantees =====
 
 def test_no_artifact_update_api_exists():

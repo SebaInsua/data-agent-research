@@ -30,6 +30,7 @@ from app.api.dependencies import get_current_user
 from app.repositories.conversation_repository import get_conversation
 from app.repositories.executor_job_repository import (
     create_executor_decision,
+    get_decision_for_version,
     get_executor_artifact_version,
     get_executor_decisions_for_job,
     get_executor_job_attempts_for_job,
@@ -325,6 +326,55 @@ def download_executor_product(
     )
 
 
+def _persist_executor_decision(
+    db_pool, job_id, payload, artifact, current_user
+) -> dict[str, Any]:
+    """Persist the gate-2 decision row, mapping repository errors to HTTP status.
+
+    Shared by the normal path (after the CAS transition) and the idempotent
+    re-decision path (job already in the decided state). The repository precheck
+    accepts a job that is already in the requested decided state, so this is safe
+    to call for both.
+    """
+    try:
+        decision = create_executor_decision(
+            pool=db_pool,
+            decision_id=uuid4(),
+            job_id=job_id,
+            artifact_version_id=payload.artifact_version_id,
+            decision=payload.decision,
+            actor_user_id=current_user["id"],
+            content_digest=artifact["content_digest"],
+            idempotency_key=uuid4(),
+            comment=payload.comment,
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "business_rule_violation", "message": str(e)},
+        )
+    except Exception:
+        logger.exception("Decision persistence failed for job %s", job_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": "internal_error",
+                "message": "No se pudo persistir la decisión del artefacto.",
+            },
+        )
+
+    if decision is None:
+        logger.error("Decision insert returned no row for job %s", job_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": "internal_error",
+                "message": "No se pudo persistir la decisión del artefacto.",
+            },
+        )
+    return decision
+
+
 @router.post(
     "/{job_id}/decisions",
     response_model=ExecutorDecisionResponse,
@@ -372,6 +422,18 @@ def submit_executor_decision(
             },
         )
 
+    # Idempotent re-decision: the job is already in the requested decided state.
+    # Decided states are terminal in EXECUTOR_VALID_TRANSITIONS, so re-running the
+    # CAS transition would 409. Instead, return the recorded decision when present,
+    # or persist it directly; the repository precheck accepts an already-decided job.
+    if job["status"] == payload.decision:
+        existing = get_decision_for_version(db_pool, job_id, payload.artifact_version_id)
+        if existing is not None:
+            return _map_decision(existing)
+        return _map_decision(
+            _persist_executor_decision(db_pool, job_id, payload, artifact, current_user)
+        )
+
     try:
         updated = update_executor_job_status(
             db_pool, job_id, status=payload.decision, current_status=job["status"]
@@ -390,43 +452,9 @@ def submit_executor_decision(
             },
         )
 
-    try:
-        decision = create_executor_decision(
-            pool=db_pool,
-            decision_id=uuid4(),
-            job_id=job_id,
-            artifact_version_id=payload.artifact_version_id,
-            decision=payload.decision,
-            actor_user_id=current_user["id"],
-            content_digest=artifact["content_digest"],
-            idempotency_key=uuid4(),
-            comment=payload.comment,
-        )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"error": "business_rule_violation", "message": str(e)},
-        )
-    except Exception:
-        logger.exception("Decision persistence failed for job %s", job_id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "error": "internal_error",
-                "message": "No se pudo persistir la decisión del artefacto.",
-            },
-        )
-
-    if decision is None:
-        logger.error("Decision insert returned no row for job %s", job_id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "error": "internal_error",
-                "message": "No se pudo persistir la decisión del artefacto.",
-            },
-        )
-    return _map_decision(decision)
+    return _map_decision(
+        _persist_executor_decision(db_pool, job_id, payload, artifact, current_user)
+    )
 
 
 @router.get("/{job_id}/decisions", response_model=list[ExecutorDecisionResponse])
