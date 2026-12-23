@@ -229,7 +229,7 @@ class TestPixabayProvider:
         assert kwargs["params"]["key"] == PIXABAY_API_KEY
         assert kwargs["params"]["q"] == "desayuno vegano"
         assert kwargs["params"]["image_type"] == "photo"
-        assert kwargs["params"]["per_page"] == 1
+        assert kwargs["params"]["per_page"] == 3  # Pixabay rejects per_page=1
         assert kwargs["params"]["safesearch"] == "true"
         # the image download uses hits[0].webformatURL
         assert client.get.call_args_list[1][0][0] == PIXABAY_SEARCH_PAYLOAD["hits"][0]["webformatURL"]

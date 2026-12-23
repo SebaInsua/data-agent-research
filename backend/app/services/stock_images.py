@@ -33,6 +33,8 @@ _PEXELS_SEARCH_URL = "https://api.pexels.com/v1/search"
 _PIXABAY_SEARCH_URL = "https://pixabay.com/api/"
 _TIMEOUT_SECONDS = 10.0
 _PER_PAGE = 1
+# Pixabay only accepts per_page in {3, 10, 20, ...}; per_page=1 returns 400.
+_PIXABAY_PER_PAGE = 3
 _ORIENTATION = "landscape"
 
 
@@ -137,17 +139,24 @@ def _search_and_download_pixabay(query: str, api_key: str) -> dict | None:
     on HTTP/network errors; returns None for empty results or unusable hits.
     """
     with httpx.Client(timeout=_TIMEOUT_SECONDS) as client:
-        response = client.get(
-            _PIXABAY_SEARCH_URL,
-            params={
-                "key": api_key,
-                "q": query,
-                "image_type": "photo",
-                "per_page": _PER_PAGE,
-                "safesearch": "true",
-            },
-        )
-        response.raise_for_status()
+        try:
+            response = client.get(
+                _PIXABAY_SEARCH_URL,
+                params={
+                    "key": api_key,
+                    "q": query,
+                    "image_type": "photo",
+                    "per_page": _PIXABAY_PER_PAGE,
+                    "safesearch": "true",
+                },
+            )
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            # Sanitized: the search URL embeds the API key, so never log it.
+            logger.warning(
+                "Pixabay search failed for %r: HTTP %s", query, exc.response.status_code
+            )
+            return None
         payload = response.json() or {}
         hits = payload.get("hits") or []
         if not hits:
