@@ -1,4 +1,4 @@
-"""Authenticated ExecutorJob routes: submit, list, status/result, and gate-2 decisions.
+"""Authenticated ExecutorJob routes: submit, list, status/result, product PDF, and gate-2 decisions.
 
 Mirrors the research_jobs route pattern adapted to the executor domain:
 
@@ -8,16 +8,22 @@ Mirrors the research_jobs route pattern adapted to the executor domain:
 - GET /executor-jobs?conversation_id=... lists owner-scoped job summaries, newest first.
 - GET /executor-jobs/{job_id} returns owner-scoped state with attempt history and the
   finalized product artifact, lazily synchronized with the Agent.
+- GET /executor-jobs/{job_id}/product renders the finalized artifact (product_jsonb)
+  into a sellable PDF (cover, table of contents, body, ficha tecnica) and returns it
+  as an attachment download. The render is a pure read of stored data (no side effect).
 - POST /executor-jobs/{job_id}/decisions records the gate-2 review decision
   (approved/rejected) for the job's current artifact version: a CAS status
   transition followed by the decision row.
 - GET /executor-jobs/{job_id}/decisions lists the recorded decisions.
 """
 
+import json
+import re
+import unicodedata
 from uuid import UUID, uuid4
 
 import logging
-from fastapi import APIRouter, Depends, Request, HTTPException, status, Body, Query
+from fastapi import APIRouter, Depends, Request, HTTPException, Response, status, Body, Query
 from typing import Any
 
 from app.api.dependencies import get_current_user
@@ -42,6 +48,7 @@ from app.services.executor_job_service import (
     create_executor_job_from_initial_request,
     sync_executor_job_with_agent,
 )
+from app.services.product_builder import build_product_pdf
 from app.core.exceptions import ResourceNotFoundError
 from app.services.data_agent_client import DataAgentConfigurationError
 
@@ -141,6 +148,28 @@ def _map_decision(decision: dict) -> dict[str, Any]:
     }
 
 
+def _slugify(text: str) -> str:
+    """Normalize a product title to an ASCII, filename-safe slug."""
+    normalized = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", normalized).strip("-").lower()
+    return slug or "producto"
+
+
+def _product_filename(product_jsonb: dict, job_id: UUID) -> str:
+    """Derive a download filename from the artifact title, falling back to the job id."""
+    spec = (product_jsonb or {}).get("spec") or {}
+    title = str(spec.get("title") or "").strip()
+    base = _slugify(title) if title else f"producto-{job_id}"
+    return f"{base}.pdf"
+
+
+def _as_product_dict(product_jsonb: Any) -> dict:
+    """Accept the artifact payload as a dict or a JSON string (jsonb driver variance)."""
+    if isinstance(product_jsonb, str):
+        return json.loads(product_jsonb)
+    return product_jsonb or {}
+
+
 @router.post("", response_model=ExecutorJobResponse, status_code=status.HTTP_201_CREATED)
 def create_executor_job(
     request: Request,
@@ -238,6 +267,62 @@ def get_executor_job(
     payload["attempts"] = [_map_attempt(attempt) for attempt in attempts]
     payload["result"] = _map_artifact(result) if result else None
     return payload
+
+
+@router.get("/{job_id}/product")
+def download_executor_product(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+) -> Response:
+    """Render the finalized artifact into a sellable PDF and return it as a download.
+
+    Owner-scoped via ``_require_owned_job``. The PDF is built deterministically from
+    the current artifact version's ``product_jsonb`` (cover, table of contents, body
+    sections, ficha tecnica) by ``product_builder``; the render is a pure read of
+    stored data with no side effect, so it is a GET. The executor's honest content
+    warnings (e.g. declared recipe count below the promised count) are surfaced in
+    the ficha, never fabricated away.
+    """
+    db_pool = request.app.state.db_pool
+    job = _require_owned_job(request, job_id, current_user)
+
+    version = job.get("current_version")
+    if not version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "business_rule_violation",
+                "message": "El job no tiene un artefacto finalizado para generar el producto.",
+            },
+        )
+
+    artifact = get_executor_artifact_version(db_pool, job_id, version)
+    if artifact is None or not artifact.get("product_jsonb"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "business_rule_violation",
+                "message": "No hay contenido de producto (product_jsonb) para la versión vigente del job.",
+            },
+        )
+
+    product_jsonb = _as_product_dict(artifact["product_jsonb"])
+    try:
+        pdf_bytes = build_product_pdf(product_jsonb)
+    except Exception:
+        logger.exception("Product PDF build failed for job %s", job_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"error": "internal_error", "message": "No se pudo generar el PDF del producto."},
+        )
+
+    filename = _product_filename(product_jsonb, job_id)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post(
