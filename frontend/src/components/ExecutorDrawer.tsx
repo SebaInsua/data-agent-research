@@ -13,10 +13,6 @@ export interface ExecutorDrawerProps {
   activeExecutorJobId: string | null
   executorJobStatus: ExecutorJobPollResult | null
   executorPollError: string | null
-  deciding: boolean
-  decideComment: string
-  onDecideCommentChange(value: string): void
-  onDecide(decision: 'approved' | 'rejected'): void
   onClose(): void
 }
 
@@ -198,40 +194,10 @@ function renderJobView(props: ExecutorDrawerProps) {
         </section>
       )}
 
-      {status.status === 'review_required' && status.result && (
-        <section className="executor-gate" aria-label="Decisión sobre el artefacto">
-          <span className="executor-version">
-            Gate 2 · artifact_version_id {status.result.artifact_id.slice(0, 8)}…{status.result.artifact_id.slice(-4)} · versión {status.result.version}
-          </span>
-          <label>
-            Comentario (opcional)
-            <input
-              type="text"
-              value={props.decideComment}
-              onChange={event => props.onDecideCommentChange(event.target.value)}
-              placeholder="Por qué aprobás o rechazás…"
-              disabled={props.deciding}
-            />
-          </label>
-          <div className="executor-gate-actions">
-            <button
-              type="button"
-              className="executor-btn executor-btn-primary"
-              disabled={props.deciding}
-              onClick={() => props.onDecide('approved')}
-            >
-              {props.deciding ? '...' : 'Aprobar'}
-            </button>
-            <button
-              type="button"
-              className="executor-btn executor-btn-danger"
-              disabled={props.deciding}
-              onClick={() => props.onDecide('rejected')}
-            >
-              {props.deciding ? '...' : 'Rechazar'}
-            </button>
-          </div>
-        </section>
+      {status.status === 'review_required' && (
+        <p className="executor-decided executor-decided-review">
+          Gate 2 · la decisión (Aprobar/Rechazar) se toma en la pestaña «Productos».
+        </p>
       )}
 
       {status.status === 'approved' && (
@@ -252,8 +218,9 @@ function renderJobView(props: ExecutorDrawerProps) {
 
 /**
  * Slide-in executor panel (direction 01 · panel lateral). Shows the brief form when
- * there is no active job, and the live job view (status, artifact, gate-2 decision)
- * once a job exists. Mirrors the ResearchDrawer overlay pattern.
+ * there is no active job, and the live job view (status, artifact) once a job
+ * exists. The gate-2 decision (Aprobar/Rechazar) is NOT here (D1): it lives in
+ * the «Productos» tab. Mirrors the ResearchDrawer overlay pattern.
  */
 export function ExecutorDrawer(props: ExecutorDrawerProps) {
   if (!props.open) return null

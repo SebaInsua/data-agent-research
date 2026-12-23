@@ -28,6 +28,7 @@ import type { ResearchType } from './components/ResearchDrawer'
 import { ResearchDrawer } from './components/ResearchDrawer'
 import { ExecutorDrawer } from './components/ExecutorDrawer'
 import { ChatView } from './components/ChatView'
+import { ProductsTab } from './components/ProductsTab'
 
 // Storage key kept from the previous build so existing sessions survive the redesign.
 const TOKEN_STORAGE_KEY = 'officeflow_token'
@@ -68,19 +69,23 @@ function App() {
   const [researchGeography, setResearchGeography] = useState('')
   const [previousResearchJobId, setPreviousResearchJobId] = useState<string | null>(null)
   const [researchType, setResearchType] = useState<ResearchType>('market_validation')
+  // Top tabs (S6): «Investigaciones» keeps the sidebar + research chat; «Productos»
+  // holds the executor products out of the chat (S2/D1).
+  const [activeTab, setActiveTab] = useState<'research' | 'products'>('research')
+  // Bumped when a new executor job is submitted so the Productos gallery refreshes.
+  const [productsRefreshKey, setProductsRefreshKey] = useState(0)
   // Local map of research jobs this client knows about (job id → conversation id),
   // used to drive the sidebar badge for conversations with an active job.
   const researchJobsRef = useRef<Map<string, string>>(new Map())
 
   // Executor state (F3): mirrors the research block. The executor drawer is the
-  // executor's home (brief form -> live job view -> gate-2 decision).
+  // executor's home for the brief form and live job view; the gate-2 decision
+  // lives in the «Productos» tab (D1), not in the drawer or the chat.
   const [executorDrawerOpen, setExecutorDrawerOpen] = useState(false)
   const [activeExecutorJobId, setActiveExecutorJobId] = useState<string | null>(null)
   const [executorJobStatus, setExecutorJobStatus] = useState<ExecutorJobPollResult | null>(null)
   const [executorPollError, setExecutorPollError] = useState<string | null>(null)
   const [executorBriefForm, setExecutorBriefForm] = useState<ExecutorBriefForm>(EMPTY_EXECUTOR_BRIEF_FORM)
-  const [deciding, setDeciding] = useState(false)
-  const [decideComment, setDecideComment] = useState('')
   // Local map of executor jobs this client knows about (job id → conversation id),
   // used to drive the sidebar badge for conversations with an active executor job.
   const executorJobsRef = useRef<Map<string, string>>(new Map())
@@ -124,7 +129,7 @@ function App() {
   }
 
   function clearExecutorState() {
-    setActiveExecutorJobId(null); setExecutorJobStatus(null); setExecutorPollError(null); setDecideComment(''); setDeciding(false)
+    setActiveExecutorJobId(null); setExecutorJobStatus(null); setExecutorPollError(null)
   }
 
   async function authenticate(event: FormEvent) {
@@ -498,38 +503,17 @@ function App() {
       // Clear the form only once the submission succeeded; on failure the user's
       // input must survive so they can retry.
       setExecutorBriefForm(EMPTY_EXECUTOR_BRIEF_FORM)
-      setExecutorJobStatus(null); setExecutorPollError(null); setDecideComment('')
+      setExecutorJobStatus(null); setExecutorPollError(null)
       setActiveExecutorJobId(data.job_id)
       executorJobsRef.current.set(data.job_id, targetConversationId)
       setBadgeConversations(previous => new Set(previous).add(targetConversationId))
       setExecutorDrawerOpen(false)
+      // The product lives in the «Productos» tab: refresh the gallery too.
+      setProductsRefreshKey(previous => previous + 1)
       await loadConversations().catch(() => {})
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo registrar el trabajo del ejecutor.')
     } finally { setLoading(false) }
-  }
-
-  async function submitExecutorDecision(decision: 'approved' | 'rejected') {
-    const jobId = activeExecutorJobId
-    const artifactId = executorJobStatus?.result?.artifact_id
-    if (!jobId || !artifactId || deciding) return
-    setDeciding(true); setError('')
-    try {
-      await api(`/executor-jobs/${jobId}/decisions`, {
-        method: 'POST',
-        body: JSON.stringify({
-          artifact_version_id: artifactId,
-          decision,
-          comment: decideComment.trim() || null,
-        }),
-      })
-      // Refresh so the panel reflects the new state (approved/rejected).
-      const response = await api(`/executor-jobs/${jobId}`)
-      setExecutorJobStatus(await response.json())
-      setDecideComment('')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo registrar la decisión.')
-    } finally { setDeciding(false) }
   }
 
   function createConversation(title: string): Promise<string> {
@@ -670,8 +654,33 @@ function App() {
   const activeConversation = conversations.find(conversation => conversation.id === conversationId)
 
   return (
-    <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${mobileNavOpen ? 'mobile-nav-open' : ''}`}>
-      {mobileNavOpen && <div className="nav-backdrop" onClick={() => setMobileNavOpen(false)} />}
+    <div className="app-shell">
+      <header className="topbar">
+        <span className="brand">
+          <span className="dot" aria-hidden="true" />
+          ResearchFlow AI
+        </span>
+        <nav className="tabs" aria-label="Secciones">
+          <button
+            type="button"
+            aria-selected={activeTab === 'research'}
+            onClick={() => setActiveTab('research')}
+          >
+            Investigaciones
+          </button>
+          <button
+            type="button"
+            aria-selected={activeTab === 'products'}
+            onClick={() => setActiveTab('products')}
+          >
+            Productos
+          </button>
+        </nav>
+      </header>
+      <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${mobileNavOpen ? 'mobile-nav-open' : ''}`}>
+        {mobileNavOpen && <div className="nav-backdrop" onClick={() => setMobileNavOpen(false)} />}
+        {activeTab === 'research' ? (
+          <>
       <Sidebar
         conversations={conversations}
         folders={folders}
@@ -712,7 +721,6 @@ function App() {
         researchCancelling={researchCancelling}
         activeExecutorJobId={activeExecutorJobId}
         executorJobStatus={executorJobStatus}
-        executorPollError={executorPollError}
         backendOnline={backendOnline}
         input={input}
         selectedFiles={selectedFiles}
@@ -728,6 +736,14 @@ function App() {
         onExport={exportCurrentConversation}
         onToggleSidebar={toggleSidebar}
       />
+          </>
+        ) : (
+          <ProductsTab
+            conversations={conversations}
+            api={api}
+            refreshKey={productsRefreshKey}
+          />
+        )}
       <ResearchDrawer
         open={researchDrawerOpen}
         loading={loading}
@@ -754,12 +770,9 @@ function App() {
         activeExecutorJobId={activeExecutorJobId}
         executorJobStatus={executorJobStatus}
         executorPollError={executorPollError}
-        deciding={deciding}
-        decideComment={decideComment}
-        onDecideCommentChange={setDecideComment}
-        onDecide={submitExecutorDecision}
         onClose={() => setExecutorDrawerOpen(false)}
       />
+      </div>
     </div>
   )
 }

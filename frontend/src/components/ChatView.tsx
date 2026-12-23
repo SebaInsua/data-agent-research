@@ -33,7 +33,6 @@ export interface ChatViewProps {
   researchCancelling: boolean
   activeExecutorJobId: string | null
   executorJobStatus: ExecutorJobPollResult | null
-  executorPollError: string | null
   backendOnline: boolean
   input: string
   selectedFiles: UploadedFile[]
@@ -51,7 +50,12 @@ export interface ChatViewProps {
   onToggleSidebar(): void
 }
 
-/** Chat column: header, message list (markdown for assistant messages), job/research panels, input area. */
+/**
+ * Chat column: header, message list (markdown for assistant messages), research
+ * panels, input area. Executor status panels and the artifact/gate-2 review do
+ * NOT render here (S2/D1): the product lives in the «Productos» tab; the chat
+ * keeps only the executor trigger (the «Ejecutar» launch row).
+ */
 export function ChatView(props: ChatViewProps) {
   const fileInput = useRef<HTMLInputElement>(null)
   const isTerminal = (status: string): boolean => (TERMINAL_STATUSES as readonly string[]).includes(status)
@@ -155,32 +159,37 @@ export function ChatView(props: ChatViewProps) {
                   </button>
                 )}
                 {researchReport && (
-                  <div className="executor-launch-row" role="group" aria-label="Lanzar el ejecutor desde esta investigación">
-                    {nicheOptions.length > 0 ? (
-                      nicheOptions.map(option => (
+                  <>
+                    <div className="executor-launch-row" role="group" aria-label="Lanzar el ejecutor desde esta investigación">
+                      {nicheOptions.length > 0 ? (
+                        nicheOptions.map(option => (
+                          <button
+                            key={option.index}
+                            type="button"
+                            className="header-button"
+                            disabled={executorBusy}
+                            title={executorBusy ? 'El ejecutor ya está generando el artefacto de esta conversación' : `Completar el brief desde el nicho «${option.label}»`}
+                            onClick={() => props.onRunExecutorFromResearch(option.index)}
+                          >
+                            Ejecutar «{option.label}»
+                          </button>
+                        ))
+                      ) : (
                         <button
-                          key={option.index}
                           type="button"
                           className="header-button"
                           disabled={executorBusy}
-                          title={executorBusy ? 'El ejecutor ya está generando el artefacto de esta conversación' : `Completar el brief desde el nicho «${option.label}»`}
-                          onClick={() => props.onRunExecutorFromResearch(option.index)}
+                          title={executorBusy ? 'El ejecutor ya está generando el artefacto de esta conversación' : 'Completar el brief desde toda la investigación'}
+                          onClick={() => props.onRunExecutorFromResearch(null)}
                         >
-                          Ejecutar «{option.label}»
+                          Ejecutar con esta investigación
                         </button>
-                      ))
-                    ) : (
-                      <button
-                        type="button"
-                        className="header-button"
-                        disabled={executorBusy}
-                        title={executorBusy ? 'El ejecutor ya está generando el artefacto de esta conversación' : 'Completar el brief desde toda la investigación'}
-                        onClick={() => props.onRunExecutorFromResearch(null)}
-                      >
-                        Ejecutar con esta investigación
-                      </button>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                    <p className="executor-launch-note">
+                      El artefacto se genera y aparece en la pestaña «Productos», no acá.
+                    </p>
+                  </>
                 )}
               </div>
             </div>
@@ -202,48 +211,6 @@ export function ChatView(props: ChatViewProps) {
             <div className="message assistant">
               <div className="message-role">{ASSISTANT_LABEL}</div>
               <div className="message-content loading-text">Investigación en curso…</div>
-            </div>
-          )
-        ) : null}
-
-        {props.executorPollError ? (
-          <div className="message assistant">
-            <div className="message-role">{ASSISTANT_LABEL}</div>
-            <div className="message-content">
-              El ejecutor no pudo completarse.<br />
-              <small className="error">{props.executorPollError}</small>
-            </div>
-          </div>
-        ) : props.activeExecutorJobId && props.executorJobStatus ? (
-          props.executorJobStatus.status === 'review_required' ? (
-            <div className="message assistant">
-              <div className="message-role">{ASSISTANT_LABEL}</div>
-              <div className="message-content">
-                El artefacto está listo para tu revisión.
-                <button type="button" className="deepen-button" onClick={props.onOpenExecutor}>
-                  Revisar artefacto
-                </button>
-              </div>
-            </div>
-          ) : props.executorJobStatus.status === 'approved' ? (
-            <div className="message assistant">
-              <div className="message-role">{ASSISTANT_LABEL}</div>
-              <div className="message-content">Artefacto aprobado.</div>
-            </div>
-          ) : props.executorJobStatus.status === 'rejected' ? (
-            <div className="message assistant">
-              <div className="message-role">{ASSISTANT_LABEL}</div>
-              <div className="message-content">Artefacto rechazado.</div>
-            </div>
-          ) : isExecutorLiveStatus(props.executorJobStatus.status) ? (
-            <div className="message assistant">
-              <div className="message-role">{ASSISTANT_LABEL}</div>
-              <div className="message-content loading-text">El ejecutor está generando el artefacto…</div>
-            </div>
-          ) : (
-            <div className="message assistant">
-              <div className="message-role">{ASSISTANT_LABEL}</div>
-              <div className="message-content">El ejecutor no pudo completar el trabajo (estado: {props.executorJobStatus.status}).</div>
             </div>
           )
         ) : null}

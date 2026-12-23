@@ -1,0 +1,114 @@
+// Shared types and helpers for the Productos section (ui-research-product-tabs
+// T3/T4/T7). Executor job summaries are listed per conversation via
+// GET /executor-jobs?conversation_id=...; the split view renders the PDF from
+// GET /executor-jobs/{job_id}/product and talks to the agent through
+// POST /executor-jobs/{job_id}/product-chat.
+
+import type { ExecutorJobStatus, ExecutorJobStatusResponse } from './executor-job'
+
+/** The authenticated fetch helper used across the app (App.tsx's `api`). */
+export type ApiFn = (path: string, options?: RequestInit) => Promise<Response>
+
+/** Summary shape returned by GET /executor-jobs (ExecutorJobResponse). */
+export interface ProductJobSummary {
+  job_id: string
+  conversation_id: string
+  request_json: Record<string, unknown>
+  status: ExecutorJobStatus
+  current_version: number | null
+  created_at: string
+  updated_at: string
+}
+
+/** A listed job plus its full detail view, fetched when the gate-2 decision needs the artifact id. */
+export interface ProductItem {
+  job: ProductJobSummary
+  detail: ExecutorJobStatusResponse | null
+}
+
+/** True while the job is still producing its artifact (not settled). */
+export function isProductLive(status: ExecutorJobStatus): boolean {
+  return status === 'submitted' || status === 'executing' || status === 'reconciliation_required'
+}
+
+/** Card title from the stored brief (concept.title_stem), never fabricated. */
+export function productTitle(requestJson: Record<string, unknown>): string {
+  const concept = (requestJson.concept ?? {}) as Record<string, unknown>
+  const title = typeof concept.title_stem === 'string' ? concept.title_stem.trim() : ''
+  return title !== '' ? title : 'Producto'
+}
+
+/** Status chip labels for the Productos gallery (T3 mapping). */
+export function productStatusLabel(status: ExecutorJobStatus): string {
+  switch (status) {
+    case 'review_required':
+      return 'En revisión'
+    case 'approved':
+      return 'Aprobado'
+    case 'rejected':
+      return 'Rechazado'
+    case 'failed':
+      return 'Fallido'
+    case 'cancelled':
+      return 'Cancelado'
+    default:
+      return 'En progreso'
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PDF viewer helpers (T4/S5)
+// ---------------------------------------------------------------------------
+
+/** Extracts the download filename from a Content-Disposition header, with a fallback. */
+export function pdfFilenameFromDisposition(header: string | null, fallback: string): string {
+  const match = /filename="([^"]+)"/i.exec(header ?? '')
+  return match && match[1] !== '' ? match[1] : fallback
+}
+
+/**
+ * Best-effort page count of a PDF by scanning its raw bytes for `/Type /Page`
+ * object markers. Returns 0 when the count cannot be determined (e.g. object
+ * streams are compressed) — the UI then degrades to a neutral label instead of
+ * inventing a number.
+ */
+export async function countPdfPages(blob: Blob): Promise<number> {
+  try {
+    const buffer = await blob.arrayBuffer()
+    const text = new TextDecoder('latin1').decode(buffer)
+    const matches = text.match(/\/Type\s*\/Page\b/g)
+    return matches ? matches.length : 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Downloads the product PDF as a blob via an anchor click. Returns the filename.
+ * Throws on non-2xx responses (the caller surfaces the error honestly).
+ */
+export async function downloadProductPdf(api: ApiFn, jobId: string, fallbackFilename: string): Promise<string> {
+  const response = await api(`/executor-jobs/${jobId}/product`)
+  const blob = await response.blob()
+  const filename = pdfFilenameFromDisposition(response.headers.get('Content-Disposition'), fallbackFilename)
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  URL.revokeObjectURL(url)
+  return filename
+}
+
+// ---------------------------------------------------------------------------
+// Product chat (T7)
+// ---------------------------------------------------------------------------
+
+/** Response shape of POST /executor-jobs/{job_id}/product-chat. */
+export interface ProductChatResponse {
+  reply: string
+  changed: boolean
+  version: number
+}
