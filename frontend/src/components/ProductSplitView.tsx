@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ApiFn, ProductJobSummary } from '../product'
-import { countPdfPages, downloadProductPdf, productTitle } from '../product'
+import { countPdfPages, downloadProductBundle, downloadProductPdf, productTitle } from '../product'
 import { ProductChat } from './ProductChat'
 
 export interface ProductSplitViewProps {
@@ -28,6 +28,8 @@ export function ProductSplitView(props: ProductSplitViewProps) {
   const [version, setVersion] = useState<number | null>(job.current_version)
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState('')
+  const [zipDownloading, setZipDownloading] = useState(false)
+  const [zipError, setZipError] = useState('')
 
   // api is recreated each App render; keep the latest in a ref so the PDF
   // effect keys on the job and reload counter only.
@@ -107,6 +109,19 @@ export function ProductSplitView(props: ProductSplitViewProps) {
     }
   }
 
+  async function handleDownloadZip() {
+    if (zipDownloading) return
+    setZipDownloading(true)
+    setZipError('')
+    try {
+      await downloadProductBundle(apiRef.current, job.job_id, `${title}.zip`)
+    } catch (err) {
+      setZipError(err instanceof Error ? err.message : 'No se pudo descargar el ZIP.')
+    } finally {
+      setZipDownloading(false)
+    }
+  }
+
   const pageLabel = pdfLoading
     ? 'Cargando el PDF…'
     : pdfError
@@ -141,7 +156,17 @@ export function ProductSplitView(props: ProductSplitViewProps) {
               <div className="viewer-bar">
                 <span className="viewer-page-label" aria-live="polite">{pageLabel}</span>
                 <span className="spacer" />
+                {zipError && <small className="error viewer-download-error">{zipError}</small>}
                 {downloadError && <small className="error viewer-download-error">{downloadError}</small>}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleDownloadZip()}
+                  disabled={zipDownloading || pdfLoading || pdfError !== ''}
+                  aria-label="Descargar el paquete ZIP del producto"
+                >
+                  {zipDownloading ? 'Descargando ZIP...' : 'Descargar ZIP'}
+                </button>
                 <button
                   type="button"
                   className="btn"

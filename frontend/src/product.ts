@@ -84,22 +84,40 @@ export async function countPdfPages(blob: Blob): Promise<number> {
 }
 
 /**
+ * Turns a blob response into a browser download via an anchor click.
+ * Returns the filename taken from Content-Disposition, with a fallback.
+ */
+function saveBlobAsFile(response: Response, fallbackFilename: string): Promise<string> {
+  return response.blob().then(blob => {
+    const filename = pdfFilenameFromDisposition(response.headers.get('Content-Disposition'), fallbackFilename)
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = filename
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    URL.revokeObjectURL(url)
+    return filename
+  })
+}
+
+/**
  * Downloads the product PDF as a blob via an anchor click. Returns the filename.
  * Throws on non-2xx responses (the caller surfaces the error honestly).
  */
 export async function downloadProductPdf(api: ApiFn, jobId: string, fallbackFilename: string): Promise<string> {
   const response = await api(`/executor-jobs/${jobId}/product`)
-  const blob = await response.blob()
-  const filename = pdfFilenameFromDisposition(response.headers.get('Content-Disposition'), fallbackFilename)
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  URL.revokeObjectURL(url)
-  return filename
+  return saveBlobAsFile(response, fallbackFilename)
+}
+
+/**
+ * Downloads the product bundle (ZIP with the PDF, images and bonuses) via an
+ * anchor click. Returns the filename. Throws on non-2xx responses.
+ */
+export async function downloadProductBundle(api: ApiFn, jobId: string, fallbackFilename: string): Promise<string> {
+  const response = await api(`/executor-jobs/${jobId}/product-bundle`)
+  return saveBlobAsFile(response, fallbackFilename)
 }
 
 // ---------------------------------------------------------------------------
