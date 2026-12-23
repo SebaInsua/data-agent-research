@@ -15,6 +15,10 @@ tecnica) and returns it as an attachment download. The render is a pure read of
 - GET /executor-jobs/{job_id}/product-bundle mirrors the product route but ships
   the ZIP bundle (producto.pdf + imagenes/ + bonuses/ + README.txt) as an
   attachment download (T5, spec S2).
+- GET /executor-jobs/{job_id}/product-bundle-files lists the bundle members with
+  preview kinds (pdf/image/text) and sizes (spec S5).
+- GET /executor-jobs/{job_id}/product-bundle-file?path= serves one bundle member
+  inline for preview; the path must be an exact archive member (no traversal).
 - POST /executor-jobs/{job_id}/product-chat answers questions about the product
   and applies valid agent-proposed changes as a new artifact version (T5/T6).
 - POST /executor-jobs/{job_id}/decisions records the gate-2 review decision
@@ -23,9 +27,11 @@ tecnica) and returns it as an attachment download. The render is a pure read of
 - GET /executor-jobs/{job_id}/decisions lists the recorded decisions.
 """
 
+import io
 import json
 import re
 import unicodedata
+import zipfile
 from uuid import UUID, uuid4
 
 import logging
@@ -364,8 +370,38 @@ def download_executor_product_bundle(
         )
 
     product_jsonb = _as_product_dict(artifact["product_jsonb"])
+    bundle_bytes = _bundle_bytes(product_jsonb, job_id)
+
+    filename = f"{_product_base_name(product_jsonb, job_id)}-bundle.zip"
+    return Response(
+        content=bundle_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+_BUNDLE_FILE_MEDIA_TYPES = {
+    "pdf": "application/pdf",
+    "image": "image/jpeg",
+    "text": "text/plain; charset=utf-8",
+}
+
+
+def _bundle_file_kind(path: str) -> str:
+    """Preview kind for a bundle member: pdf, image, or text (by extension)."""
+    lowered = path.lower()
+    if lowered.endswith(".pdf"):
+        return "pdf"
+    if lowered.endswith((".jpg", ".jpeg", ".png")):
+        return "image"
+    return "text"
+
+
+def _bundle_bytes(product_jsonb: dict, job_id: UUID) -> bytes:
+    """Build the ZIP bundle; map any build failure to a 500 (shared by the
+    bundle download and the preview routes)."""
     try:
-        bundle_bytes = build_product_bundle(product_jsonb)
+        return build_product_bundle(product_jsonb)
     except Exception:
         logger.exception("Product bundle build failed for job %s", job_id)
         raise HTTPException(
@@ -373,11 +409,74 @@ def download_executor_product_bundle(
             detail={"error": "internal_error", "message": "No se pudo generar el paquete ZIP del producto."},
         )
 
-    filename = f"{_product_base_name(product_jsonb, job_id)}-bundle.zip"
+
+def _finalized_product_jsonb(request: Request, job_id: UUID, current_user: dict) -> dict:
+    """Owner-scoped artifact fetch for the preview routes (404/409 rules)."""
+    _require_owned_job(request, job_id, current_user)
+    artifact = get_latest_executor_artifact_version(request.app.state.db_pool, job_id)
+    if artifact is None or not artifact.get("product_jsonb"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "business_rule_violation",
+                "message": "El job no tiene un artefacto finalizado para generar el producto.",
+            },
+        )
+    return _as_product_dict(artifact["product_jsonb"])
+
+
+@router.get("/{job_id}/product-bundle-files")
+def list_executor_product_bundle_files(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    """List the files inside the product bundle with preview metadata (spec S5).
+
+    Mirrors ``download_executor_product_bundle``'s ownership and business rules
+    (404/409/500). The bundle is rebuilt per request; stock images are disk-cached
+    (``app.services.stock_images``), so repeat previews are cheap. Each member
+    reports ``path``, ``kind`` (pdf/image/text) and ``size`` in bytes.
+    """
+    product_jsonb = _finalized_product_jsonb(request, job_id, current_user)
+    bundle_bytes = _bundle_bytes(product_jsonb, job_id)
+    with zipfile.ZipFile(io.BytesIO(bundle_bytes)) as archive:
+        files = [
+            {"path": info.filename, "kind": _bundle_file_kind(info.filename), "size": info.file_size}
+            for info in archive.infolist()
+        ]
+    return {"files": files}
+
+
+@router.get("/{job_id}/product-bundle-file")
+def get_executor_product_bundle_file(
+    job_id: UUID,
+    request: Request,
+    file_path: str = Query(..., alias="path"),
+    current_user: dict = Depends(get_current_user),
+) -> Response:
+    """Serve one bundle file inline for frontend preview (spec S5).
+
+    ``path`` must be an exact member of the bundle (404 otherwise): the name is
+    looked up in the archive, so path traversal cannot escape it. The content
+    type follows the preview kind and the disposition is inline, so the frontend
+    can embed PDFs in an iframe and images in an <img> via blob object URLs.
+    """
+    product_jsonb = _finalized_product_jsonb(request, job_id, current_user)
+    bundle_bytes = _bundle_bytes(product_jsonb, job_id)
+    with zipfile.ZipFile(io.BytesIO(bundle_bytes)) as archive:
+        if file_path not in archive.namelist():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"error": "not_found", "message": "El archivo no pertenece al paquete del producto."},
+            )
+        content = archive.read(file_path)
+    kind = _bundle_file_kind(file_path)
+    filename = file_path.rsplit("/", 1)[-1]
     return Response(
-        content=bundle_bytes,
-        media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        content=content,
+        media_type=_BUNDLE_FILE_MEDIA_TYPES[kind],
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
     )
 
 
