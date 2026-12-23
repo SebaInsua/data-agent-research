@@ -1,0 +1,10 @@
+{
+  "title": "Rediseño research/product tabs",
+  "brief": "Separar investigaciones del producto: tabs arriba «Investigaciones»/«Productos»; el ejecutor se dispara desde el chat de research pero el producto vive en la pestaña Productos; producto listo = mitad visor PDF embebido + mitad chat de agente que modifica el producto. Dirección visual: verde marino + beige, con interacciones reales (composer que responde, navegación de páginas, aprobar/rechazar, overlay, toasts).",
+  "feature": "odd/tasks/ui-research-product-tabs.md",
+  "artboards": [
+    { "file": "01-split-exacto.html", "title": "Split exacto: producto + chat", "tradeoff": "Cumple el 50/50 pedido al pie de la letra; el selector de producto es un paso extra cuando hay varios", "width": 1440, "height": 900 },
+    { "file": "02-productos-cards.html", "title": "Galería de productos", "tradeoff": "Escalable con varios productos y muestra el gate-2 acá; un click más para entrar al producto", "width": 1440, "height": 900 },
+    { "file": "03-investigaciones-limpias.html", "title": "Investigaciones limpias", "tradeoff": "Muestra el lado research sin paneles de ejecutor/producto; el producto solo se alcanza vía CTA o tabs", "width": 1440, "height": 900 }
+  ]
+}
