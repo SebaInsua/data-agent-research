@@ -12,6 +12,9 @@ Mirrors the research_jobs route pattern adapted to the executor domain:
   (product_jsonb) into a sellable PDF (cover, table of contents, body, ficha
 tecnica) and returns it as an attachment download. The render is a pure read of
   stored data (no side effect).
+- GET /executor-jobs/{job_id}/product-bundle mirrors the product route but ships
+  the ZIP bundle (producto.pdf + imagenes/ + bonuses/ + README.txt) as an
+  attachment download (T5, spec S2).
 - POST /executor-jobs/{job_id}/product-chat answers questions about the product
   and applies valid agent-proposed changes as a new artifact version (T5/T6).
 - POST /executor-jobs/{job_id}/decisions records the gate-2 review decision
@@ -55,6 +58,7 @@ from app.services.executor_job_service import (
     sync_executor_job_with_agent,
 )
 from app.services.product_builder import build_product_pdf
+from app.services.product_bundle import build_product_bundle
 from app.services.product_chat_service import (
     MAX_PRODUCT_CHAT_MESSAGE_CHARS,
     send_product_message,
@@ -165,12 +169,16 @@ def _slugify(text: str) -> str:
     return slug or "producto"
 
 
-def _product_filename(product_jsonb: dict, job_id: UUID) -> str:
-    """Derive a download filename from the artifact title, falling back to the job id."""
+def _product_base_name(product_jsonb: dict, job_id: UUID) -> str:
+    """Derive the filename stem from the artifact title, falling back to the job id."""
     spec = (product_jsonb or {}).get("spec") or {}
     title = str(spec.get("title") or "").strip()
-    base = _slugify(title) if title else f"producto-{job_id}"
-    return f"{base}.pdf"
+    return _slugify(title) if title else f"producto-{job_id}"
+
+
+def _product_filename(product_jsonb: dict, job_id: UUID) -> str:
+    """Derive a download filename from the artifact title, falling back to the job id."""
+    return f"{_product_base_name(product_jsonb, job_id)}.pdf"
 
 
 def _as_product_dict(product_jsonb: Any) -> dict:
@@ -323,6 +331,52 @@ def download_executor_product(
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/{job_id}/product-bundle")
+def download_executor_product_bundle(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+) -> Response:
+    """Render the finalized artifact into the ZIP product bundle and download it.
+
+    Mirrors ``download_executor_product``: owner-scoped via ``_require_owned_job``,
+    built from the LATEST artifact version's ``product_jsonb``, 409 when there is
+    no finished artifact, 500 on build failure. The bundle (``producto.pdf``,
+    ``imagenes/``, ``bonuses/``, ``README.txt``) is a pure read of stored data;
+    stock image fetches degrade to None without an API key or on network trouble
+    (see ``app.services.stock_images``), so the build never fails on image issues.
+    """
+    db_pool = request.app.state.db_pool
+    _require_owned_job(request, job_id, current_user)
+
+    artifact = get_latest_executor_artifact_version(db_pool, job_id)
+    if artifact is None or not artifact.get("product_jsonb"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "business_rule_violation",
+                "message": "El job no tiene un artefacto finalizado para generar el producto.",
+            },
+        )
+
+    product_jsonb = _as_product_dict(artifact["product_jsonb"])
+    try:
+        bundle_bytes = build_product_bundle(product_jsonb)
+    except Exception:
+        logger.exception("Product bundle build failed for job %s", job_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"error": "internal_error", "message": "No se pudo generar el paquete ZIP del producto."},
+        )
+
+    filename = f"{_product_base_name(product_jsonb, job_id)}-bundle.zip"
+    return Response(
+        content=bundle_bytes,
+        media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 

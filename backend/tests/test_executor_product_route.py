@@ -262,3 +262,112 @@ class TestProductRouteRender:
             assert "producto-json-string.pdf" in response.headers.get("content-disposition", "")
         finally:
             client.app.dependency_overrides.clear()
+
+
+# --- T5 (spec S2): product-bundle ZIP download route -------------------------
+
+import io
+import zipfile
+
+
+class TestProductBundleRouteAuth:
+    def test_denies_without_credentials(self, client, import_with_jwt):
+        app, _ = import_with_jwt
+        app.dependency_overrides.clear()
+        response = client.get(f"/executor-jobs/{uuid4()}/product-bundle")
+        assert response.status_code == 401
+
+
+class TestProductBundleRouteOwnership:
+    def test_job_not_found_returns_404(self, client, mock_db_pool, mock_current_user, import_with_jwt):
+        _, executor_jobs = import_with_jwt
+        _override_user(client, mock_current_user)
+        client.app.state.db_pool = mock_db_pool
+        try:
+            with patch.object(executor_jobs, "get_executor_job_by_id", return_value=None):
+                response = client.get(f"/executor-jobs/{uuid4()}/product-bundle")
+            assert response.status_code == 404
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_conversation_not_owned_returns_404(self, client, mock_db_pool, mock_current_user, import_with_jwt):
+        _, executor_jobs = import_with_jwt
+        _override_user(client, mock_current_user)
+        client.app.state.db_pool = mock_db_pool
+        job_id = uuid4()
+        try:
+            with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), 1)), \
+                 patch.object(executor_jobs, "get_conversation", return_value=None):
+                response = client.get(f"/executor-jobs/{job_id}/product-bundle")
+            assert response.status_code == 404
+        finally:
+            client.app.dependency_overrides.clear()
+
+
+class TestProductBundleRouteBusinessRules:
+    def test_no_artifact_version_returns_409(self, client, mock_db_pool, mock_current_user, import_with_jwt):
+        _, executor_jobs = import_with_jwt
+        _override_user(client, mock_current_user)
+        client.app.state.db_pool = mock_db_pool
+        job_id = uuid4()
+        try:
+            with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), None)), \
+                 patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version", return_value=None):
+                response = client.get(f"/executor-jobs/{job_id}/product-bundle")
+            assert response.status_code == 409
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_artifact_without_product_content_returns_409(self, client, mock_db_pool, mock_current_user, import_with_jwt):
+        _, executor_jobs = import_with_jwt
+        _override_user(client, mock_current_user)
+        client.app.state.db_pool = mock_db_pool
+        job_id = uuid4()
+        try:
+            with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), 1)), \
+                 patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version",
+                              return_value=_artifact_row(job_id, product_jsonb=None)):
+                response = client.get(f"/executor-jobs/{job_id}/product-bundle")
+            assert response.status_code == 409
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_build_failure_returns_500(self, client, mock_db_pool, mock_current_user, import_with_jwt):
+        _, executor_jobs = import_with_jwt
+        _override_user(client, mock_current_user)
+        client.app.state.db_pool = mock_db_pool
+        job_id = uuid4()
+        try:
+            with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), 1)), \
+                 patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version", return_value=_artifact_row(job_id)), \
+                 patch.object(executor_jobs, "build_product_bundle", side_effect=RuntimeError("boom")):
+                response = client.get(f"/executor-jobs/{job_id}/product-bundle")
+            assert response.status_code == 500
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_success_returns_zip_attachment(self, client, mock_db_pool, mock_current_user, import_with_jwt):
+        _, executor_jobs = import_with_jwt
+        _override_user(client, mock_current_user)
+        client.app.state.db_pool = mock_db_pool
+        job_id = uuid4()
+        try:
+            with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), 1)), \
+                 patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version", return_value=_artifact_row(job_id)):
+                response = client.get(f"/executor-jobs/{job_id}/product-bundle")
+            assert response.status_code == 200, response.text
+            assert response.headers["content-type"] == "application/zip"
+            assert response.content.startswith(b"PK")
+            disposition = response.headers.get("content-disposition", "")
+            assert "attachment" in disposition
+            assert "recetario-vegano-semanal-bundle.zip" in disposition
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                names = set(archive.namelist())
+            assert "producto.pdf" in names
+            assert "README.txt" in names
+        finally:
+            client.app.dependency_overrides.clear()
