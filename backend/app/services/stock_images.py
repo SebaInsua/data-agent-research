@@ -1,8 +1,9 @@
 """Stock image fetching (Pexels or Pixabay) with local caching (T2, specs S1/S4).
 
 Free stock photography for product media (S4: stock source chosen by the
-user). API keys come from the ``PEXELS_API_KEY`` and ``PIXABAY_API_KEY``
-environment variables — no defaults, never committed. Pexels is preferred
+user). API keys resolve from the process environment first, then from
+``backend/.env`` via ``Settings`` (``PEXELS_API_KEY`` / ``PIXABAY_API_KEY``
+— no defaults, never committed). Pexels is preferred
 when its key is set (new-key issuance paused by Pexels since Sep 2026; the
 path is kept for keys that already exist); Pixabay is the fallback provider.
 
@@ -173,12 +174,29 @@ def _search_and_download_pixabay(query: str, api_key: str) -> dict | None:
         }
 
 
+def _api_key(name: str) -> str | None:
+    """API key from the process environment first, then .env-backed settings."""
+    value = os.environ.get(name)
+    if value:
+        return value
+    try:
+        from app.core.config import get_settings
+        value = getattr(get_settings(), name, None)
+    except Exception:
+        return None
+    return str(value) if value else None
+
+
 def _resolve_provider() -> tuple[str, str, object] | None:
-    """Pick the stock provider from env keys: Pexels first, then Pixabay."""
-    pexels_key = os.environ.get("PEXELS_API_KEY")
+    """Pick the stock provider: Pexels first, then Pixabay.
+
+    Keys resolve from the process environment first, then from .env-backed
+    settings (PEXELS_API_KEY / PIXABAY_API_KEY in backend/.env).
+    """
+    pexels_key = _api_key("PEXELS_API_KEY")
     if pexels_key:
         return "Pexels", pexels_key, _search_and_download_pexels
-    pixabay_key = os.environ.get("PIXABAY_API_KEY")
+    pixabay_key = _api_key("PIXABAY_API_KEY")
     if pixabay_key:
         return "Pixabay", pixabay_key, _search_and_download_pixabay
     return None

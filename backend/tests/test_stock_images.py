@@ -6,6 +6,7 @@ pytest's ``tmp_path`` (system temp directory), never in the repository.
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import app.services.stock_images as stock_images
@@ -142,6 +143,10 @@ class TestFetchImageDegradation:
     def test_missing_api_key_returns_none_without_http(self, monkeypatch, tmp_path):
         monkeypatch.delenv("PEXELS_API_KEY", raising=False)
         monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+        monkeypatch.setattr(
+            "app.core.config.get_settings",
+            lambda: SimpleNamespace(PEXELS_API_KEY=None, PIXABAY_API_KEY=None),
+        )
         module, _client = _make_httpx_module([])
         with patch.object(stock_images, "httpx", module):
             assert stock_images.fetch_image("cualquiera", cache_dir=tmp_path) is None
@@ -255,6 +260,23 @@ class TestPixabayProvider:
         module, _client = _make_httpx_module([FakeResponse(payload={"hits": []})])
         with patch.object(stock_images, "httpx", module):
             assert stock_images.fetch_image("desayuno", cache_dir=tmp_path) is None
+
+    def test_key_from_env_file_settings_is_used(self, monkeypatch, tmp_path):
+        """Keys in backend/.env (no process env) resolve through Settings."""
+        monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+        monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+        monkeypatch.setattr(
+            "app.core.config.get_settings",
+            lambda: SimpleNamespace(PEXELS_API_KEY=None, PIXABAY_API_KEY="dotenv-key"),
+        )
+        module, client = _make_httpx_module(
+            [FakeResponse(payload=PIXABAY_SEARCH_PAYLOAD), FakeResponse(content=IMAGE_BYTES)]
+        )
+        with patch.object(stock_images, "httpx", module):
+            result = stock_images.fetch_image("cena", cache_dir=tmp_path)
+        assert result["source"] == "Pixabay"
+        args, kwargs = client.get.call_args_list[0]
+        assert kwargs["params"]["key"] == "dotenv-key"
 
 
 class TestProviderSelection:
