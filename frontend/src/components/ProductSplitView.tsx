@@ -1,7 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ApiFn, ProductJobSummary } from '../product'
-import { countPdfPages, downloadProductBundle, downloadProductPdf, productTitle } from '../product'
+import type { ApiFn, BundleFile, ProductJobSummary } from '../product'
+import {
+  countPdfPages,
+  downloadProductBundle,
+  downloadProductPdf,
+  fetchBundleFileBlob,
+  fetchBundleFiles,
+  formatBundleSize,
+  productTitle,
+} from '../product'
 import { ProductChat } from './ProductChat'
+
+/** One previewed bundle file: an object URL (pdf/image) or inline text (README). */
+interface BundlePreview {
+  url: string | null
+  text: string | null
+}
 
 export interface ProductSplitViewProps {
   job: ProductJobSummary
@@ -31,6 +45,13 @@ export function ProductSplitView(props: ProductSplitViewProps) {
   const [zipDownloading, setZipDownloading] = useState(false)
   const [zipError, setZipError] = useState('')
 
+  // Bundle preview (spec S5): tab + manifest + per-file object URLs/text.
+  const [activeTab, setActiveTab] = useState<'producto' | 'paquete'>('producto')
+  const [bundleFiles, setBundleFiles] = useState<BundleFile[] | null>(null)
+  const [bundleLoading, setBundleLoading] = useState(false)
+  const [bundleError, setBundleError] = useState('')
+  const [previews, setPreviews] = useState<Record<string, BundlePreview>>({})
+
   // api is recreated each App render; keep the latest in a ref so the PDF
   // effect keys on the job and reload counter only.
   const apiRef = useRef(props.api)
@@ -40,6 +61,11 @@ export function ProductSplitView(props: ProductSplitViewProps) {
 
   // Tracks the live object URL so it can be revoked when replaced or on unmount.
   const pdfUrlRef = useRef<string | null>(null)
+
+  // Object URLs created for bundle previews, revoked on replace or unmount.
+  const previewUrlsRef = useRef<string[]>([])
+  // `${job_id}:${version}` last loaded successfully, so tab switches don't refetch.
+  const loadedKeyRef = useRef('')
 
   // Close on Escape (artboard interaction), mirroring the drawers.
   useEffect(() => {
@@ -83,13 +109,68 @@ export function ProductSplitView(props: ProductSplitViewProps) {
     // every render, so read it through the ref.
   }, [job.job_id, pdfReload])
 
-  // Revoke the object URL on unmount.
+  // Revoke the object URLs on unmount (product PDF and bundle previews).
   useEffect(
     () => () => {
       if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current)
+      previewUrlsRef.current.forEach(url => URL.revokeObjectURL(url))
     },
     [],
   )
+
+  // Lazy-load the bundle preview the first time the «Paquete» tab opens, and
+  // refetch when the agent applies a change (new version). Load body lives in
+  // the effect; stale loads are dropped via the abort controller.
+  useEffect(() => {
+    if (activeTab !== 'paquete') return
+    const key = `${job.job_id}:${version ?? job.current_version ?? 'none'}`
+    if (loadedKeyRef.current === key) return
+    const controller = new AbortController()
+
+    async function loadBundle() {
+      setBundleLoading(true)
+      setBundleError('')
+      try {
+        const files = await fetchBundleFiles(apiRef.current, job.job_id)
+        if (controller.signal.aborted) return
+        const loaded: Record<string, BundlePreview> = {}
+        const created: string[] = []
+        for (const file of files) {
+          try {
+            const blob = await fetchBundleFileBlob(apiRef.current, job.job_id, file.path)
+            if (controller.signal.aborted) {
+              created.forEach(url => URL.revokeObjectURL(url))
+              return
+            }
+            if (file.kind === 'text') {
+              loaded[file.path] = { url: null, text: await blob.text() }
+            } else {
+              const url = URL.createObjectURL(blob)
+              created.push(url)
+              loaded[file.path] = { url, text: null }
+            }
+          } catch {
+            loaded[file.path] = { url: null, text: null }
+          }
+        }
+        if (controller.signal.aborted) return
+        previewUrlsRef.current.forEach(url => URL.revokeObjectURL(url))
+        previewUrlsRef.current = created
+        setPreviews(loaded)
+        setBundleFiles(files)
+        loadedKeyRef.current = key
+        setBundleLoading(false)
+      } catch (err) {
+        if (controller.signal.aborted) return
+        setBundleError(err instanceof Error ? err.message : 'No se pudo cargar la vista previa del paquete.')
+        setBundleLoading(false)
+      }
+    }
+
+    void loadBundle()
+    return () => controller.abort()
+    // job/version key the load; api identity churn would restart it every render.
+  }, [activeTab, job.job_id, version, job.current_version])
 
   function handleAgentChange(newVersion: number) {
     setVersion(newVersion)
@@ -177,8 +258,62 @@ export function ProductSplitView(props: ProductSplitViewProps) {
                   {downloading ? 'Descargando...' : 'Descargar'}
                 </button>
               </div>
-              <div className="viewer-body">
-                {pdfLoading ? (
+              <div className="viewer-tabs" role="tablist" aria-label="Vista del producto">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'producto'}
+                  className={activeTab === 'producto' ? 'viewer-tab viewer-tab-active' : 'viewer-tab'}
+                  onClick={() => setActiveTab('producto')}
+                >
+                  Producto
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'paquete'}
+                  className={activeTab === 'paquete' ? 'viewer-tab viewer-tab-active' : 'viewer-tab'}
+                  onClick={() => setActiveTab('paquete')}
+                >
+                  Paquete{bundleFiles ? ` · ${bundleFiles.length}` : ''}
+                </button>
+              </div>
+              <div className={activeTab === 'paquete' ? 'viewer-body viewer-body-package' : 'viewer-body'}>
+                {activeTab === 'paquete' ? (
+                  bundleLoading ? (
+                    <p className="viewer-note loading-text">Cargando la vista previa del paquete…</p>
+                  ) : bundleError ? (
+                    <p className="viewer-note error">{bundleError}</p>
+                  ) : bundleFiles ? (
+                    <div className="package-grid">
+                      {bundleFiles.map(file => {
+                        const preview = previews[file.path]
+                        return (
+                          <article className="package-card" key={file.path}>
+                            <div className="package-card-head">
+                              <h4 title={file.path}>{file.path}</h4>
+                              <span className="package-meta">{formatBundleSize(file.size)}</span>
+                            </div>
+                            {file.kind === 'image' && preview?.url ? (
+                              <img className="package-img" src={preview.url} alt={file.path} />
+                            ) : null}
+                            {file.kind === 'pdf' && preview?.url ? (
+                              <iframe className="pdf-frame package-pdf" src={preview.url} title={file.path} />
+                            ) : null}
+                            {file.kind === 'text' ? (
+                              <pre className="package-text">{preview?.text ?? 'Cargando…'}</pre>
+                            ) : null}
+                            {file.kind !== 'text' && !preview?.url ? (
+                              <p className="viewer-note">Archivo no disponible para vista previa.</p>
+                            ) : null}
+                          </article>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <p className="viewer-note">El paquete todavía no está disponible.</p>
+                  )
+                ) : pdfLoading ? (
                   <p className="viewer-note loading-text">Cargando el PDF…</p>
                 ) : pdfError ? (
                   <p className="viewer-note error">{pdfError}</p>

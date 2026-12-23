@@ -121,6 +121,41 @@ export async function downloadProductBundle(api: ApiFn, jobId: string, fallbackF
 }
 
 // ---------------------------------------------------------------------------
+// Bundle preview (spec S5)
+// ---------------------------------------------------------------------------
+
+/** Preview kind of a bundle file, mirroring the backend manifest. */
+export type BundleFileKind = 'pdf' | 'image' | 'text'
+
+/** One file inside the product bundle (GET .../product-bundle-files). */
+export interface BundleFile {
+  path: string
+  kind: BundleFileKind
+  size: number
+}
+
+/** Lists the bundle files (authenticated). Throws on non-2xx responses. */
+export async function fetchBundleFiles(api: ApiFn, jobId: string): Promise<BundleFile[]> {
+  const response = await api(`/executor-jobs/${jobId}/product-bundle-files`)
+  if (!response.ok) throw new Error('No se pudieron listar los archivos del paquete.')
+  const manifest = (await response.json()) as { files: BundleFile[] }
+  return manifest.files
+}
+
+/** Loads one bundle file as a blob (authenticated). Throws on non-2xx responses. */
+export async function fetchBundleFileBlob(api: ApiFn, jobId: string, path: string): Promise<Blob> {
+  const response = await api(`/executor-jobs/${jobId}/product-bundle-file?path=${encodeURIComponent(path)}`)
+  if (!response.ok) throw new Error(`No se pudo cargar ${path}.`)
+  return response.blob()
+}
+
+/** Human-readable size for the preview cards (KB below 1 MB, else MB). */
+export function formatBundleSize(size: number): string {
+  if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`
+}
+
+// ---------------------------------------------------------------------------
 // Product chat (T7)
 // ---------------------------------------------------------------------------
 
