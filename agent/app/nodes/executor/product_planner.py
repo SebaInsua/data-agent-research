@@ -1,4 +1,5 @@
 import json
+import re
 
 from app.core.config import get_settings
 from app.core.exceptions import ServiceUnavailableError
@@ -156,6 +157,119 @@ def _propose_outline(brief):
     return [_sanitize_title(item) for item in _fallback_outline(brief)][:max_sections], "derived"
 
 
+# --- Media plan + bonus plan (S1/T1, odd/tasks/product-visual-media.md) ---
+# Deterministic derivation, no extra LLM call: the backend treats absent fields as
+# "no images, no bonuses", so a valid plan is always produced (even for the derived
+# outline fallback).
+
+_ACCENT_FREE = str.maketrans({"á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "ü": "u", "ñ": "n"})
+
+_MEDIA_QUERY_MIN_WORDS = 3
+_MEDIA_QUERY_MAX_WORDS = 6
+_QUERY_STOPWORDS = frozenset({
+    "de", "del", "la", "los", "las", "el", "y", "o", "en", "con", "para", "por", "al",
+    "un", "una", "the", "of", "and", "for", "to", "in", "with", "on", "your", "my",
+})
+
+# Sections that benefit from a stock picture (how-to, recipes, exercises,
+# product/showcase-ish). Welcome/intro/conclusion/legal-ish sections are skipped;
+# a title matching neither list gets no image (honest degradation, no fabrication).
+_MEDIA_NEEDED_HINTS = (
+    "receta", "recipe", "plato", "dish", "cocina", "cooking",
+    "ejercicio", "exercise", "workout", "entrenamiento", "training",
+    "tutorial", "como usar", "how to", "paso a paso", "step by step", "demostracion",
+    "producto", "product", "showcase", "galeria", "gallery", "portada", "cover",
+    "plantilla", "template",
+)
+_MEDIA_SKIP_HINTS = (
+    "introduccion", "intro", "bienvenida", "welcome", "presentacion",
+    "conclusion", "despedida", "closing", "final",
+    "legal", "aviso", "privacidad", "terminos", "descargo", "disclaimer",
+    "indice", "precio", "lanzamiento",
+)
+
+# Bonus types v1: weekly_planner + checklist (recipe_card deferred); only those
+# keys may appear in bonus_plan. Mapping is deterministic by product_type/title.
+_COOKING_HINTS = ("cooking", "cook", "recipes", "recipe", "cocina", "cocinar", "recetario", "receta")
+_FITNESS_HINTS = ("fitness", "workout", "ejercicio", "entrenamiento", "gym", "gimnasio")
+
+# "Capitulo 3: X", "Paso 1 - X", "3. X", "Seccion 2) X": leading numbering/markers.
+_SECTION_NUMBER_RE = re.compile(
+    r"^(?:cap(?:itulos|itulo)?|chapter|seccion|section|parte|part|paso|step|modulo|"
+    r"module|unidad|unit|leccion|lesson)?\s*\d+\s*[.):\-]?\s*",
+    re.IGNORECASE,
+)
+
+
+def _normalize_for_matching(text):
+    """Lowercase + accent-free form used for keyword matching."""
+    return str(text or "").lower().translate(_ACCENT_FREE)
+
+
+def _strip_numbering(title):
+    """Drop markdown markers and leading section numbering ("Capitulo 3:", "3.", ...)."""
+    cleaned = str(title or "").strip().lstrip("#*-•· ")
+    return _SECTION_NUMBER_RE.sub("", cleaned, count=1).strip().rstrip(":")
+
+
+def _query_words(text):
+    """Deterministic search-query tokens: lowercase, accent-free, alphanumeric only."""
+    cleaned = re.sub(r"[^a-z0-9]+", " ", _normalize_for_matching(text))
+    return [word for word in cleaned.split() if word not in _QUERY_STOPWORDS]
+
+
+def _section_needs_image(title):
+    """Whether a stock image adds value for this section title (keyword-based)."""
+    normalized = _normalize_for_matching(_strip_numbering(title))
+    if any(hint in normalized for hint in _MEDIA_SKIP_HINTS):
+        return False
+    return any(hint in normalized for hint in _MEDIA_NEEDED_HINTS)
+
+
+def _build_image_query(title, spec):
+    """Deterministic 3-6 word search query: title words + niche + product-type keywords.
+
+    Derived without any LLM call; padded deterministically so even a near-empty brief
+    yields a usable query, and capped at 6 words.
+    """
+    words = []
+    for source in (_strip_numbering(title), spec.get("niche"), spec.get("product_type")):
+        for word in _query_words(source):
+            if word not in words:
+                words.append(word)
+    for filler in ("digital", "product", "image"):
+        if len(words) >= _MEDIA_QUERY_MIN_WORDS:
+            break
+        if filler not in words:
+            words.append(filler)
+    return " ".join(words[:_MEDIA_QUERY_MAX_WORDS])
+
+
+def _build_media_plan(spec, outline):
+    """One entry per outline section: {section, image_query, needed}."""
+    return [
+        {
+            "section": title,
+            "image_query": _build_image_query(title, spec),
+            "needed": _section_needs_image(title),
+        }
+        for title in outline
+    ]
+
+
+def _derive_bonus_plan(spec):
+    """Deterministic bonus types from product_type/title keywords (S1/T1)."""
+    haystack = _normalize_for_matching(" ".join([
+        str(spec.get("product_type") or ""),
+        str(spec.get("title") or ""),
+    ]))
+    if any(hint in haystack for hint in _COOKING_HINTS):
+        return ["weekly_planner", "checklist"]
+    if any(hint in haystack for hint in _FITNESS_HINTS):
+        return ["weekly_planner", "checklist"]
+    return ["checklist"]
+
+
 def product_planner(state: ExecutorState) -> dict:
     """Build the product spec from the brief, enriching the outline with the model."""
     brief = state.get("brief") or {}
@@ -163,4 +277,10 @@ def product_planner(state: ExecutorState) -> dict:
     outline, source = _propose_outline(brief)
     spec["outline"] = outline
     spec["outline_source"] = source
+    if get_settings().EXECUTOR_MEDIA_PLAN_ENABLED:
+        spec["media_plan"] = _build_media_plan(spec, outline)
+        spec["bonus_plan"] = _derive_bonus_plan(spec)
+    else:
+        spec["media_plan"] = []
+        spec["bonus_plan"] = []
     return {"spec": spec}

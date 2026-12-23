@@ -58,6 +58,23 @@ def test_executor_graph_happy_path(_planner, _generator):
     assert product["content"][0]["body"] == "contenido de la seccion"
 
 
+@patch("app.nodes.executor.content_generator.call_executor_model", return_value="contenido de la seccion")
+@patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
+def test_executor_graph_artifact_carries_media_and_bonus_plan(_planner, _generator):
+    """S1/T1: media_plan y bonus_plan sobreviven intactos al artefacto ensamblado."""
+    graph = build_executor_graph()
+    result = graph.invoke({"executor_id": "ex-media", "brief": BRIEF}, config=CONFIG)
+
+    assert result["status"] == "succeeded"
+    spec = result["product"]["spec"]
+    assert [entry["section"] for entry in spec["media_plan"]] == [
+        "Introduccion", "Recetas", "Lanzamiento",
+    ]
+    assert {entry["section"]: entry["needed"] for entry in spec["media_plan"]}["Recetas"] is True
+    # "Recetario food trucks" -> cocina -> weekly_planner + checklist.
+    assert spec["bonus_plan"] == ["weekly_planner", "checklist"]
+
+
 def test_executor_graph_invalid_brief_fails():
     graph = build_executor_graph()
     result = graph.invoke({"executor_id": "ex-2", "brief": {"concept": {}}}, config=CONFIG)

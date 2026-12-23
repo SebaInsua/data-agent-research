@@ -35,7 +35,12 @@ class Settings(BaseSettings):
     # Maximo de secciones del outline. Cada seccion cuesta ~85s en Strata (hasta ~250s
     # bajo carga); sin tope, un outline de 18-23 secciones no entra en el deadline de 15 min.
     EXECUTOR_MAX_OUTLINE_SECTIONS: int = 10
-
+    # Plan de medios del producto (imagenes stock + bonuses imprimibles) que el planner
+    # adjunta al spec: media_plan (necesidad + query por seccion) y bonus_plan (tipos de
+    # bonus). Determinista, sin llamadas extra al modelo. El backend trata los campos
+    # ausentes como "sin imagenes, sin bonuses"; apagado emite listas vacias
+    # (odd/tasks/product-visual-media.md T1).
+    EXECUTOR_MEDIA_PLAN_ENABLED: bool = True
     DATABASE_URL: str | None = None
     TAVILY_API_KEY: str | None = None
 
