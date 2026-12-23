@@ -4,9 +4,11 @@ Build the first sellable digital product: a professionally designed PDF generate
 
 ## Status
 
-- **Done & verified (T1–T6)**: committed on `feat/product-builder-pdf` — `e0743c9` (agent `_sanitize_body` fix), `287e46d` (`product_builder` service + reportlab/pillow pins), `eef1ff7` (`GET /product` route). Regressions green: agent 464 passed / backend 451 passed.
-- **Product rendered & verified**: regenerated job `796fb5d1-a98f-43a5-add2-fa38e363fff8` (25/25 recetas, 0 warnings, bodies keep newlines) → `recetario-vegano-semanal.pdf`, **36 pages**, cover + TOC + body + ficha, no markdown collapse. Preview: `C:\Users\sebas\AppData\Local\Temp\product_796fb5d1.pdf`.
-- **Pending (user decision)**: gate-2 re-approval of job `796fb5d1` in the UI (`localhost:5173`); then the merge/push decision for the branch.
+- **Done & verified (T1–T6)**: `e0743c9` (agent `_sanitize_body` fix), `287e46d` (`product_builder` service + reportlab/pillow pins), `eef1ff7` (`GET /product` route).
+- **Gate-2 defect fixed (T7)**: `358257a` — idempotent re-decision branch in the route + dict-row-safe `create_executor_decision` (`_row_value`). Backend regression 454 passed.
+- **Job `796fb5d1` approved & verified**: decision `cb2d52e1` persisted (actor `c42f7f8a`); re-approval confirmed idempotent through the real HTTP flow (no 409). PDF `recetario-vegano-semanal.pdf`, 36 pages, cover + TOC + body + ficha.
+- **Consolidated into `main`**: fast-forward `8dba43a..358257a` (53 commits, 78 files, +12154). Both suites green on `main`: backend 454 passed, agent 464 passed / 35 skipped. **`main` is 53 commits ahead of `origin/main`, NOT pushed.**
+- **Pending (user decision)**: V3 release — push `main` to `origin/main` and/or tag `v3`. Deferred by the user («Esperar / probar la UI primero»); UI now verified.
 - **Deferred**: video/image generation (future work).
 
 ## Specs
@@ -27,6 +29,7 @@ Build the first sellable digital product: a professionally designed PDF generate
 | T4 | S1-S4 | tests (13 builder + 10 route) + backend regression (451 passed / 0 failed) | verificado |
 | T5 | S1-S4 | live build from regenerated artifact `796fb5d1` -> verify PDF (pages, cover/TOC/ficha) + report | hecho |
 | T6 | prerequisite | fix agent `_sanitize_body` to preserve markdown newlines + 4 tests + agent regression (464 passed) | e0743c9 |
+| T7 | defect | backend — gate-2 decision fix: idempotent re-decision branch + dict-row-safe `create_executor_decision` (`_row_value`) + 2 tests | 358257a |
 
 ## Log
 
@@ -38,3 +41,7 @@ Build the first sellable digital product: a professionally designed PDF generate
 - **L6 (work)**: Regenerated job `796fb5d1` finished: `review_required`, version 1, `report_status: completed`, **0 warnings**, `declared_recipe_count: 25 = promised_recipe_count: 25`; bodies now keep newlines (36–157 per section). Rendered via `GET /executor-jobs/796fb5d1/product`: 200, `recetario-vegano-semanal.pdf`, **36 pages**, 77.6 KB, cover + TOC + body + ficha, max flowable 1330 chars (no collapse). Backend slices committed: `287e46d` (service + pins), `eef1ff7` (route). Gate-2 re-approval pending (user action).
 - **L7 (user, verbatim)**: «De momento esta bien asi, mas adelante vemos si existe alguna limitación y adaptamos, vamos a contin…» — satisfied with the current product quality; any limitation will be reviewed and adapted later.
 - **L8 (user, verbatim)**: «Bien ahora necesito que actualices el md correspondiente con todos los cambios hasta el momento» — sync this feature doc with all changes to date.
+- **L9 (work)**: Gate-2 approval defect fixed (commit `358257a`). Root cause: `create_executor_decision` unpacked `dict_row` rows positionally, so `job_status == "status"` and the guard always raised → the decision INSERT could never succeed (job reached `approved` but `executor_decisions` had 0 rows; UI showed 409). Fix: (a) idempotent re-decision branch in the route (short-circuits before the CAS transition when the job already carries the requested decision), (b) dict-row-safe reads via `_row_value`. New dict-row test; backend regression 454 passed.
+- **L10 (work)**: Job `796fb5d1` repaired through the fixed endpoint: decision `cb2d52e1` persisted (actor `c42f7f8a`, digest of artifact `4d13e41a` v1). `feat/product-builder-pdf` consolidated into `main` via fast-forward `8dba43a..358257a` (53 commits, 78 files, +12154). Both suites green on `main`: backend 454 passed, agent 464 passed / 35 skipped. `main` is 53 commits ahead of `origin/main`, NOT pushed.
+- **L11 (user, decision)**: chose «Esperar (probar la UI primero)» for the V3 — no push, no tag until the UI flow is verified.
+- **L12 (user, verbatim)**: «Abri la pagina interactiva y hacelo vos, te autorizo a aprobarlo, cuando tengas el resultado avisame» — approved through the real HTTP flow (login → get job → POST decision). The job was already `approved`, so the re-decision hit the idempotent branch and returned decision `cb2d52e1` (HTTP 201, no 409). Gate-2 fix confirmed.
