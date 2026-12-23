@@ -22,7 +22,9 @@ hiding it.
 from __future__ import annotations
 
 import io
+import logging
 import re
+import unicodedata
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_JUSTIFY, TA_LEFT
@@ -31,6 +33,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
 from reportlab.platypus import (
     HRFlowable,
+    Image,
     PageBreak,
     Paragraph,
     SimpleDocTemplate,
@@ -39,6 +42,10 @@ from reportlab.platypus import (
     TableStyle,
 )
 from reportlab.platypus.tableofcontents import TableOfContents
+
+from app.services import stock_images
+
+logger = logging.getLogger(__name__)
 
 INK = colors.HexColor("#111827")
 MUTED = colors.HexColor("#6b7280")
@@ -56,6 +63,11 @@ _BULLET_RE = re.compile(r"^\s*[-*]\s+(.*)$")
 _ORDERED_RE = re.compile(r"^\s*(\d{1,3})[.)]\s+(.*)$")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _ITALIC_RE = re.compile(r"\*(?!\s)(.+?)(?<!\s)\*")
+
+# Stock image fit bounds (contract v1): embedded images fit within this box,
+# preserving aspect ratio.
+_MAX_IMAGE_WIDTH_CM = 16.6
+_MAX_IMAGE_HEIGHT_CM = 9.0
 
 
 def _escape(text: str) -> str:
@@ -114,6 +126,10 @@ def _styles() -> dict:
     )
     s["toc1"] = ParagraphStyle(
         "toc1", fontName=_BODY_FONT, fontSize=9.5, leading=13, textColor=INK, leftIndent=16,
+    )
+    s["caption"] = ParagraphStyle(
+        "caption", fontName="Helvetica", fontSize=8, leading=11,
+        textColor=MUTED, spaceBefore=3, spaceAfter=8,
     )
     return s
 
@@ -270,8 +286,16 @@ def _ficha_flowables(spec: dict, metadata: dict, styles: dict) -> list:
     return flowables
 
 
-def build_product_story(artifact: dict) -> tuple[list, TableOfContents]:
-    """Build the reportlab story (cover, TOC, body sections, ficha) plus the TOC."""
+def build_product_story(artifact: dict, image_fetcher=None) -> tuple[list, TableOfContents]:
+    """Build the reportlab story (cover, TOC, body sections, ficha) plus the TOC.
+
+    When ``spec.media_plan`` resolves to images (contract v1), a stock image
+    fitted within 16.6cm x 9cm plus a muted photographer-credit caption are
+    embedded after the matching section heading. ``image_fetcher`` is
+    injectable for tests; the default delegates to ``stock_images.fetch_image``
+    and is only used when the artifact carries a resolvable media plan, so
+    artifacts without one render exactly as before.
+    """
     spec = artifact.get("spec") or {}
     content = artifact.get("content") or []
     metadata = artifact.get("metadata") or {}
@@ -280,6 +304,8 @@ def build_product_story(artifact: dict) -> tuple[list, TableOfContents]:
     toc = TableOfContents()
     toc.levelStyles = [styles["toc0"], styles["toc1"]]
     toc.dotsMinLevel = 1
+
+    section_images = _resolve_section_images(artifact, image_fetcher)
 
     story: list = []
     story.extend(_cover_flowables(spec, styles))
@@ -293,10 +319,102 @@ def build_product_story(artifact: dict) -> tuple[list, TableOfContents]:
         title = str(section.get("title") or "").strip()
         if title:
             story.append(_section_title(title, styles))
+            image = section_images.get(_normalize_title(title))
+            if image:
+                story.extend(_stock_image_flowables(image, styles))
         story.extend(markdown_to_flowables(section.get("body") or "", styles))
     story.append(PageBreak())
     story.extend(_ficha_flowables(spec, metadata, styles))
     return story, toc
+
+
+def _normalize_title(text) -> str:
+    """Trim + case/accent-insensitive key for matching plan entries to sections."""
+    decomposed = unicodedata.normalize("NFKD", str(text))
+    without_accents = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return without_accents.strip().casefold()
+
+
+def resolve_media_plan(artifact: dict) -> list[dict]:
+    """Match ``spec.media_plan`` entries against real section titles (contract v1).
+
+    Returns one entry per needed plan row whose section title matches a
+    ``content`` section title (trim + case/accent-insensitive compare), as
+    ``{"section_title": str, "image_query": str}``. Unmatched or non-needed
+    entries are skipped silently.
+    """
+    spec = artifact.get("spec") or {}
+    media_plan = spec.get("media_plan")
+    if not isinstance(media_plan, list):
+        return []
+    titles_by_key: dict[str, str] = {}
+    for section in artifact.get("content") or []:
+        title = str((section or {}).get("title") or "").strip()
+        if title:
+            titles_by_key.setdefault(_normalize_title(title), title)
+    resolved: list[dict] = []
+    for entry in media_plan:
+        if not isinstance(entry, dict) or not entry.get("needed"):
+            continue
+        query = str(entry.get("image_query") or "").strip()
+        if not query:
+            continue
+        title = titles_by_key.get(_normalize_title(entry.get("section")))
+        if title is None:
+            continue
+        resolved.append({"section_title": title, "image_query": query})
+    return resolved
+
+
+def _stock_image_flowables(image, styles: dict) -> list:
+    """Image flowable (fit within 16.6cm x 9cm, aspect preserved) + credit caption.
+
+    Returns an empty list when the image lacks usable bytes or dimensions.
+    """
+    if not isinstance(image, dict):
+        return []
+    data = image.get("bytes")
+    if not data:
+        return []
+    try:
+        width = float(image.get("width") or 0)
+        height = float(image.get("height") or 0)
+    except (TypeError, ValueError):
+        return []
+    if width <= 0 or height <= 0:
+        return []
+    max_width = _MAX_IMAGE_WIDTH_CM * cm
+    max_height = _MAX_IMAGE_HEIGHT_CM * cm
+    scale = min(max_width / width, max_height / height)
+    flowables: list = [Image(io.BytesIO(data), width=width * scale, height=height * scale)]
+    photographer = str(image.get("photographer") or "").strip()
+    credit = f"Foto: {photographer} · Pexels" if photographer else "Imagen de stock · Pexels"
+    flowables.append(Paragraph(md_inline(credit), styles["caption"]))
+    return flowables
+
+
+def _resolve_section_images(artifact: dict, image_fetcher) -> dict:
+    """Fetch images for the resolved media plan, keyed by normalized section title.
+
+    Graceful degradation (feature doc): a fetcher failure or an unusable result
+    yields no image for that section; the product builds without it.
+    """
+    resolved = resolve_media_plan(artifact)
+    if not resolved:
+        return {}
+    if image_fetcher is None:
+        image_fetcher = stock_images.fetch_image
+    images: dict[str, dict] = {}
+    for entry in resolved:
+        query = entry["image_query"]
+        try:
+            image = image_fetcher(query)
+        except Exception:
+            logger.warning("Stock image fetch failed for %r", query, exc_info=True)
+            image = None
+        if isinstance(image, dict) and image.get("bytes"):
+            images[_normalize_title(entry["section_title"])] = image
+    return images
 
 
 def _later_canvas(title: str):
@@ -322,11 +440,16 @@ class _ProductDocTemplate(SimpleDocTemplate):
             self.notify("TOCEntry", (level, text, self.page, None))
 
 
-def build_product_pdf(artifact: dict) -> bytes:
-    """Render the executor artifact into PDF bytes (cover, TOC, body, ficha)."""
+def build_product_pdf(artifact: dict, image_fetcher=None) -> bytes:
+    """Render the executor artifact into PDF bytes (cover, TOC, body, ficha).
+
+    ``image_fetcher`` is injectable for tests; the default delegates to
+    ``stock_images.fetch_image`` and is only used when the artifact carries a
+    resolvable ``media_plan`` — artifacts without one render exactly as before.
+    """
     spec = artifact.get("spec") or {}
     title = str(spec.get("title") or "").strip()
-    story, _toc = build_product_story(artifact)
+    story, _toc = build_product_story(artifact, image_fetcher=image_fetcher)
     buffer = io.BytesIO()
     doc = _ProductDocTemplate(
         buffer,

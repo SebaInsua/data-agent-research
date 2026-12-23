@@ -6,7 +6,11 @@ PDF for a representative artifact and for a minimal/empty one. No PDF text
 extractor is added; content correctness is asserted on the story flowables.
 """
 
+import io
+
+from PIL import Image as PILImage
 from reportlab.platypus import HRFlowable, PageBreak, Paragraph, Spacer, Table
+from reportlab.platypus import Image as PlatypusImage
 from reportlab.platypus.tableofcontents import TableOfContents
 
 from app.services.product_builder import (
@@ -157,4 +161,105 @@ class TestBuildProductPdf:
 
     def test_empty_artifact_does_not_raise(self):
         pdf = build_product_pdf({})
+        assert pdf.startswith(b"%PDF-")
+
+
+def _fake_image_bytes() -> bytes:
+    buffer = io.BytesIO()
+    PILImage.new("RGB", (120, 80), (46, 125, 50)).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+class TestProductImageEmbedding:
+    """T3 (spec S1/S4): stock images embedded via the injectable image fetcher."""
+
+    IMAGE_ARTIFACT = {
+        "spec": {
+            "title": "Recetario vegano",
+            "media_plan": [
+                {"section": "Desayunos", "image_query": "vegano desayuno", "needed": True},
+                # unmatched section title (no such section) -> skipped silently
+                {"section": "Desayuno", "image_query": "otra query", "needed": True},
+                # not needed -> skipped, never fetched
+                {"section": "Bienvenida", "image_query": "cocina", "needed": False},
+            ],
+        },
+        "content": [
+            {"title": "Bienvenida", "body": "intro del producto"},
+            {"title": "Desayunos", "body": "## R-01. Huevos revueltos\n\n cuerpo"},
+        ],
+        "metadata": {},
+    }
+
+    @staticmethod
+    def _fetcher(calls, image=None):
+        def fetch(query):
+            calls.append(query)
+            return image if image is not None else {
+                "bytes": _fake_image_bytes(),
+                "photographer": "Ana Perez",
+                "photographer_url": "https://www.pexels.com/@ana-perez",
+                "width": 120,
+                "height": 80,
+            }
+
+        return fetch
+
+    def test_matched_needed_section_embeds_image_after_heading_with_credit(self):
+        calls: list[str] = []
+        story, _toc = build_product_story(
+            self.IMAGE_ARTIFACT, image_fetcher=self._fetcher(calls)
+        )
+        heading_indexes = [
+            i for i, f in enumerate(story)
+            if isinstance(f, Paragraph) and getattr(f, "toc_entry", None) == (0, "Desayunos")
+        ]
+        assert len(heading_indexes) == 1
+        after = story[heading_indexes[0] + 1]
+        assert isinstance(after, PlatypusImage)
+        # fitted within 16.6cm x 9cm, aspect ratio preserved
+        width, height = after.wrap(1000, 1000)
+        assert width <= 16.6 * 28.3465 + 0.5
+        assert height <= 9 * 28.3465 + 0.5
+        assert abs((width / height) - (120 / 80)) < 0.01
+        # muted caption line with photographer credit right after the image
+        caption = story[heading_indexes[0] + 2]
+        assert isinstance(caption, Paragraph)
+        assert "Ana Perez" in caption.text
+        assert "Pexels" in caption.text
+        assert calls == ["vegano desayuno"]
+
+    def test_unmatched_and_not_needed_entries_are_skipped_silently(self):
+        calls: list[str] = []
+        story, _toc = build_product_story(
+            self.IMAGE_ARTIFACT, image_fetcher=self._fetcher(calls)
+        )
+        images = [f for f in story if isinstance(f, PlatypusImage)]
+        assert len(images) == 1  # only the matched needed section
+        assert calls == ["vegano desayuno"]  # unmatched/non-needed never fetched
+
+    def test_without_media_plan_fetcher_never_called_and_output_unchanged(self):
+        calls: list[str] = []
+        story_with, _ = build_product_story(ARTIFACT, image_fetcher=self._fetcher(calls))
+        story_default, _ = build_product_story(ARTIFACT)
+        assert calls == []
+        assert [type(f) for f in story_with] == [type(f) for f in story_default]
+        assert _paragraph_texts(story_with) == _paragraph_texts(story_default)
+
+    def test_pdf_with_media_plan_builds_valid_pdf(self):
+        calls: list[str] = []
+        pdf = build_product_pdf(
+            self.IMAGE_ARTIFACT, image_fetcher=self._fetcher(calls)
+        )
+        assert pdf.startswith(b"%PDF-")
+        assert len(pdf) > 1000
+        assert calls == ["vegano desayuno"]
+
+    def test_fetch_failure_degrades_gracefully(self):
+        def failing_fetcher(query):
+            raise RuntimeError("network down")
+
+        story, _toc = build_product_story(self.IMAGE_ARTIFACT, image_fetcher=failing_fetcher)
+        assert not any(isinstance(f, PlatypusImage) for f in story)
+        pdf = build_product_pdf(self.IMAGE_ARTIFACT, image_fetcher=failing_fetcher)
         assert pdf.startswith(b"%PDF-")
