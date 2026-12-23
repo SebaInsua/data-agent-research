@@ -8,9 +8,12 @@ Mirrors the research_jobs route pattern adapted to the executor domain:
 - GET /executor-jobs?conversation_id=... lists owner-scoped job summaries, newest first.
 - GET /executor-jobs/{job_id} returns owner-scoped state with attempt history and the
   finalized product artifact, lazily synchronized with the Agent.
-- GET /executor-jobs/{job_id}/product renders the finalized artifact (product_jsonb)
-  into a sellable PDF (cover, table of contents, body, ficha tecnica) and returns it
-  as an attachment download. The render is a pure read of stored data (no side effect).
+- GET /executor-jobs/{job_id}/product renders the LATEST artifact version
+  (product_jsonb) into a sellable PDF (cover, table of contents, body, ficha
+tecnica) and returns it as an attachment download. The render is a pure read of
+  stored data (no side effect).
+- POST /executor-jobs/{job_id}/product-chat answers questions about the product
+  and applies valid agent-proposed changes as a new artifact version (T5/T6).
 - POST /executor-jobs/{job_id}/decisions records the gate-2 review decision
   (approved/rejected) for the job's current artifact version: a CAS status
   transition followed by the decision row.
@@ -36,6 +39,7 @@ from app.repositories.executor_job_repository import (
     get_executor_job_attempts_for_job,
     get_executor_jobs_by_conversation_id,
     get_executor_job_by_id,
+    get_latest_executor_artifact_version,
     update_executor_job_status,
 )
 from app.schemas.executor_job import (
@@ -44,12 +48,17 @@ from app.schemas.executor_job import (
     ExecutorJobInitialCreateRequest,
     ExecutorJobResponse,
     ExecutorJobStatusResponse,
+    ProductChatResponse,
 )
 from app.services.executor_job_service import (
     create_executor_job_from_initial_request,
     sync_executor_job_with_agent,
 )
 from app.services.product_builder import build_product_pdf
+from app.services.product_chat_service import (
+    MAX_PRODUCT_CHAT_MESSAGE_CHARS,
+    send_product_message,
+)
 from app.core.exceptions import ResourceNotFoundError
 from app.services.data_agent_client import DataAgentConfigurationError
 
@@ -279,32 +288,24 @@ def download_executor_product(
     """Render the finalized artifact into a sellable PDF and return it as a download.
 
     Owner-scoped via ``_require_owned_job``. The PDF is built deterministically from
-    the current artifact version's ``product_jsonb`` (cover, table of contents, body
+    the LATEST artifact version's ``product_jsonb`` (cover, table of contents, body
     sections, ficha tecnica) by ``product_builder``; the render is a pure read of
-    stored data with no side effect, so it is a GET. The executor's honest content
+    stored data with no side effect, so it is a GET. The latest version is queried
+    directly (not ``current_version``) so the viewer always shows the freshest
+    product even when the job pointer lags behind. The executor's honest content
     warnings (e.g. declared recipe count below the promised count) are surfaced in
     the ficha, never fabricated away.
     """
     db_pool = request.app.state.db_pool
-    job = _require_owned_job(request, job_id, current_user)
+    _require_owned_job(request, job_id, current_user)
 
-    version = job.get("current_version")
-    if not version:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "error": "business_rule_violation",
-                "message": "El job no tiene un artefacto finalizado para generar el producto.",
-            },
-        )
-
-    artifact = get_executor_artifact_version(db_pool, job_id, version)
+    artifact = get_latest_executor_artifact_version(db_pool, job_id)
     if artifact is None or not artifact.get("product_jsonb"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "error": "business_rule_violation",
-                "message": "No hay contenido de producto (product_jsonb) para la versión vigente del job.",
+                "message": "El job no tiene un artefacto finalizado para generar el producto.",
             },
         )
 
@@ -324,6 +325,85 @@ def download_executor_product(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.post("/{job_id}/product-chat", response_model=ProductChatResponse)
+def product_chat(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    payload: dict = Body(...),
+) -> dict[str, Any]:
+    """Product chat (T5/T6): answer a question about the product, apply changes.
+
+    Owner-scoped via ``_require_owned_job`` (404). The body ``{"message": str}`` is
+    validated manually so every invalid body is a 400 (missing key, non-string,
+    blank after stripping, or longer than ``MAX_PRODUCT_CHAT_MESSAGE_CHARS``).
+    The job's latest artifact is loaded (409 when there is none); the reply is
+    obtained through the same agent graph integration used by ``POST /chat``.
+    Messages are not persisted (D3 revised: client-side in v1).
+
+    A valid agent-proposed artifact is persisted as a new ``executor_artifact_versions``
+    row (version = current + 1) with the job pointer advanced and the job status
+    left untouched (D2: approved stays approved in v1). Invalid JSON, a shape
+    violation, or an artifact too large for the context budget yield 200 with
+    ``changed=False`` and an honest reply - never a fabricated or corrupted
+    artifact. A DB failure while persisting an already validated artifact is a 500.
+    """
+    db_pool = request.app.state.db_pool
+    job = _require_owned_job(request, job_id, current_user)
+
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error": "invalid_request", "message": "El cuerpo debe ser un objeto JSON."},
+        )
+    message = payload.get("message")
+    if not isinstance(message, str):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error": "invalid_request", "message": "El campo 'message' debe ser un texto."},
+        )
+    message = message.strip()
+    if not message:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error": "invalid_request", "message": "El mensaje no puede estar vacío."},
+        )
+    if len(message) > MAX_PRODUCT_CHAT_MESSAGE_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "invalid_request",
+                "message": f"El mensaje no puede superar {MAX_PRODUCT_CHAT_MESSAGE_CHARS} caracteres.",
+            },
+        )
+
+    artifact = get_latest_executor_artifact_version(db_pool, job_id)
+    if artifact is None or not artifact.get("product_jsonb"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "business_rule_violation",
+                "message": "El job no tiene un artefacto finalizado para chatear.",
+            },
+        )
+
+    graph = request.app.state.graph
+    if graph is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "agent_unavailable", "message": "El agente no está disponible."},
+        )
+
+    try:
+        return send_product_message(db_pool, graph, job, artifact, message)
+    except Exception:
+        logger.exception("Product chat failed for job %s", job_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"error": "internal_error", "message": "No se pudo procesar el mensaje del producto."},
+        )
 
 
 def _persist_executor_decision(

@@ -354,6 +354,26 @@ class ExecutorJobStatusResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Product chat (T5/T6: ask questions about the product, apply changes)
+# ---------------------------------------------------------------------------
+
+
+class ProductChatResponse(BaseModel):
+    """Result of one product-chat turn.
+
+    - ``reply``: the agent's answer (or an honest explanation when a proposed
+      change could not be applied).
+    - ``changed``: True only when a new artifact version was persisted.
+    - ``version``: the job's artifact version after the turn (the new version when
+      ``changed`` is True, the current one otherwise).
+    """
+
+    reply: str
+    changed: bool
+    version: int
+
+
+# ---------------------------------------------------------------------------
 # ExecutorDecision (gate 2: review the artifact)
 # ---------------------------------------------------------------------------
 

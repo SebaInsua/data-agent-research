@@ -158,14 +158,17 @@ class TestProductRouteOwnership:
 
 
 class TestProductRouteBusinessRules:
-    def test_no_current_version_returns_409(self, client, mock_db_pool, mock_current_user, import_with_jwt):
+    def test_no_artifact_version_returns_409(self, client, mock_db_pool, mock_current_user, import_with_jwt):
+        """Job with no artifact rows at all -> 409 (freshness: the route keys off the
+        latest artifact version, not the job pointer)."""
         _, executor_jobs = import_with_jwt
         _override_user(client, mock_current_user)
         client.app.state.db_pool = mock_db_pool
         job_id = uuid4()
         try:
             with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), None)), \
-                 patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}):
+                 patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version", return_value=None):
                 response = client.get(f"/executor-jobs/{job_id}/product")
             assert response.status_code == 409
         finally:
@@ -179,7 +182,7 @@ class TestProductRouteBusinessRules:
         try:
             with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), 1)), \
                  patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
-                 patch.object(executor_jobs, "get_executor_artifact_version", return_value=None):
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version", return_value=None):
                 response = client.get(f"/executor-jobs/{job_id}/product")
             assert response.status_code == 409
         finally:
@@ -193,7 +196,7 @@ class TestProductRouteBusinessRules:
         try:
             with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), 1)), \
                  patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
-                 patch.object(executor_jobs, "get_executor_artifact_version",
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version",
                               return_value=_artifact_row(job_id, product_jsonb=None)):
                 response = client.get(f"/executor-jobs/{job_id}/product")
             assert response.status_code == 409
@@ -210,7 +213,7 @@ class TestProductRouteRender:
         try:
             with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), 1)), \
                  patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
-                 patch.object(executor_jobs, "get_executor_artifact_version", return_value=_artifact_row(job_id)), \
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version", return_value=_artifact_row(job_id)), \
                  patch.object(executor_jobs, "build_product_pdf", side_effect=RuntimeError("boom")):
                 response = client.get(f"/executor-jobs/{job_id}/product")
             assert response.status_code == 500
@@ -225,7 +228,7 @@ class TestProductRouteRender:
         try:
             with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), 1)), \
                  patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
-                 patch.object(executor_jobs, "get_executor_artifact_version", return_value=_artifact_row(job_id)):
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version", return_value=_artifact_row(job_id)):
                 response = client.get(f"/executor-jobs/{job_id}/product")
             assert response.status_code == 200, response.text
             assert response.headers["content-type"] == "application/pdf"
@@ -251,7 +254,7 @@ class TestProductRouteRender:
         try:
             with patch.object(executor_jobs, "get_executor_job_by_id", return_value=_job_row(job_id, uuid4(), 1)), \
                  patch.object(executor_jobs, "get_conversation", return_value={"id": uuid4()}), \
-                 patch.object(executor_jobs, "get_executor_artifact_version",
+                 patch.object(executor_jobs, "get_latest_executor_artifact_version",
                               return_value=_artifact_row(job_id, product_jsonb=product_str)):
                 response = client.get(f"/executor-jobs/{job_id}/product")
             assert response.status_code == 200, response.text
