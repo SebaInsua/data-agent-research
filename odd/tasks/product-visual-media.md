@@ -3,7 +3,7 @@
 Improve the visual quality of generated products (PDF) and deliver them as a ZIP
 bundle with stock images and printable bonuses. Video is deferred.
 
-Status: **implemented and verified** — base feature live-verified end-to-end (real Pixabay fetch on a real approved artifact) + extension **S5** (frontend preview of every bundle file + ZIP button) implemented (T8 `f745c39`, T9 `0ed9177`; backend 532 passed, frontend build+lint green). Branch `feat/product-visual-media`.
+Status: **implemented and verified** — base feature live-verified end-to-end (real Pixabay fetch on a real approved artifact) + extension **S5** (frontend preview of every bundle file + ZIP button) implemented (T8 `f745c39`, T9 `0ed9177`; backend 532 passed, frontend build+lint green). Branch `feat/product-visual-media`. New batch **T10–T12** (known quality gaps: image quality + design/rendering) **authorized 2026-12-24** (L11) y **implementado + verificado**: T10 `376c3e8`, T11/T12 `87f4777` (suites finales backend 569 / agent 491 / frontend build+lint green; E2E visual en vivo pendiente como paso opcional).
 
 ## Approach (settled)
 
@@ -19,6 +19,7 @@ Status: **implemented and verified** — base feature live-verified end-to-end (
 - **S3** — User confirmed the approach: «Sí: PDF + bonuses + imágenes» (video después).
 - **S4** — Image source: «Vamos con la recomendación que vos digas» → **stock (Pexels/Pixabay)**.
 - **S5** — User: «Bien, necesito tambien que agregues una vista previa en el front de todos los archivos que se generan, porque en este momento no estaria pudiendo ver nada de lo que se genero, la idea es que haya una vista previa y un boton para descargar el zip, yo digo zip pero por lo general los productos digitales se venden en ese formato ?» → ZIP confirmed as the standard delivery format (Gumroad/Hotmart/Etsy ship multi-file products as ZIP); the frontend must preview **every** bundle file (PDF, images, bonuses, README) alongside the ZIP download button.
+- **S6** — Usuario (2026-12-24, verbatim): «Quiero que implementes el 1 idea 1, 2 completo y 3 completo» → autoriza **todos** los gaps pendientes de `## Known quality gaps` (calidad de imágenes + diseño/render), implementados como T10–T12.
 
 ## Honest constraints & decisions (do not re-litigate without new evidence)
 
@@ -41,6 +42,9 @@ Status: **implemented and verified** — base feature live-verified end-to-end (
 - **T7** (S2) — *Video (deferred)*: only if prioritized later; stock B-roll or narrated slideshow (ffmpeg dep). Route: **backend**. Commit: —
 - **T8** (S5) — *Bundle preview endpoints*: `GET /executor-jobs/{job_id}/product-bundle-files` (manifest: path/kind/size per member) + `GET /executor-jobs/{job_id}/product-bundle-file?path=` (inline bytes; exact member lookup, no traversal). Route: **backend**. Commit: `f745c39`
 - **T9** (S5) — *Frontend preview*: «Producto»/«Paquete» tabs in the split view; per-file preview (PDF iframe, image, README text) + the existing ZIP download button. Route: **frontend**. Commit: `0ed9177`
+- **T10** (S1, S6) — *Image quality*: el LLM del ejecutor emite una query de búsqueda relevante por sección (reemplaza la concatenación de palabras del título en `_build_image_query:234`); relajar `_section_needs_image:226` para que más secciones tengan imagen relevante. Route: **agent**. Commit: `376c3e8`
+- **T11** (S6) — *Markdown tables → tablas reales*: parsear pipe tables en `markdown_to_flowables:151` → `Table` de reportlab (patrón ya usado en `_ficha_flowables:239`). Route: **backend**. Commit: `87f4777`
+- **T12** (S6) — *Quitar info interna del PDF comercial*: la tapa deja el meta `first_version` (:230-236) y la ficha deja la fila «Criterios de éxito» (:251-258). Grounding 2026-12-24: la tapa **no** tiene frase MVP explícita (solo `first_version` + FORMAT) y la ficha **no** tiene referencia al brief — el alcance se ajusta a lo que existe. Route: **backend**. Commit: `87f4777`
 
 **Incremental order:** T3 (images in PDF) → T4 (bonuses) → T5/T6 (ZIP + download) → T7 (video later). T1/T2 support T3.
 
@@ -64,7 +68,23 @@ Status: **implemented and verified** — base feature live-verified end-to-end (
 
 ## Slice boundaries (work-unit commits on feat/product-visual-media)
 
+Batch T10–T12 (authorized 2026-12-24, L11): `376c3e8` T10 agent LLM image queries + relaxed needs-image (21 planner+graph tests, verified by parent before commit). `87f4777` T11/T12 backend tablas reportlab + info de planning fuera (30 tests focales) · Batch T10–T12 CERRADO. Suites finales 2026-12-24: backend 569 passed (tras HITL T2 `9b81e89`), agent 491 passed/38 skipped (tras `6280f62`), frontend build+lint green (T3 HITL `113ee4f`). Prueba visual E2E en vivo de T10–T12: no corrida (solo suites) — offered como siguiente paso opcional.
+
 - `401abf2` T2 stock_images service + tests · `c1c6df1` T3 PDF embedding + tests · `e7f0390` T4 bonuses + tests · `cc6d7f7` T5 bundle + route + tests · `58c4dc2` T6 frontend ZIP download · `7f3e5d3` T1 agent media/bonus plan (config.py normalizado a LF en este commit; el resto sin commit de sesiones previas — PROOFREAD flag y test de warnings — queda intacto en el worktree). Backend slice total ≈ 1300 authored lines split into 4 behavior slices; full backend suite (517 passed) and agent suite (471 passed, 35 skipped) verified. Extension S5: `f745c39` T8 preview endpoints + 9 tests · `0ed9177` T9 frontend preview tabs (backend 532 passed, frontend build+lint green).
+
+## Known quality gaps (user review 2026-12-23 — **authorized 2026-12-24**, implementados como T10–T12)
+
+The user reviewed a generated ebook («Guía de Jardinería Urbana para Principiantes», 49 pp., executor job `d3630258`). He will handle the **content** fixes himself (duplicated headings, technical contradictions, typos, mixed regional vocabulary) via the product chat (Qwen) / a GPT pass — **not code, not this session**. Two code-level areas are left **noted** for a future session:
+
+### Mejora de la imagen (image quality)
+- **Irrelevant images — root cause**: `agent/app/nodes/executor/product_planner.py` → `_build_image_query` (~line 234) builds the Pexels/Pixabay search query by concatenating the **first words of the chapter title** + `spec.niche` + `spec.product_type`, **with no LLM call**. Yields garbage queries (e.g. `"capitulo 1 empeza cero que podes"`) → unrelated photos.
+- **Too few images**: `_section_needs_image` keyword hints flagged only **1 of 10 chapters** as `needed=True` → a single image in the whole PDF.
+- **Fix direction**: have the executor LLM emit a relevant search query per section (replace title-word concatenation); relax the "needs image" decision so more sections get a relevant image.
+
+### Mejora del diseño (design / rendering)
+- **Layout is basic** (text + one image); the richer layout / bonuses is the intended visual improvement.
+- **Markdown tables are NOT converted**: tables render as raw `| col |` / `---` text instead of real reportlab tables (seen on pp. 10, 23). `markdown_to_flowables` in `backend/app/services/product_builder.py` needs table parsing → reportlab `Table`.
+- **Internal info leaks into the commercial PDF**: planning info reaches the buyer version → remove it (`_cover_flowables`, `_ficha_flowables`). Grounding 2026-12-24 (explorer): la tapa solo lleva meta `first_version` + FORMAT (:230-236), **sin** frase MVP explícita; la ficha **no** tiene referencia al brief y sí tiene «Criterios de éxito» (:251-258). Alcance real de T12: quitar el meta `first_version` de la tapa y la fila «Criterios de éxito» de la ficha.
 
 ## Log
 
@@ -77,3 +97,5 @@ Status: **implemented and verified** — base feature live-verified end-to-end (
 - **L7** (user): chose «Pixabay ahora (recomendado)» when asked which image route to take → `stock_images.py` now supports both providers: Pexels preferred when `PEXELS_API_KEY` is set, Pixabay via `PIXABAY_API_KEY`; image dicts carry a `source` field and PDF captions / bundle README credit the actual bank used.
 - **L8** (user): after a live test against a real approved artifact («Nutrición para corredores amateur», job `e78be5be`), chose «Sí, extender hints (recomendado)» and «Leer también desde .env (código)» → `531676b` agent fitness hints (correr/corredor/running/maraton/nutricion/deporte/atleta, accent-free matching) + `eb211db` stock keys resolve env-first then `.env` via `Settings`. Backend suite: 523 passed. Re-test on the same artifact: bonus_plan now `[weekly_planner, checklist]`.
 - **L9** (user, verbatim): «Bien, necesito tambien que agregues una vista previa en el front de todos los archivos que se generan, porque en este momento no estaria pudiendo ver nada de lo que se genero, la idea es que haya una vista previa y un boton para descargar el zip, yo digo zip pero por lo general los productos digitales se venden en ese formato ?» → S5 added; T8 (backend preview endpoints) + T9 (frontend preview UI); ZIP confirmed as the standard digital-product delivery format.
+- **L10** (user, 2026-12-23): full editorial/technical review of the generated ebook (scores: structure 8/10, coverage 8/10, technical coherence 5/10, editing 6/10, layout 4/10, commercial prep 5/10). Content fixes will be done by the user via the product chat / a GPT pass — **not code**. Left **noted** in `## Known quality gaps`: image-quality improvement and design/rendering improvement. «No descartaría este ebook ni empezaría de cero.»
+- **L11** (usuario, 2026-12-24, verbatim): «Quiero que implementes el 1 idea 1, 2 completo y 3 completo» → T10–T12 autorizadas (imágenes con query por LLM + needs-image relajado; markdown tables → tablas reportlab; info de planning fuera del PDF comercial).
