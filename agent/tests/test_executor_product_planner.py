@@ -355,3 +355,125 @@ def test_media_plan_survives_derived_outline_fallback(monkeypatch):
     assert spec["outline_source"] == "derived"
     assert [entry["section"] for entry in spec["media_plan"]] == spec["outline"]
     assert spec["bonus_plan"] == ["weekly_planner", "checklist"]
+
+
+# --- T1 (odd/tasks/purpose-aware-product-formatting.md, S1/S2): purpose + format_elements ---
+
+TEACH_BRIEF = {
+    "concept": {"title_stem": "Curso de guitarra basica", "product_type": "course"},
+    "objective": "ensenar guitarra desde cero",
+    "mvp_scope": {"format": "pdf", "first_version": "10 lecciones"},
+}
+
+CONSULT_BRIEF = {
+    "concept": {"title_stem": "Manual de referencia de cocina"},
+    "objective": "consulta rapida de tecnicas",
+    "mvp_scope": {"format": "pdf"},
+}
+
+PRACTICE_BRIEF = {
+    "concept": {"title_stem": "Cuaderno de ejercicios de matemáticas"},
+    "objective": "practicar con problemas resueltos paso a paso",
+    "mvp_scope": {"format": "pdf"},
+}
+
+INSPIRE_BRIEF = {
+    "concept": {"title_stem": "Diario de inspiracion creativa"},
+    "objective": "inspirar y motivar a creadores",
+    "mvp_scope": {"format": "pdf"},
+}
+
+
+def test_spec_carries_purpose_inferred_from_brief(monkeypatch):
+    """S1: purpose se infiere del brief/research; enum cerrado; vive junto a product_type."""
+    _stub_outline(monkeypatch, ["Introduccion"])
+
+    cases = [
+        (TEACH_BRIEF, "teach"),
+        (CONSULT_BRIEF, "consult"),
+        (PRACTICE_BRIEF, "practice"),
+        (INSPIRE_BRIEF, "inspire"),
+        (BRIEF, "other"),
+    ]
+    for brief, expected in cases:
+        spec = pp.product_planner({"brief": brief})["spec"]
+        assert spec["purpose"] == expected, (brief, spec["purpose"])
+        assert "product_type" in spec and "purpose" in spec
+
+
+def test_spec_explicit_purpose_in_brief_wins(monkeypatch):
+    """S1: una finalidad explicita en el brief (campo opcional) gana sobre la inference."""
+    _stub_outline(monkeypatch, ["Introduccion"])
+
+    brief = dict(TEACH_BRIEF)
+    brief["purpose"] = "consult"
+    spec = pp.product_planner({"brief": brief})["spec"]
+    assert spec["purpose"] == "consult"
+
+    # Un valor explicito fuera del enum se ignora: cae a la inference del brief.
+    brief["purpose"] = "banana"
+    spec = pp.product_planner({"brief": brief})["spec"]
+    assert spec["purpose"] == "teach"
+
+
+def test_format_elements_fall_back_to_purpose_guide(monkeypatch):
+    """S1: cuando el modelo no entrega format_elements, cae a la guia fija purpose->elementos."""
+    _stub_outline(monkeypatch, ["Introduccion"])
+
+    cases = [
+        (TEACH_BRIEF, ["ejercicios", "ejemplos practicos", "pasos guiados"]),
+        (CONSULT_BRIEF, ["tablas de referencia", "checklists", "glosario"]),
+        (PRACTICE_BRIEF, ["ejercicios de practica", "checklists"]),
+        (INSPIRE_BRIEF, ["ejemplos", "secciones de inspiracion"]),
+        (BRIEF, []),
+    ]
+    for brief, expected_types in cases:
+        spec = pp.product_planner({"brief": brief})["spec"]
+        elements = spec["format_elements"]
+        assert [e["type"] for e in elements] == expected_types, brief
+        for element in elements:
+            assert set(element) == {"type", "topic"}
+            assert isinstance(element["type"], str) and element["type"]
+            assert isinstance(element["topic"], str)
+
+
+def test_format_elements_llm_discretion_and_sanitization(monkeypatch):
+    """S1: el LLM puede agregar/quitar elementos por producto (dentro de la llamada
+    de outline, sin llamada extra); entradas malformed se descartan."""
+    payload = json.dumps({
+        "outline": ["Introduccion"],
+        "format_elements": [
+            {"type": "ejercicios", "topic": "acordes basicos"},
+            {"type": "checklist de estudio", "topic": "rutina diaria"},
+            {"type": "  "},
+            "junk",
+            {"topic": "sin tipo"},
+            None,
+        ],
+    }, ensure_ascii=False)
+    monkeypatch.setattr(
+        pp, "call_executor_model", lambda messages, response_format=None: payload
+    )
+
+    spec = pp.product_planner({"brief": TEACH_BRIEF})["spec"]
+    elements = spec["format_elements"]
+
+    # Discrecion: el modelo agrego "checklist de estudio" y quito dos guia.
+    assert [e["type"] for e in elements] == ["ejercicios", "checklist de estudio"]
+    assert elements[0]["topic"] == "acordes basicos"
+    assert elements[1]["topic"] == "rutina diaria"
+
+
+def test_format_elements_survive_model_failure(monkeypatch):
+    """S1: con el modelo caido el outline se deriva y los elementos caen a la guia."""
+    def unavailable(messages, response_format=None):
+        raise ServiceUnavailableError("down")
+
+    monkeypatch.setattr(pp, "call_executor_model", unavailable)
+
+    spec = pp.product_planner({"brief": TEACH_BRIEF})["spec"]
+
+    assert spec["outline_source"] == "derived"
+    assert [e["type"] for e in spec["format_elements"]] == [
+        "ejercicios", "ejemplos practicos", "pasos guiados",
+    ]

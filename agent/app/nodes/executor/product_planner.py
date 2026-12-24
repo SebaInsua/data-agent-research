@@ -87,6 +87,71 @@ def _derive_success_criteria(brief, concept, mvp):
     return criteria
 
 
+# --- Purpose-aware formatting (odd/tasks/purpose-aware-product-formatting.md, S1/S2) ---
+# purpose: explicit brief field wins, else inferred from brief/research text. The fixed
+# guide maps purpose -> candidate format elements; the planner LLM may add/remove them
+# per product within its existing outline call (no extra LLM call).
+PURPOSES = ("teach", "consult", "practice", "inspire", "other")
+
+PURPOSE_ELEMENTS = {
+    "teach": ["ejercicios", "ejemplos practicos", "pasos guiados"],
+    "consult": ["tablas de referencia", "checklists", "glosario"],
+    "practice": ["ejercicios de practica", "checklists"],
+    "inspire": ["ejemplos", "secciones de inspiracion"],
+    "other": [],
+}
+
+# Keyword hints for deterministic inference (accent-free lowercase matching).
+PURPOSE_HINTS = {
+    "teach": ("ensenar", "curso", "aprender", "tutorial", "leccion", "lecciones"),
+    "consult": ("consultar", "consulta", "referencia"),
+    "practice": ("practicar", "practica", "ejercicio", "rutina", "entrenamiento"),
+    "inspire": ("inspirar", "inspiracion", "motivacion", "motivar"),
+}
+
+
+def _derive_purpose(brief):
+    """purpose: explicit brief value (enum) wins, else inferred from brief text (S1)."""
+    explicit = _normalize_for_matching(brief.get("purpose") or "").strip()
+    if explicit in PURPOSES:
+        return explicit
+    concept = brief.get("concept") or {}
+    mvp = brief.get("mvp_scope") or {}
+    haystack = _normalize_for_matching(" ".join(str(field or "") for field in (
+        brief.get("objective"),
+        brief.get("audience"),
+        concept.get("title_stem"),
+        concept.get("niche"),
+        concept.get("product_type"),
+        mvp.get("first_version"),
+    )))
+    for purpose in ("teach", "consult", "practice", "inspire"):
+        if any(hint in haystack for hint in PURPOSE_HINTS[purpose]):
+            return purpose
+    return "other"
+
+
+def _guide_elements(purpose):
+    """Deterministic fallback: the fixed purpose -> format-elements guide (S1)."""
+    return [{"type": element_type, "topic": ""} for element_type in PURPOSE_ELEMENTS.get(purpose, [])]
+
+
+def _sanitize_format_elements(raw):
+    """Keep only usable {type, topic} entries from the model payload; drop junk."""
+    if not isinstance(raw, list):
+        return []
+    elements = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        element_type = " ".join(str(item.get("type") or "").split())
+        if not element_type:
+            continue
+        topic = " ".join(str(item.get("topic") or "").split())
+        elements.append({"type": element_type, "topic": topic})
+    return elements
+
+
 def _derive_spec(brief):
     """Deterministic spec base derived from the brief (no model needed)."""
     concept = brief.get("concept") or {}
@@ -94,6 +159,7 @@ def _derive_spec(brief):
     return {
         "title": concept.get("title_stem") or "",
         "product_type": _derive_product_type(concept, mvp),
+        "purpose": _derive_purpose(brief),
         "marketplace": concept.get("marketplace"),
         "niche": concept.get("niche"),
         "audience": brief.get("audience"),
@@ -135,12 +201,24 @@ def _sanitize_title(title):
     return " ".join(cleaned.split())
 
 
-def _propose_outline(brief):
-    """Ask the model for an outline; degrade to a brief-derived outline honestly."""
+def _propose_outline(brief, purpose):
+    """Ask the model for an outline and the format elements for the product's purpose.
+
+    The LLM has discretion to add/remove elements per product within this same call
+    (no extra LLM call). Degrades honestly: brief-derived outline plus the fixed
+    purpose guide when the model is unavailable or the payload is unusable (S1).
+    """
     max_sections = max(1, get_settings().EXECUTOR_MAX_OUTLINE_SECTIONS)
+    guide_types = PURPOSE_ELEMENTS.get(purpose, [])
     prompt = (
         f"Propone un outline de como maximo {max_sections} capitulos para este producto digital. "
-        'Responde SOLO con JSON: {"outline": ["titulo", ...]}. '
+        f"La finalidad del producto es '{purpose}'. "
+        f"Guia de elementos de formato candidatos para esa finalidad: "
+        f"{json.dumps(guide_types, ensure_ascii=False)}. "
+        "Puedes agregar o quitar elementos segun el producto; cada elemento indica su "
+        "tipo y un topic breve. "
+        'Responde SOLO con JSON: {"outline": ["titulo", ...], ' 
+        '"format_elements": [{"type": "...", "topic": "..."}]}. '
         f"Basic: {json.dumps(brief, ensure_ascii=False)}"
     )
     try:
@@ -151,10 +229,17 @@ def _propose_outline(brief):
         data = json.loads(raw)
         outline = data.get("outline")
         if isinstance(outline, list) and outline:
-            return [_sanitize_title(item) for item in outline][:max_sections], "llm"
+            elements = _sanitize_format_elements(data.get("format_elements"))
+            if not elements:
+                elements = _guide_elements(purpose)
+            return [_sanitize_title(item) for item in outline][:max_sections], "llm", elements
     except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
         pass
-    return [_sanitize_title(item) for item in _fallback_outline(brief)][:max_sections], "derived"
+    return (
+        [_sanitize_title(item) for item in _fallback_outline(brief)][:max_sections],
+        "derived",
+        _guide_elements(purpose),
+    )
 
 
 # --- Media plan + bonus plan (S1/T1, odd/tasks/product-visual-media.md) ---
@@ -332,9 +417,10 @@ def product_planner(state: ExecutorState) -> dict:
     """Build the product spec from the brief, enriching the outline with the model."""
     brief = state.get("brief") or {}
     spec = _derive_spec(brief)
-    outline, source = _propose_outline(brief)
+    outline, source, format_elements = _propose_outline(brief, spec["purpose"])
     spec["outline"] = outline
     spec["outline_source"] = source
+    spec["format_elements"] = format_elements
     if get_settings().EXECUTOR_MEDIA_PLAN_ENABLED:
         spec["media_plan"] = _build_media_plan(spec, outline)
         spec["bonus_plan"] = _derive_bonus_plan(spec)

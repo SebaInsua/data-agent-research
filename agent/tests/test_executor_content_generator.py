@@ -261,3 +261,113 @@ def test_proofread_disabled_skips_the_correction_pass(monkeypatch):
     # Una sola llamada (el borrador); el proofreading NO se ejecuta.
     assert len(prompts) == 1
     assert prompts[0].startswith("Redacta")
+
+# --- T2 (odd/tasks/purpose-aware-product-formatting.md, S1/S2): format elements ---
+
+def test_format_elements_render_as_content_blocks(monkeypatch):
+    """S1: cada elemento planificado se renderiza como bloque de contenido dentro
+    del pipeline de secciones, con instrucciones por elemento en el prompt."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        return "contenido del bloque"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator({
+        "spec": {
+            "outline": ["Introduccion"],
+            "title": "Curso de guitarra",
+            "audience": "principiantes",
+            "format_elements": [{"type": "checklists", "topic": "organizacion semanal"}],
+        }
+    })
+
+    # El outline se redacta primero; el elemento se anade como bloque posterior.
+    assert [s["title"] for s in result["sections"]] == [
+        "Introduccion",
+        "checklists: organizacion semanal",
+    ]
+    assert result["sections"][1]["body"] == "contenido del bloque"
+    assert result["errors"] == []
+    # Instruccion por elemento presente en el prompt de borrado del bloque.
+    element_prompts = [p for p in prompts if p.startswith("Redacta") and "checklists" in p]
+    assert element_prompts, prompts
+    assert "organizacion semanal" in element_prompts[0]
+
+
+def test_failed_format_element_degrades_without_fabrication(monkeypatch):
+    """S1: si un elemento no se puede redactar, se degrada honestamente: sin bloque,
+    sin invencion, y el resto del pipeline intacto."""
+    monkeypatch.setattr(
+        cg, "get_settings", lambda: _resilience_settings(EXECUTOR_CONTENT_MAX_ATTEMPTS=1)
+    )
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if "checklists" in prompt:
+            raise ServiceUnavailableError("El servicio de IA tardó demasiado en responder.")
+        return "texto de la introduccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator({
+        "spec": {
+            "outline": ["Introduccion"],
+            "title": "t",
+            "audience": "a",
+            "format_elements": [{"type": "checklists", "topic": "organizacion"}],
+        }
+    })
+
+    assert [s["title"] for s in result["sections"]] == ["Introduccion"]
+    assert result["errors"]
+    assert any("checklists" in err for err in result["errors"])
+
+
+def test_malformed_format_elements_are_skipped(monkeypatch):
+    """S1: entradas malformed (sin tipo) se omiten; un elemento sin topic se
+    renderiza con su tipo como titulo."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+
+    def call(messages, response_format=None):
+        return "contenido"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator({
+        "spec": {
+            "outline": [],
+            "title": "t",
+            "audience": "a",
+            "format_elements": [
+                {"type": "  ", "topic": "x"},
+                "junk",
+                None,
+                {"topic": "sin tipo"},
+                {"type": "glosario", "topic": ""},
+            ],
+        }
+    })
+
+    assert [s["title"] for s in result["sections"]] == ["glosario"]
+    assert result["errors"] == []
+
+
+def test_spec_without_format_elements_keeps_section_pipeline(monkeypatch):
+    """PRESERVE: sin format_elements el pipeline de secciones no cambia."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+
+    def call(messages, response_format=None):
+        return "texto"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto"}]
+    assert result["errors"] == []
