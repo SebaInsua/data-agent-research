@@ -13,7 +13,7 @@ import type {
   UploadedFile,
 } from './types'
 import type { ResearchJobPollResult, ResearchJobStatusResponse } from './research-job'
-import { pollResearchJobStatus, TERMINAL_STATUSES } from './research-job'
+import { pollResearchJobStatus, TERMINAL_STATUSES, validateComplementMaterial } from './research-job'
 import type { ExecutorBriefForm, ExecutorJobPollResult } from './executor-job'
 import {
   EMPTY_EXECUTOR_BRIEF_FORM,
@@ -63,6 +63,14 @@ function App() {
   const [researchJobStatus, setResearchJobStatus] = useState<ResearchJobPollResult | null>(null)
   const [researchPollError, setResearchPollError] = useState<string | null>(null)
   const [researchCancelling, setResearchCancelling] = useState(false)
+  // Research human-in-the-loop (S1): pasted material for a needs_clarification job.
+  const [complementMaterial, setComplementMaterial] = useState('')
+  const [complementSubmitting, setComplementSubmitting] = useState(false)
+  const [complementError, setComplementError] = useState<string | null>(null)
+  // Guards the one-time auto-open of the drawer when the active job settles into
+  // needs_clarification, so the resource_request is visible without the user
+  // having to find it, and the drawer is not reopened after being closed.
+  const researchClarificationPromptedRef = useRef(false)
   const [researchMarket, setResearchMarket] = useState('')
   const [researchTargetSegment, setResearchTargetSegment] = useState('')
   const [researchObjective, setResearchObjective] = useState('')
@@ -126,6 +134,8 @@ function App() {
 
   function clearResearchState() {
     setActiveResearchJobId(null); setResearchJobStatus(null); setResearchPollError(null); setPreviousResearchJobId(null)
+    setComplementMaterial(''); setComplementError(null)
+    researchClarificationPromptedRef.current = false
   }
 
   function clearExecutorState() {
@@ -279,6 +289,19 @@ function App() {
             })
           }
         }
+        // Research human-in-the-loop S1: a job settling into needs_clarification
+        // pauses for user material; open the drawer once per pause (the ref keeps
+        // it closed until the job asks again, e.g. after a complement that still
+        // finds gaps).
+        if (result.status === 'needs_clarification') {
+          if (!researchClarificationPromptedRef.current) {
+            researchClarificationPromptedRef.current = true
+            setComplementError(null)
+            setResearchDrawerOpen(true)
+          }
+        } else {
+          researchClarificationPromptedRef.current = false
+        }
       } catch (err) {
         if (controller.signal.aborted) return
         if (err instanceof Error && err.message !== 'polling aborted') {
@@ -316,6 +339,46 @@ function App() {
       setResearchPollError(err instanceof Error ? err.message : 'No se pudo cancelar la investigación.')
     } finally {
       setResearchCancelling(false)
+    }
+  }
+
+  /**
+   * Submits the pasted material for a needs_clarification job (S1): POST
+   * /research-jobs/{job_id}/complement with CAS on the observed status. On
+   * success the drawer returns to the researching view; the existing poller
+   * keeps driving updates and the regenerated report.
+   */
+  async function submitComplement(event?: FormEvent) {
+    event?.preventDefault()
+    const jobId = activeResearchJobId
+    if (!jobId || complementSubmitting) return
+    const validationError = validateComplementMaterial(complementMaterial)
+    if (validationError) { setComplementError(validationError); return }
+    setComplementSubmitting(true); setComplementError(null)
+    try {
+      const response = await api(`/research-jobs/${jobId}/complement`, {
+        method: 'POST',
+        body: JSON.stringify({
+          material: complementMaterial.trim(),
+          current_status: researchJobStatus?.status ?? 'needs_clarification',
+        }),
+      })
+      const data = await response.json()
+      // The complement response carries the advanced job state (CAS
+      // needs_clarification -> researching); fold it into the live status so the
+      // drawer returns to the researching view without waiting for the next poll
+      // tick. The running poller keeps driving updates from there.
+      setResearchJobStatus(previous => previous
+        ? { ...previous, status: data.status, current_version: data.current_version, updated_at: data.updated_at }
+        : previous)
+      // Clear the form only once the submission succeeded; on failure the user's
+      // pasted material must survive so they can retry (advisory R2-002).
+      setComplementMaterial('')
+      researchClarificationPromptedRef.current = false
+    } catch (err) {
+      setComplementError(err instanceof Error ? err.message : 'No se pudo enviar el material.')
+    } finally {
+      setComplementSubmitting(false)
     }
   }
 
@@ -760,6 +823,15 @@ function App() {
         onChangeObjective={setResearchObjective}
         onChangeGeography={setResearchGeography}
         onSubmit={submitResearch}
+        jobStatus={researchJobStatus}
+        complementMaterial={complementMaterial}
+        complementSubmitting={complementSubmitting}
+        complementError={complementError}
+        onChangeComplementMaterial={value => {
+          setComplementMaterial(value)
+          if (complementError) setComplementError(null)
+        }}
+        onSubmitComplement={submitComplement}
       />
       <ExecutorDrawer
         open={executorDrawerOpen}
