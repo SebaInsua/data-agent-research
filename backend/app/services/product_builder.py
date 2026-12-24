@@ -27,7 +27,7 @@ import re
 import unicodedata
 
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_JUSTIFY, TA_LEFT
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
@@ -63,6 +63,11 @@ _BULLET_RE = re.compile(r"^\s*[-*]\s+(.*)$")
 _ORDERED_RE = re.compile(r"^\s*(\d{1,3})[.)]\s+(.*)$")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _ITALIC_RE = re.compile(r"\*(?!\s)(.+?)(?<!\s)\*")
+
+# Markdown pipe-table patterns. A separator row must contain at least one pipe
+# (so a bare ``---`` horizontal rule is never mistaken for one) and every cell
+# must be ``:---``, ``---:``, ``:---:``, or ``---``.
+_TABLE_SEP_CELL_RE = re.compile(r"^:?-+:?$")
 
 # Stock image fit bounds (contract v1): embedded images fit within this box,
 # preserving aspect ratio.
@@ -148,11 +153,134 @@ def _heading(raw_text: str, md_level: int, styles: dict) -> Paragraph:
     return para
 
 
+def _strip_cell_formatting(text: str) -> str:
+    """Remove inline markdown markers (bold/italic/backticks) from a table cell."""
+    text = _BOLD_RE.sub(r"\1", text)
+    text = _ITALIC_RE.sub(r"\1", text)
+    return text.replace("`", "").strip()
+
+
+def _split_table_row(line: str) -> list[str]:
+    """Split one pipe-table row into trimmed, de-formatted cells."""
+    text = line.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|"):
+        text = text[:-1]
+    return [_strip_cell_formatting(cell) for cell in text.split("|")]
+
+
+def _parse_table_separator(line: str) -> list[str] | None:
+    """Return per-column alignments (TA_*) for a separator row, else ``None``.
+
+    A row without pipes is never a separator (keeps bare ``---`` as an HR).
+    """
+    text = line.strip()
+    if "|" not in text:
+        return None
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|"):
+        text = text[:-1]
+    cells = [cell.strip() for cell in text.split("|")]
+    if not cells or any(not _TABLE_SEP_CELL_RE.match(cell) for cell in cells):
+        return None
+    alignments = []
+    for cell in cells:
+        left = cell.startswith(":")
+        right = cell.endswith(":")
+        alignments.append(TA_CENTER if left and right else TA_RIGHT if right else TA_LEFT)
+    return alignments
+
+
+def _try_parse_table(lines: list[str], i: int):
+    """Try to parse a pipe table starting at ``lines[i]``.
+
+    Returns ``(data, alignments, next_index)`` when the line is a valid header
+    row followed by a valid separator row; ``None`` otherwise (the caller then
+    degrades to the current prose behavior — never crashes the render).
+    """
+    header_line = lines[i].strip()
+    if "|" not in header_line or i + 1 >= len(lines):
+        return None
+    alignments = _parse_table_separator(lines[i + 1])
+    if alignments is None:
+        return None
+    header = _split_table_row(header_line)
+    if not header:
+        return None
+    ncols = len(header)
+    data = [header]
+    j = i + 2
+    while j < len(lines):
+        row = lines[j].strip()
+        if not row or "|" not in row:
+            break
+        if (
+            _HEADING_RE.match(row)
+            or _HR_RE.match(row)
+            or _BULLET_RE.match(row)
+            or _ORDERED_RE.match(row)
+        ):
+            break
+        cells = _split_table_row(row)
+        if not any(cells):
+            break
+        data.append((cells + [""] * ncols)[:ncols])
+        j += 1
+    if len(data) < 2:
+        return None
+    return data, alignments, j
+
+
+def _table_flowable(data: list[list[str]], alignments: list, styles: dict):
+    """Render parsed table data as a reportlab ``Table`` (ficha-style pattern)."""
+    ncols = len(data[0])
+    col_width = (_MAX_IMAGE_WIDTH_CM * cm) / ncols
+    base = styles["body"]
+    cell_styles: dict = {}
+
+    def cell_style(align) -> ParagraphStyle:
+        if align not in cell_styles:
+            cell_styles[align] = ParagraphStyle(
+                f"table_cell_{align}", parent=base, alignment=align,
+                spaceBefore=0, spaceAfter=0,
+            )
+        return cell_styles[align]
+
+    header_style = ParagraphStyle(
+        "table_header", parent=base, fontName=_HEAD_FONT, fontSize=9.5,
+        leading=13, spaceBefore=0, spaceAfter=0,
+    )
+    rows = []
+    for r, row in enumerate(data):
+        cells = []
+        for c, cell in enumerate(row):
+            align = alignments[c] if c < len(alignments) else TA_LEFT
+            style = header_style if r == 0 else cell_style(align)
+            cells.append(Paragraph(_escape(cell), style))
+        rows.append(cells)
+    table = Table(rows, colWidths=[col_width] * ncols, repeatRows=1, hAlign="LEFT")
+    table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f3f4f6")),
+        ("BOX", (0, 0), (-1, -1), 0.4, LIGHT),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.4, LIGHT),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    return table
+
+
 def markdown_to_flowables(body: str, styles: dict) -> list:
     """Convert a markdown section body into reportlab flowables.
 
     Handles headings (``#``..``######``, tolerating a leading ``---``), horizontal
-    rules, bullet/ordered lists, bold/italic inline markup, and prose paragraphs.
+    rules, bullet/ordered lists, pipe tables (``| col |`` + ``| --- |`` separator,
+    with ``:---``/``---:``/``:---:`` alignment; malformed tables degrade to prose),
+    bold/italic inline markup, and prose paragraphs.
     """
     flowables: list = []
     lines = (body or "").split("\n")
@@ -161,6 +289,12 @@ def markdown_to_flowables(body: str, styles: dict) -> list:
         line = lines[i].strip()
         if not line:
             i += 1
+            continue
+        table = _try_parse_table(lines, i)
+        if table:
+            data, alignments, next_i = table
+            flowables.append(_table_flowable(data, alignments, styles))
+            i = next_i
             continue
         if _HR_RE.match(line):
             flowables.append(HRFlowable(
@@ -196,6 +330,7 @@ def markdown_to_flowables(body: str, styles: dict) -> list:
                 or _HR_RE.match(item)
                 or _BULLET_RE.match(item)
                 or _ORDERED_RE.match(item)
+                or ("|" in item and _try_parse_table(lines, i) is not None)
             ):
                 break
             paragraph.append(item)
@@ -223,11 +358,10 @@ def _cover_flowables(spec: dict, styles: dict) -> list:
     value_prop = spec.get("value_prop")
     if value_prop:
         flowables.append(Paragraph(md_inline(str(value_prop)), styles["cover_subtitle"]))
+    # T12 (S6): internal planning info (first_version) stays out of the
+    # commercial PDF; only the buyer-facing FORMAT meta remains.
     bits = []
-    first_version = str(spec.get("first_version") or "").strip()
     fmt = str(spec.get("format") or "").strip()
-    if first_version:
-        bits.append(_escape(first_version))
     if fmt:
         bits.append(_escape(fmt.upper()))
     if bits:
@@ -256,7 +390,7 @@ def _ficha_flowables(spec: dict, metadata: dict, styles: dict) -> list:
     add("Audiencia", spec.get("audience"))
     add("Tono", spec.get("tone"))
     add("Propuesta de valor", spec.get("value_prop"))
-    add("Criterios de éxito", spec.get("success_criteria"))
+    # T12 (S6): «Criterios de éxito» is internal planning info, not buyer-facing.
 
     declared = metadata.get("declared_recipe_count")
     promised = metadata.get("promised_recipe_count")

@@ -9,6 +9,7 @@ extractor is added; content correctness is asserted on the story flowables.
 import io
 
 from PIL import Image as PILImage
+from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 from reportlab.platypus import HRFlowable, PageBreak, Paragraph, Spacer, Table
 from reportlab.platypus import Image as PlatypusImage
 from reportlab.platypus.tableofcontents import TableOfContents
@@ -264,3 +265,119 @@ class TestProductImageEmbedding:
         assert not any(isinstance(f, PlatypusImage) for f in story)
         pdf = build_product_pdf(self.IMAGE_ARTIFACT, image_fetcher=failing_fetcher)
         assert pdf.startswith(b"%PDF-")
+
+
+class TestMarkdownTables:
+    """T11 (spec S6): markdown pipe tables render as real reportlab tables."""
+
+    def test_pipe_table_renders_as_reportlab_table(self):
+        styles = _styles()
+        body = (
+            "| Receta | Tiempo |\n"
+            "| --- | --- |\n"
+            "| Huevos revueltos | 10 min |\n"
+            "| Tostadas | 5 min |"
+        )
+        flowables = markdown_to_flowables(body, styles)
+        assert len(flowables) == 1
+        table = flowables[0]
+        assert isinstance(table, Table)
+        texts = _paragraph_texts([table])
+        assert texts == ["Receta", "Tiempo", "Huevos revueltos", "10 min", "Tostadas", "5 min"]
+
+    def test_alignment_separator_controls_cell_alignment(self):
+        styles = _styles()
+        body = "| Izq | Centro | Der |\n|:---|:---:|---:|\n| a | b | c |"
+        flowables = markdown_to_flowables(body, styles)
+        assert isinstance(flowables[0], Table)
+        body_row = flowables[0]._cellvalues[1]  # first body row (header is bold style)
+        alignments = [cell.style.alignment for cell in body_row]
+        assert alignments == [TA_LEFT, TA_CENTER, TA_RIGHT]
+
+    def test_cell_formatting_is_stripped(self):
+        styles = _styles()
+        body = "| **Grasa** | *sal* | `code` |\n|---|---|---|\n| a | b | c |"
+        flowables = markdown_to_flowables(body, styles)
+        assert isinstance(flowables[0], Table)
+        texts = _paragraph_texts([flowables[0]])
+        assert "Grasa" in texts and "sal" in texts and "code" in texts
+        assert not any("*" in t or "`" in t for t in texts)
+
+    def test_table_between_prose_paragraphs_keeps_order(self):
+        styles = _styles()
+        body = "Intro:\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nOutro"
+        flowables = markdown_to_flowables(body, styles)
+        assert [type(f) for f in flowables] == [Paragraph, Table, Paragraph]
+        assert flowables[0].text == "Intro:"
+        assert flowables[2].text == "Outro"
+
+    def test_table_without_blank_line_after_prose_is_still_detected(self):
+        styles = _styles()
+        body = "texto\n| A | B |\n| --- | --- |\n| 1 | 2 |"
+        flowables = markdown_to_flowables(body, styles)
+        assert [type(f) for f in flowables] == [Paragraph, Table]
+        assert flowables[0].text == "texto"
+
+    def test_malformed_table_degrades_to_prose(self):
+        styles = _styles()
+        # second line is not a valid separator -> current prose behavior
+        body = "| a | b |\nc | d |"
+        flowables = markdown_to_flowables(body, styles)
+        assert not any(isinstance(f, Table) for f in flowables)
+        assert len(flowables) == 1
+        assert flowables[0].text == "| a | b | c | d |"
+
+    def test_separator_like_hr_without_pipes_stays_horizontal_rule(self):
+        styles = _styles()
+        flowables = markdown_to_flowables("a|b\n---", styles)
+        assert not any(isinstance(f, Table) for f in flowables)
+        assert any(isinstance(f, HRFlowable) for f in flowables)
+
+    def test_ragged_rows_do_not_crash_and_are_padded(self):
+        styles = _styles()
+        body = "| A | B | C |\n|---|---|---|\n| 1 | 2 |\n| 3 |"
+        flowables = markdown_to_flowables(body, styles)
+        assert isinstance(flowables[0], Table)
+        rows = flowables[0]._cellvalues
+        assert len(rows) == 3  # header + two body rows
+
+    def test_pdf_with_table_builds_valid_pdf(self):
+        artifact = {
+            "spec": {"title": "T", "format": "pdf"},
+            "content": [{"title": "S", "body": "| a | b |\n|---|---|\n| 1 | 2 |"}],
+            "metadata": {},
+        }
+        pdf = build_product_pdf(artifact)
+        assert pdf.startswith(b"%PDF-")
+        assert len(pdf) > 500
+
+
+class TestCommercialCleanliness:
+    """T12 (spec S6): internal planning info must not reach the commercial PDF."""
+
+    def test_cover_drops_first_version_meta_but_keeps_format(self):
+        artifact = {
+            "spec": {"title": "X", "first_version": "BORRADOR-INTERNO-9", "format": "pdf"},
+            "content": [],
+            "metadata": {},
+        }
+        story, _toc = build_product_story(artifact)
+        # scope the check to the cover page (up to the first PageBreak); the
+        # ficha legitimately keeps a «Primera versión» row per T12's exact scope
+        first_break = next(idx for idx, f in enumerate(story) if isinstance(f, PageBreak))
+        cover_texts = _paragraph_texts(story[:first_break])
+        assert not any("BORRADOR-INTERNO-9" in t for t in cover_texts)
+        assert any(t == "PDF" for t in cover_texts)  # FORMAT kept
+
+    def test_ficha_drops_success_criteria(self):
+        story, _toc = build_product_story(ARTIFACT)
+        texts = _paragraph_texts(story)
+        assert not any("Criterios de éxito" in t for t in texts)
+        assert not any("25 unidades prometidas" in t for t in texts)
+
+    def test_ficha_keeps_other_rows(self):
+        story, _toc = build_product_story(ARTIFACT)
+        texts = _paragraph_texts(story)
+        assert any("Primera versión" in t for t in texts)
+        assert any("Audiencia" in t for t in texts)
+        assert any("Propuesta de valor" in t for t in texts)
