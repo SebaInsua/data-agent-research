@@ -18,6 +18,43 @@ from app.services.research.executor_brief import build_executor_brief
 NICHE_RANKING_TOP_N = 5
 EVIDENCE_SUPPORT_CAP = 4.0
 
+# resource_request (research-human-in-the-loop S1): structured ask for the
+# material the user must paste to cover significant gaps. Text-only MVP:
+# suggested_format is always "texto" (zip flow deferred, no OCR in pipeline).
+AREA_LABELS = {
+    "demand": "demanda",
+    "competitors": "competencia",
+    "problems": "problemas",
+    "competition": "competencia",
+    "commercial": "comercial",
+}
+
+
+def _build_resource_request(evidence, missing_areas):
+    """Structured gap list for the user; empty when gaps are not significant.
+
+    One item per missing evidence area; when every area has evidence but the
+    total is too thin for solid conclusions, one additional item is emitted.
+    """
+    items = []
+    for area in missing_areas:
+        label = AREA_LABELS.get(area, area)
+        items.append({
+            "what": f"Evidencias sobre {label}",
+            "why": f"No se encontraron evidencias para el área {label}.",
+            "suggested_format": "texto",
+        })
+    if not missing_areas and 0 < len(evidence) < 5:
+        items.append({
+            "what": "Evidencias adicionales",
+            "why": (
+                "La cantidad de evidencias es insuficiente para "
+                "extraer conclusiones sólidas."
+            ),
+            "suggested_format": "texto",
+        })
+    return {"items": items}
+
 
 def _attributed_evidence(evidence, tasks):
     """Evidence items produced by one niche's tasks.
@@ -142,6 +179,22 @@ def generate_report(state: ResearchState) -> dict:
         if not any(item.get("area") == area for item in evidence)
     ]
 
+    # resource_request (research-human-in-the-loop S1): user-pasted material on
+    # continuation runs covers the gaps — no request is emitted and the material
+    # lands in the report so the complement run regenerates with it.
+    user_material = None
+    prior_state = state.get("prior_research")
+    if isinstance(prior_state, dict):
+        material = prior_state.get("user_material")
+        if isinstance(material, str) and material.strip():
+            user_material = material.strip()
+
+    resource_request = (
+        {"items": []}
+        if user_material is not None
+        else _build_resource_request(evidence, missing_areas)
+    )
+
     if errors:
         limitations.append(
             f"Se produjeron {len(errors)} errores durante las búsquedas."
@@ -217,7 +270,13 @@ def generate_report(state: ResearchState) -> dict:
         "candidates": state.get("candidates", []),
         "limitations": list(dict.fromkeys(limitations)),
         "evidence": evidence,
+        # Additive (research-human-in-the-loop S1): structured gap ask; the
+        # backend maps a non-empty items list to job status needs_clarification.
+        "resource_request": resource_request,
     }
+
+    if user_material is not None:
+        report["user_material"] = user_material
 
     # Fase 4 / R2 (additive): executor handoff brief derived from the ranked
     # candidates and measured evidence. Lives inside the report dict; no new
