@@ -1220,15 +1220,18 @@ def test_atomic_finalize_uses_captured_values_in_final_cas():
     assert "current_version IS NOT DISTINCT FROM" in final_update_query, f"Final UPDATE must use 'current_version IS NOT DISTINCT FROM' for version CAS. Query:\n{final_update_query}"
     
     # Assertion 3: EXACT PARAMETER TUPLE VERIFICATION
-    # Expected params order: (new_version, job_id, captured_job_status, captured_current_version, new_version)
+    # Expected params order (T2 research-human-in-the-loop): (new_version, final_job_status,
+    # job_id, captured_job_status, captured_current_version, new_version). final_job_status
+    # defaults to 'review_required', preserving the original settlement behavior.
     # Note: job_id is UUID object in params (not string), so match the type
-    expected_params = (1, shared_job_id, "researching", None, 1)  # NULL captured version, UUID job_id
-    assert len(params) == 5, f"Expected 5 params for final UPDATE, got {len(params)}: {params}"
+    expected_params = (1, "review_required", shared_job_id, "researching", None, 1)
+    assert len(params) == 6, f"Expected 6 params for final UPDATE, got {len(params)}: {params}"
     assert params[0] == expected_params[0], f"Param[0] new_version mismatch: expected {expected_params[0]}, got {params[0]}"
-    assert str(params[1]) == str(expected_params[1]), f"Param[1] job_id match failed: expected {expected_params[1]}, got {params[1]}"
-    assert params[2] == expected_params[2], f"Param[2] status mismatch: expected {expected_params[2]}, got {params[2]}"
-    assert params[3] == expected_params[3], f"Param[3] captured_current_version (None) mismatch: expected {expected_params[3]}, got {params[3]}"
-    assert params[4] == expected_params[4], f"Param[4] new_version mismatch: expected {expected_params[4]}, got {params[4]}"
+    assert params[1] == expected_params[1], f"Param[1] final_job_status mismatch: expected {expected_params[1]}, got {params[1]}"
+    assert str(params[2]) == str(expected_params[2]), f"Param[2] job_id match failed: expected {expected_params[2]}, got {params[2]}"
+    assert params[3] == expected_params[3], f"Param[3] captured status mismatch: expected {expected_params[3]}, got {params[3]}"
+    assert params[4] == expected_params[4], f"Param[4] captured_current_version (None) mismatch: expected {expected_params[4]}, got {params[4]}"
+    assert params[5] == expected_params[5], f"Param[5] new_version mismatch: expected {expected_params[5]}, got {params[5]}"
     # Full tuple assertion for verification
     assert tuple(str(p) if isinstance(p, UUID) else p for p in params) == tuple(str(e) if isinstance(e, UUID) else e for e in expected_params), \
         f"Final UPDATE params must match exact captured values (with UUID conversion): expected {expected_params}, got {params}"
@@ -1270,14 +1273,16 @@ def test_atomic_finalize_uses_captured_values_in_final_cas_non_null():
     assert "current_version IS NOT DISTINCT FROM" in final_update_query, f"Final UPDATE must use 'current_version IS NOT DISTINCT FROM' for version CAS. Query:\n{final_update_query}"
 
     # Assertion 3: EXACT PARAMETER TUPLE VERIFICATION (non-NULL case)
-    # Expected params order: (new_version=6, job_id, captured_job_status='researching', captured_current_version=5, new_version=6)
-    expected_nonnull_params = (6, shared_job_id, "researching", 5, 6)  # captured_current_version=5, UUID job_id
-    assert len(nonnull_params) == 5, f"Expected 5 params for non-NULL final UPDATE, got {len(nonnull_params)}: {nonnull_params}"
+    # Expected params order (T2): (new_version=6, final_job_status='review_required', job_id,
+    # captured_job_status='researching', captured_current_version=5, new_version=6)
+    expected_nonnull_params = (6, "review_required", shared_job_id, "researching", 5, 6)
+    assert len(nonnull_params) == 6, f"Expected 6 params for non-NULL final UPDATE, got {len(nonnull_params)}: {nonnull_params}"
     assert nonnull_params[0] == expected_nonnull_params[0], f"Param[0] new_version mismatch: expected {expected_nonnull_params[0]}, got {nonnull_params[0]}"
-    assert str(nonnull_params[1]) == str(expected_nonnull_params[1]), f"Param[1] job_id match failed: expected {expected_nonnull_params[1]}, got {nonnull_params[1]}"
-    assert nonnull_params[2] == expected_nonnull_params[2], f"Param[2] status mismatch: expected {expected_nonnull_params[2]}, got {nonnull_params[2]}"
-    assert nonnull_params[3] == 5, f"Param[3] captured_current_version must be 5, got {nonnull_params[3]}"
-    assert nonnull_params[4] == 6, f"Param[4] new_version mismatch: expected {expected_nonnull_params[4]}, got {nonnull_params[4]}"
+    assert nonnull_params[1] == expected_nonnull_params[1], f"Param[1] final_job_status mismatch: expected {expected_nonnull_params[1]}, got {nonnull_params[1]}"
+    assert str(nonnull_params[2]) == str(expected_nonnull_params[2]), f"Param[2] job_id match failed: expected {expected_nonnull_params[2]}, got {nonnull_params[2]}"
+    assert nonnull_params[3] == expected_nonnull_params[3], f"Param[3] captured status mismatch: expected {expected_nonnull_params[3]}, got {nonnull_params[3]}"
+    assert nonnull_params[4] == 5, f"Param[4] captured_current_version must be 5, got {nonnull_params[4]}"
+    assert nonnull_params[5] == 6, f"Param[5] new_version mismatch: expected {expected_nonnull_params[5]}, got {nonnull_params[5]}"
 
 
 
@@ -1784,3 +1789,117 @@ def test_get_recent_validation_outcomes_accepts_valid_uuid_string_normalized():
     param = cursor.executed_queries[0][1][0]
     assert param == conversation_id, "UUID string must normalize to the same wire value"
     assert isinstance(param, UUID), f"Normalized UUID string must be a UUID on the wire, got {type(param)}"
+
+
+# ===== T2 (research-human-in-the-loop): atomic finalize with final job status =====
+
+
+class _AlwaysOneRowCursor(FakeCursor):
+    """FakeCursor whose CAS UPDATE rowcounts always report one affected row."""
+
+    @property
+    def rowcount(self):
+        return 1
+
+
+def _finalize_cursor(job_status="researching", current_version=None):
+    job_id = uuid4()
+    cursor = _AlwaysOneRowCursor(rows=[
+        # Step 1: attempt row (id, job_id, status)
+        (str(uuid4()), str(job_id), "running"),
+        # Step 2: job row (id, status, current_version)
+        (str(job_id), job_status, current_version),
+        # Step 4: artifact row (9 fields)
+        (str(uuid4()), str(job_id), str(uuid4()), 1, "1.0", "completed", {}, "a" * 64, datetime.now()),
+    ])
+    return cursor, job_id
+
+
+def test_atomic_finalize_default_final_status_is_review_required():
+    """PRESERVE: without final_job_status the job settles as review_required."""
+    cursor, job_id = _finalize_cursor()
+    pool = FakePool(FakeConnection(cursor))
+
+    result = atomic_finalize_attempt_result(
+        pool=pool,
+        attempt_id=uuid4(),
+        artifact_id=uuid4(),
+        job_id=job_id,
+        report_jsonb={"summary": "test"},
+        content_digest="a" * 64,
+        new_version=1,
+        schema_version="1.0",
+        report_status="completed",
+    )
+
+    assert result is not None
+    # Step 5 (last query) must carry review_required as the settled job status.
+    query, params = cursor.executed_queries[-1]
+    assert "status = %s" in query, "final job status must be a bound parameter"
+    assert "review_required" in params, f"default final status must be review_required, got {params}"
+
+
+def test_atomic_finalize_needs_clarification_final_status():
+    """T2 (S1): researching -> needs_clarification settles via the same atomic path."""
+    cursor, job_id = _finalize_cursor(job_status="researching")
+    pool = FakePool(FakeConnection(cursor))
+
+    result = atomic_finalize_attempt_result(
+        pool=pool,
+        attempt_id=uuid4(),
+        artifact_id=uuid4(),
+        job_id=job_id,
+        report_jsonb={"summary": "test", "resource_request": {"items": [{"what": "x"}]}},
+        content_digest="a" * 64,
+        new_version=1,
+        schema_version="1.0",
+        report_status="insufficient_evidence",
+        final_job_status="needs_clarification",
+    )
+
+    assert result is not None
+    query, params = cursor.executed_queries[-1]
+    assert "needs_clarification" in params, f"final status must be needs_clarification, got {params}"
+    assert "'review_required'" not in query, "status must not be hardcoded in SQL"
+
+
+def test_atomic_finalize_rejects_unknown_final_status():
+    """A status outside the enum fails validation before any SQL write."""
+    cursor, _job_id = _finalize_cursor()
+    pool = FakePool(FakeConnection(cursor))
+
+    with pytest.raises(ValueError):
+        atomic_finalize_attempt_result(
+            pool=pool,
+            attempt_id=uuid4(),
+            artifact_id=uuid4(),
+            job_id=uuid4(),
+            report_jsonb={"summary": "test"},
+            content_digest="a" * 64,
+            new_version=1,
+            schema_version="1.0",
+            report_status="completed",
+            final_job_status="estado_inventado",
+        )
+    assert cursor.executed_queries == []
+
+
+def test_atomic_finalize_rejects_disallowed_final_transition():
+    """researching -> approved is not an allowed job transition; no CAS settlement."""
+    cursor, job_id = _finalize_cursor(job_status="researching")
+    pool = FakePool(FakeConnection(cursor))
+
+    result = atomic_finalize_attempt_result(
+        pool=pool,
+        attempt_id=uuid4(),
+        artifact_id=uuid4(),
+        job_id=job_id,
+        report_jsonb={"summary": "test"},
+        content_digest="a" * 64,
+        new_version=1,
+        schema_version="1.0",
+        report_status="completed",
+        final_job_status="approved",
+    )
+
+    assert result is None

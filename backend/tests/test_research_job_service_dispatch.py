@@ -316,3 +316,305 @@ class TestResearchTypeDispatch:
         """S1: research_type=niche_discovery reaches the agent payload."""
         payload = self._dispatch(monkeypatch, research_type="niche_discovery")
         assert payload.get("research_type") == "niche_discovery"
+
+
+# ==============================================================================
+# T1/T2 (research-human-in-the-loop): resource_request mapping + complement
+# ==============================================================================
+
+
+def _sync_job(status="researching", current_version=None):
+    job_id = uuid4()
+    return {
+        "id": job_id,
+        "conversation_id": uuid4(),
+        "request_json": {"market": "fintech", "target_segment": "urban"},
+        "status": status,
+        "current_version": current_version,
+        "created_at": datetime.now(),
+        "updated_at": datetime.now(),
+    }
+
+
+def _sync_attempt(job, status="running"):
+    return {
+        "id": uuid4(),
+        "job_id": job["id"],
+        "attempt_no": 1,
+        "agent_research_id": str(uuid4()),
+        "request_digest": "0" * 64,
+        "status": status,
+        "created_at": datetime.now(),
+        "updated_at": datetime.now(),
+        "started_at": datetime.now(),
+        "ended_at": None,
+        "error_message": None,
+    }
+
+
+def _succeeded_response(execution_id, result):
+    return httpx.Response(200, json={
+        "contract_version": "1.0",
+        "execution_id": str(execution_id),
+        "state": "succeeded",
+        "created_at": "2026-12-24T00:00:00Z",
+        "deadline_at": "2026-12-24T00:15:00Z",
+        "result": result,
+    })
+
+
+class TestSyncResourceRequestMapping:
+    """T2 (S1): non-empty resource_request maps the job to needs_clarification."""
+
+    def _sync(self, monkeypatch, result, expected_final_status):
+        job = _sync_job()
+        attempt = _sync_attempt(job)
+        client = MagicMock()
+        client.get_research_execution.return_value = _succeeded_response(
+            attempt["agent_research_id"], result
+        )
+        settled_job = {**job, "status": expected_final_status, "current_version": 1}
+
+        reads = [job, settled_job]
+
+        def read_job(pool, job_id):
+            return reads.pop(0) if reads else settled_job
+
+        monkeypatch.setattr(research_job_service, "get_research_job_by_id", read_job)
+        monkeypatch.setattr(
+            research_job_service, "get_latest_research_job_attempt",
+            lambda pool, job_id: attempt,
+        )
+
+        finalize_calls = []
+
+        def fake_finalize(*args, **kwargs):
+            finalize_calls.append(kwargs)
+            return {"id": uuid4()}
+
+        monkeypatch.setattr(
+            research_job_service, "atomic_finalize_attempt_result", fake_finalize
+        )
+
+        out = research_job_service.sync_research_job_with_agent(
+            db_pool=MagicMock(), data_agent_client=client, job_id=job["id"]
+        )
+        return out, finalize_calls
+
+    def test_non_empty_resource_request_maps_needs_clarification(self, monkeypatch):
+        result = {
+            "report_status": "insufficient_evidence",
+            "resource_request": {
+                "items": [{"what": "demanda", "why": "sin evidencias", "suggested_format": "texto"}],
+            },
+        }
+        out, calls = self._sync(monkeypatch, result, "needs_clarification")
+        assert len(calls) == 1
+        assert calls[0]["final_job_status"] == "needs_clarification"
+        assert calls[0]["report_jsonb"] == result
+        assert out["status"] == "needs_clarification"
+
+    def test_empty_resource_request_items_stay_review_required(self, monkeypatch):
+        result = {"report_status": "completed", "resource_request": {"items": []}}
+        out, calls = self._sync(monkeypatch, result, "review_required")
+        assert len(calls) == 1
+        assert calls[0]["final_job_status"] == "review_required"
+        assert out["status"] == "review_required"
+
+    def test_absent_resource_request_stays_review_required(self, monkeypatch):
+        """PRESERVE: the normal flow (no resource_request) is unchanged."""
+        result = {"report_status": "completed", "summary": "hallazgos"}
+        out, calls = self._sync(monkeypatch, result, "review_required")
+        assert len(calls) == 1
+        assert calls[0]["final_job_status"] == "review_required"
+        assert out["status"] == "review_required"
+
+    def test_malformed_resource_request_is_ignored(self, monkeypatch):
+        """A non-conforming resource_request shape never diverts the flow."""
+        result = {"report_status": "completed", "resource_request": "texto suelto"}
+        out, calls = self._sync(monkeypatch, result, "review_required")
+        assert len(calls) == 1
+        assert calls[0]["final_job_status"] == "review_required"
+
+
+class TestDispatchComplementResearch:
+    """T2 (S1): complement dispatch carries user material as a continuation."""
+
+    MATERIAL = "Notas pegadas por el usuario sobre demanda real del mercado."
+
+    def _setup(self, monkeypatch, job_status="needs_clarification", has_prior=True,
+               attempts=None, cas_updated=True, submit_error=None):
+        job = _sync_job(status=job_status, current_version=1)
+        prior_result = self._prior_result(job) if has_prior else None
+        conversation_id = job["conversation_id"]
+        attempt1 = _sync_attempt(job, status="succeeded")
+        recorded = {"payloads": [], "attempt_kwargs": [], "job_status_calls": [],
+                    "polling": [], "created_attempt": None}
+
+        job_reads = {"count": 0}
+
+        def read_job(pool, job_id):
+            job_reads["count"] += 1
+            # First read inside dispatch sees the live job status; later reads
+            # (post-CAS return snapshot) see the advanced researching state.
+            return job if job_reads["count"] == 1 else {**job, "status": "researching"}
+
+        monkeypatch.setattr(
+            research_job_service, "get_research_job_by_id", read_job,
+        )
+        monkeypatch.setattr(
+            research_job_service, "get_conversation",
+            lambda **kwargs: {"id": conversation_id},
+        )
+        monkeypatch.setattr(
+            research_job_service, "get_research_job_result",
+            lambda pool, job_id: prior_result,
+        )
+        monkeypatch.setattr(
+            research_job_service, "get_research_job_attempts_for_job",
+            lambda pool, job_id: attempts if attempts is not None else [attempt1],
+        )
+
+        def create_attempt(**kwargs):
+            recorded["created_attempt"] = kwargs
+            return {"id": kwargs["attempt_id"], "status": "prepared"}
+
+        def update_job_status(pool, job_id, status, current_status=None):
+            recorded["job_status_calls"].append(
+                {"status": status, "current_status": current_status}
+            )
+            return cas_updated
+
+        def update_attempt_status(pool, attempt_id, status, **kwargs):
+            recorded["attempt_kwargs"].append({"status": status, **kwargs})
+            return True
+
+        monkeypatch.setattr(research_job_service, "create_research_job_attempt", create_attempt)
+        monkeypatch.setattr(research_job_service, "update_research_job_status", update_job_status)
+        monkeypatch.setattr(research_job_service, "update_research_job_attempt_status", update_attempt_status)
+        monkeypatch.setattr(
+            research_job_service, "start_research_polling",
+            lambda **kwargs: recorded["polling"].append(kwargs),
+        )
+
+        def mock_submit(payload, idempotency_key):
+            if submit_error is not None:
+                raise submit_error
+            recorded["payloads"].append(payload)
+            return httpx.Response(202, json={
+                "contract_version": "1.0",
+                "execution_id": payload["execution_id"],
+                "job_id": payload["job_id"],
+                "attempt_id": payload["attempt_id"],
+                "state": "accepted",
+            }, headers={"Location": f"/v1/research-executions/{payload['execution_id']}"})
+
+        client = MagicMock()
+        client.submit_research_execution = mock_submit
+        client.ensure_service_auth_configured = lambda: None
+        return job, client, recorded
+
+    @staticmethod
+    def _prior_result(job):
+        return {
+            "job": job,
+            "result": {
+                "report_jsonb": {
+                    "executive_summary": "Resumen previo",
+                    "findings": ["hallazgo 1"],
+                    "scores": [],
+                    "limitations": ["faltan evidencias"],
+                    "evidence_count": 2,
+                    "evidence": [{"url": "https://example.com/1"}],
+                },
+            },
+        }
+
+    def test_complement_carries_user_material_and_researches(self, monkeypatch):
+        job, client, recorded = self._setup(monkeypatch)
+
+        out = research_job_service.dispatch_complement_research(
+            db_pool=MagicMock(),
+            data_agent_client=client,
+            job_id=job["id"],
+            user_id=uuid4(),
+            material=self.MATERIAL,
+            current_status="needs_clarification",
+        )
+
+        assert len(recorded["payloads"]) == 1
+        payload = recorded["payloads"][0]
+        prior = payload["prior_research"]
+        assert prior["user_material"] == self.MATERIAL
+        assert prior["previous_job_id"] == str(job["id"])
+        assert prior["executive_summary"] == "Resumen previo"
+        # Continuation model: domain fields of the original request are carried.
+        assert payload["market"] == job["request_json"]["market"]
+        # New attempt numbered after the existing one.
+        assert recorded["created_attempt"]["attempt_no"] == 2
+        assert recorded["created_attempt"]["job_id"] == job["id"]
+        # CAS transition needs_clarification -> researching happened before dispatch.
+        assert {"status": "researching", "current_status": "needs_clarification"} in recorded["job_status_calls"]
+        # Attempt settled as running and the poller started for report persistence.
+        assert recorded["attempt_kwargs"][0]["status"] == "running"
+        assert len(recorded["polling"]) == 1
+        assert recorded["polling"][0]["job_id"] == job["id"]
+        assert out["status"] == "researching"
+
+    def test_complement_rejects_job_not_needs_clarification(self, monkeypatch):
+        job, client, recorded = self._setup(monkeypatch, job_status="review_required")
+        with pytest.raises(BusinessRuleError):
+            research_job_service.dispatch_complement_research(
+                db_pool=MagicMock(), data_agent_client=client,
+                job_id=job["id"], user_id=uuid4(),
+                material=self.MATERIAL, current_status="review_required",
+            )
+        assert recorded["payloads"] == []
+
+    def test_complement_requires_finalized_prior_result(self, monkeypatch):
+        job, client, recorded = self._setup(monkeypatch, has_prior=False)
+        with pytest.raises(BusinessRuleError):
+            research_job_service.dispatch_complement_research(
+                db_pool=MagicMock(), data_agent_client=client,
+                job_id=job["id"], user_id=uuid4(),
+                material=self.MATERIAL, current_status="needs_clarification",
+            )
+        assert recorded["payloads"] == []
+
+    def test_complement_cas_miss_raises_without_dispatch(self, monkeypatch):
+        job, client, recorded = self._setup(monkeypatch, cas_updated=False)
+        with pytest.raises(BusinessRuleError):
+            research_job_service.dispatch_complement_research(
+                db_pool=MagicMock(), data_agent_client=client,
+                job_id=job["id"], user_id=uuid4(),
+                material=self.MATERIAL, current_status="needs_clarification",
+            )
+        assert recorded["payloads"] == []
+
+    def test_complement_stale_current_status_raises_business_rule(self, monkeypatch):
+        job, client, recorded = self._setup(monkeypatch, cas_updated=False)
+        with pytest.raises(BusinessRuleError):
+            research_job_service.dispatch_complement_research(
+                db_pool=MagicMock(), data_agent_client=client,
+                job_id=job["id"], user_id=uuid4(),
+                material=self.MATERIAL, current_status="review_required",
+            )
+        assert recorded["payloads"] == []
+
+    def test_complement_dispatch_rejected_marks_attempt_and_job_failed(self, monkeypatch):
+        job, client, recorded = self._setup(
+            monkeypatch,
+            submit_error=httpx.HTTPStatusError(
+                "bad request",
+                request=httpx.Request("POST", "http://agent/v1/research-executions"),
+                response=httpx.Response(400),
+            ),
+        )
+        research_job_service.dispatch_complement_research(
+            db_pool=MagicMock(), data_agent_client=client,
+            job_id=job["id"], user_id=uuid4(),
+            material=self.MATERIAL, current_status="needs_clarification",
+        )
+        assert recorded["attempt_kwargs"][0]["status"] == "failed"
+        job_statuses = [call["status"] for call in recorded["job_status_calls"]]
+        assert "failed" in job_statuses

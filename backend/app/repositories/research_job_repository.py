@@ -859,6 +859,7 @@ def atomic_finalize_attempt_result(
     new_version: int,
     schema_version: str,  # Required - no default (caller provides evidence metadata)
     report_status: str,   # Required - no default (caller preserves warnings/evidence state)
+    final_job_status: str = "review_required",  # Settled job status (T2 research-human-in-the-loop)
 ) -> dict | None:
     """Atomically finalize ResearchJobAttempt with corresponding persisted state.
     
@@ -867,7 +868,9 @@ def atomic_finalize_attempt_result(
     2. Verify job exists AND is researching OR reconciliation_required, get current_version - CAS  
     3. Update attempt to 'succeeded' status ONLY if still in running/outcome_unknown
     4. Create ResearchArtifactVersion with report_jsonb and JOIN guard for same-job validation
-    5. Update job's current_version to new_version AND transition to 'review_required'
+    5. Update job's current_version to new_version AND transition to final_job_status
+       (default 'review_required'; 'needs_clarification' settles a resource_request pause,
+       validated against the strict transition map)
     
     All-or-nothing semantics: any failure within the transaction triggers full rollback.
     Strict preconditions:
@@ -886,6 +889,8 @@ def atomic_finalize_attempt_result(
         schema_version: Report schema identifier (default: 'v1.0', caller-provided nonempty string, no whitelist validation)
         report_status: Report processing status - completed/completed_with_warnings/insufficient_evidence 
                       (default: 'completed', allow override to preserve warnings/evidence state)
+    final_job_status: Job status settled on success (default 'review_required'). Must be a valid
+                      ResearchJob status and an allowed transition from the captured job status.
         
     Returns:
         Dict containing created artifact's fields if successful, None if CAS checks fail or conflict
@@ -913,6 +918,11 @@ def atomic_finalize_attempt_result(
         raise ValueError("schema_version must be a nonempty string")
     if report_status not in RESEARCH_ARTIFACT_REPORT_STATUSES:
         raise ValueError(f"Invalid report_status: {report_status}. Must be one of: {RESEARCH_ARTIFACT_REPORT_STATUSES}")
+
+    if final_job_status not in RESEARCH_JOB_STATUSES:
+        raise ValueError(
+            f"Invalid final job status: {final_job_status}. Must be one of: {RESEARCH_JOB_STATUSES}"
+        )
 
     try:
         with pool.connection() as connection:
@@ -961,6 +971,10 @@ def atomic_finalize_attempt_result(
                 raise ValueError(
                     f"Same-job validation failed: attempt.job={attempt_job_id}, DB.job={job_id_from_db}, supplied={job_id}"
                 )
+
+            # Validate the settled status against the strict transition map BEFORE any write
+            # (researching/reconciliation_required captured above; ValueError -> None, no writes).
+            _validate_valid_transition(captured_job_status, final_job_status, "job")
             
             # Step 3: Update attempt to 'succeeded' status with timing
             # Only proceed if still in valid running/outcome_unknown state (prevents race)
@@ -1009,20 +1023,20 @@ def atomic_finalize_attempt_result(
                     "Artifact insert failed after partial write - rollback required"
                 )
             
-            # Step 5: Update job's current_version AND transition to review_required
+            # Step 5: Update job's current_version AND transition to the settled final status
             # Use captured status/version from Step 2 for exact CAS check (includes NULL case)
             cursor = connection.execute(
                 """
                 UPDATE research_jobs
                 SET current_version = %s,
-                    status = 'review_required',
+                    status = %s,
                     updated_at = NOW()
                 WHERE id = %s 
                   AND status = %s
                   AND current_version IS NOT DISTINCT FROM %s
                   AND (current_version IS NULL OR current_version < %s)
                 """,
-                (new_version, job_id, captured_job_status, expected_current_version, new_version),
+                (new_version, final_job_status, job_id, captured_job_status, expected_current_version, new_version),
             )
             final_update_rowcount = cursor.rowcount
             

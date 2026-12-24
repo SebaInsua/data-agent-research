@@ -1941,3 +1941,154 @@ class TestResearchJobRouteValidationOutcomes:
             assert "validation_outcomes" not in payload
         finally:
             client.app.dependency_overrides.clear()
+
+
+class TestComplementResearchJobRoute:
+    """T2 (S1): POST /research-jobs/{job_id}/complement (CAS + user material)."""
+
+    MATERIAL = "Notas pegadas por el usuario sobre demanda real del mercado."
+
+    def _job(self, status="needs_clarification"):
+        return {
+            "id": uuid4(),
+            "conversation_id": uuid4(),
+            "request_json": {"market": "fintech", "target_segment": "urban"},
+            "status": status,
+            "current_version": 1,
+            "created_at": datetime.now(timezone.utc),
+            "updated_at": datetime.now(timezone.utc),
+        }
+
+    def test_complement_denies_without_credentials(self, client):
+        response = client.post(f"/research-jobs/{uuid4()}/complement")
+        assert response.status_code == 401
+
+    def test_complement_404_when_job_missing(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            with patch.object(research_jobs, "get_research_job_by_id", return_value=None):
+                response = client.post(
+                    f"/research-jobs/{uuid4()}/complement",
+                    json={"material": self.MATERIAL, "current_status": "needs_clarification"},
+                    headers={"Authorization": "Bearer any_token"},
+                )
+            assert response.status_code == 404
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_complement_404_when_conversation_not_owned(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        job = self._job()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job),
+                patch.object(research_jobs, "get_conversation", return_value=None),
+            ):
+                response = client.post(
+                    f"/research-jobs/{job['id']}/complement",
+                    json={"material": self.MATERIAL, "current_status": "needs_clarification"},
+                    headers={"Authorization": "Bearer any_token"},
+                )
+            assert response.status_code == 404
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_complement_409_on_business_rule(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+        from app.core.exceptions import BusinessRuleError
+
+        job = self._job()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job),
+                patch.object(research_jobs, "get_conversation", return_value={"id": job["conversation_id"]}),
+                patch.object(
+                    research_jobs.research_job_service,
+                    "dispatch_complement_research",
+                    side_effect=BusinessRuleError("no se puede complementar"),
+                ),
+            ):
+                response = client.post(
+                    f"/research-jobs/{job['id']}/complement",
+                    json={"material": self.MATERIAL, "current_status": "needs_clarification"},
+                    headers={"Authorization": "Bearer any_token"},
+                )
+            assert response.status_code == 409
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_complement_422_on_empty_material(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+
+        job = self._job()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            response = client.post(
+                f"/research-jobs/{job['id']}/complement",
+                json={"material": "", "current_status": "needs_clarification"},
+                headers={"Authorization": "Bearer any_token"},
+            )
+            assert response.status_code == 422
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_complement_422_on_invalid_current_status(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+
+        job = self._job()
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            response = client.post(
+                f"/research-jobs/{job['id']}/complement",
+                json={"material": self.MATERIAL, "current_status": "estado_inventado"},
+                headers={"Authorization": "Bearer any_token"},
+            )
+            assert response.status_code == 422
+        finally:
+            client.app.dependency_overrides.clear()
+
+    def test_complement_200_dispatches_and_returns_researching(self, client, mock_db_pool, mock_current_user):
+        from app.api import dependencies
+        from app.api.routes import research_jobs
+
+        job = self._job()
+        researching = {**job, "status": "researching"}
+        client.app.dependency_overrides[dependencies.get_current_user] = lambda: mock_current_user
+        client.app.state.db_pool = mock_db_pool
+        try:
+            with (
+                patch.object(research_jobs, "get_research_job_by_id", return_value=job),
+                patch.object(research_jobs, "get_conversation", return_value={"id": job["conversation_id"]}),
+                patch.object(
+                    research_jobs.research_job_service,
+                    "dispatch_complement_research",
+                    return_value=researching,
+                ) as mock_dispatch,
+            ):
+                response = client.post(
+                    f"/research-jobs/{job['id']}/complement",
+                    json={"material": self.MATERIAL, "current_status": "needs_clarification"},
+                    headers={"Authorization": "Bearer any_token"},
+                )
+            assert response.status_code == 200, response.text
+            assert response.json()["status"] == "researching"
+            kwargs = mock_dispatch.call_args.kwargs
+            assert kwargs["material"] == self.MATERIAL
+            assert kwargs["current_status"] == "needs_clarification"
+            assert kwargs["job_id"] == job["id"]
+            assert kwargs["user_id"] == mock_current_user["id"]
+        finally:
+            client.app.dependency_overrides.clear()
