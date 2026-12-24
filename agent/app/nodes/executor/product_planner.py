@@ -158,29 +158,27 @@ def _propose_outline(brief):
 
 
 # --- Media plan + bonus plan (S1/T1, odd/tasks/product-visual-media.md) ---
-# Deterministic derivation, no extra LLM call: the backend treats absent fields as
-# "no images, no bonuses", so a valid plan is always produced (even for the derived
-# outline fallback).
+# Bonus derivation stays deterministic. Image queries are LLM-generated per section
+# (T10/S1/S6) with a deterministic fallback when the model is unavailable, so a valid
+# plan is always produced (even for the derived outline fallback); the backend treats
+# absent fields as "no images, no bonuses".
 
 _ACCENT_FREE = str.maketrans({"á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "ü": "u", "ñ": "n"})
 
 _MEDIA_QUERY_MIN_WORDS = 3
 _MEDIA_QUERY_MAX_WORDS = 6
+# Cap para las queries que entrega el modelo: evita queries kilomtricas que
+# degradan los resultados de Pexels/Pixabay (T10).
+_LLM_QUERY_MAX_WORDS = 8
 _QUERY_STOPWORDS = frozenset({
     "de", "del", "la", "los", "las", "el", "y", "o", "en", "con", "para", "por", "al",
     "un", "una", "the", "of", "and", "for", "to", "in", "with", "on", "your", "my",
 })
 
-# Sections that benefit from a stock picture (how-to, recipes, exercises,
-# product/showcase-ish). Welcome/intro/conclusion/legal-ish sections are skipped;
-# a title matching neither list gets no image (honest degradation, no fabrication).
-_MEDIA_NEEDED_HINTS = (
-    "receta", "recipe", "plato", "dish", "cocina", "cooking",
-    "ejercicio", "exercise", "workout", "entrenamiento", "training",
-    "tutorial", "como usar", "how to", "paso a paso", "step by step", "demostracion",
-    "producto", "product", "showcase", "galeria", "gallery", "portada", "cover",
-    "plantilla", "template",
-)
+# T10: la decision de "necesita imagen" se relajo — TODA seccion recibe imagen
+# salvo las obviamente no visuales (guard: _MEDIA_SKIP_HINTS). Los hints de
+# necesidad explicita (receta/ejercicio/...) ya no filtran: antes marcaban
+# apenas ~1 de 10 capitulos (job d3630258) -> un solo imagen en todo el PDF.
 _MEDIA_SKIP_HINTS = (
     "introduccion", "intro", "bienvenida", "welcome", "presentacion",
     "conclusion", "despedida", "closing", "final",
@@ -224,16 +222,18 @@ def _query_words(text):
 
 
 def _section_needs_image(title):
-    """Whether a stock image adds value for this section title (keyword-based)."""
+    """Whether a stock image adds value for this section title.
+
+    Relaxed (T10/S6): every section gets an image unless the title matches an
+    obviously non-visual skip hint (intro/conclusion/legal/pricing).
+    """
     normalized = _normalize_for_matching(_strip_numbering(title))
-    if any(hint in normalized for hint in _MEDIA_SKIP_HINTS):
-        return False
-    return any(hint in normalized for hint in _MEDIA_NEEDED_HINTS)
+    return not any(hint in normalized for hint in _MEDIA_SKIP_HINTS)
 
 
 def _build_image_query(title, spec):
-    """Deterministic 3-6 word search query: title words + niche + product-type keywords.
-
+    """Deterministic 3-6 word fallback search query: title words + niche + product-type
+    keywords. Used when the model does not provide a query for the section (T10).
     Derived without any LLM call; padded deterministically so even a near-empty brief
     yields a usable query, and capped at 6 words.
     """
@@ -250,16 +250,69 @@ def _build_image_query(title, spec):
     return " ".join(words[:_MEDIA_QUERY_MAX_WORDS])
 
 
+def _sanitize_image_query(query):
+    """Cap whitespace-collapsed model-provided search query at the word limit.
+
+    Returns "" when nothing usable remains, so the caller falls back to the
+    deterministic builder.
+    """
+    words = " ".join(str(query or "").split()).split()
+    return " ".join(words[:_LLM_QUERY_MAX_WORDS])
+
+
+def _propose_image_queries(spec, outline):
+    """Ask the model for one relevant stock-image search query per section.
+
+    Returns {section_title: query}; None when the model is unavailable or the
+    payload is unusable, so the caller falls back to the deterministic query
+    builder (T10/S1/S6 — replaces title-word concatenation).
+    """
+    context = {
+        "title": spec.get("title"),
+        "niche": spec.get("niche"),
+        "product_type": spec.get("product_type"),
+    }
+    prompt = (
+        "Para cada seccion del outline, propose una query de busqueda breve "
+        "(2 a 6 palabras) para una foto de stock relevante a ESA seccion "
+        "(bancos Pexels/Pixabay). La query debe describir que se ve en la foto, "
+        "no el titulo del capitulo. "
+        'Responde SOLO con JSON: {"queries": {"<titulo exacto de la seccion>": "<query>"}}. '
+        f"Producto: {json.dumps(context, ensure_ascii=False)}. "
+        f"Secciones: {json.dumps(outline, ensure_ascii=False)}"
+    )
+    try:
+        raw = call_executor_model(
+            [{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+        )
+        data = json.loads(raw)
+        queries = data.get("queries")
+        if isinstance(queries, dict) and queries:
+            return queries
+    except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return None
+
+
 def _build_media_plan(spec, outline):
-    """One entry per outline section: {section, image_query, needed}."""
-    return [
-        {
+    """One entry per outline section: {section, image_query, needed}.
+
+    image_query: the LLM-generated query for the section when available,
+    otherwise the deterministic title/niche derivation (T10 fallback).
+    """
+    llm_queries = _propose_image_queries(spec, outline) or {}
+    plan = []
+    for title in outline:
+        query = _sanitize_image_query(llm_queries.get(title))
+        if not query:
+            query = _build_image_query(title, spec)
+        plan.append({
             "section": title,
-            "image_query": _build_image_query(title, spec),
+            "image_query": query,
             "needed": _section_needs_image(title),
-        }
-        for title in outline
-    ]
+        })
+    return plan
 
 
 def _derive_bonus_plan(spec):

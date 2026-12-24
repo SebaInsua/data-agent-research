@@ -38,6 +38,22 @@ def _stub_outline(monkeypatch, titles):
     )
 
 
+def _stub_model(monkeypatch, outline_titles, queries=None, query_error=None):
+    """Stub the model routing by prompt: outline requests answer with the outline
+    JSON; image-query requests answer with a queries JSON (or raise query_error).
+    Tests never touch Strata (port 8080)."""
+
+    def fake(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if '"queries"' in prompt:
+            if query_error is not None:
+                raise query_error
+            return json.dumps({"queries": queries or {}}, ensure_ascii=False)
+        return json.dumps({"outline": outline_titles}, ensure_ascii=False)
+
+    monkeypatch.setattr(pp, "call_executor_model", fake)
+
+
 def test_planner_fills_missing_spec_fields_from_brief(monkeypatch):
     """S3/T3: value_prop, success_criteria and product_type must be non-empty
     even when the brief lacks them, derived from niche/audience/tone/format/
@@ -191,9 +207,10 @@ def test_media_plan_needed_flags_follow_section_kind(monkeypatch):
         assert needed[title] is True, title
 
 
-def test_media_plan_image_query_is_deterministic_and_capped(monkeypatch):
-    """S1/T1: image_query se deriva sin llamadas extra al modelo: minusculas,
-    sin numeracion/marcadores, <= 6 palabras, identico en cada ejecucion."""
+def test_media_plan_deterministic_query_shape_preserved_as_fallback(monkeypatch):
+    """PRESERVE (T1): cuando el modelo no entrega queries (stub solo de outline),
+    la deriva determinista sigue viva: minusculas, sin numeracion/marcadores,
+    <= 6 palabras, identica en cada ejecucion."""
     _stub_outline(monkeypatch, ["Capitulo 3: Recetas", "Como usar el producto"])
 
     spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
@@ -208,6 +225,83 @@ def test_media_plan_image_query_is_deterministic_and_capped(monkeypatch):
     # Determinista: la misma deriva se reproduce sin llamadas al modelo.
     spec_again = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
     assert [entry["image_query"] for entry in spec_again["media_plan"]] == queries
+
+
+# --- T10: queries de imagen por LLM + needs-image relajado (S1/S6) ---
+
+
+def test_media_plan_image_queries_come_from_llm_per_section(monkeypatch):
+    """S1/T10: el LLM del ejecutor emite una query de busqueda relevante por
+    seccion (reemplaza la concatenacion de palabras del titulo)."""
+    titles = ["Introduccion", "Recetas semanales", "Como usar el producto"]
+    queries = {
+        "Recetas semanales": "plato de comida colorido",
+        "Como usar el producto": "persona cocinando en casa",
+    }
+    _stub_model(monkeypatch, titles, queries)
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+    by_section = {entry["section"]: entry["image_query"] for entry in spec["media_plan"]}
+
+    assert by_section["Recetas semanales"] == "plato de comida colorido"
+    assert by_section["Como usar el producto"] == "persona cocinando en casa"
+    # Con el codigo viejo (concatenacion de titulo) estas queries serian distintas.
+
+
+def test_media_plan_llm_query_is_capped_and_missing_sections_fall_back(monkeypatch):
+    """S1/T10: las queries del modelo se sanitizan (<= 8 palabras, whitespace
+    colapsado); secciones ausentes/vacias caen a la deriva determinista."""
+    titles = ["Recetas largas", "Recetas vacias", "Recetas ausentes"]
+    long_query = " ".join(f"palabra{i}" for i in range(12))
+    queries = {"Recetas largas": long_query, "Recetas vacias": "   "}
+    _stub_model(monkeypatch, titles, queries)
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+    by_section = {entry["section"]: entry["image_query"] for entry in spec["media_plan"]}
+
+    assert len(by_section["Recetas largas"].split()) <= 8
+    assert "  " not in by_section["Recetas largas"]
+    # Vacias y ausentes -> fallback determinista no vacio.
+    for title in ("Recetas vacias", "Recetas ausentes"):
+        assert by_section[title].strip(), title
+        assert by_section[title] == pp._build_image_query(title, spec)
+
+
+def test_media_plan_query_llm_failure_falls_back_to_deterministic(monkeypatch):
+    """S1/T10: si la llamada de queries falla, el plan degrada honestamente a la
+    query determinista (mismo comportamiento que antes) sin romper el plan."""
+    titles = ["Recetas semanales"]
+    _stub_model(
+        monkeypatch, titles, query_error=ServiceUnavailableError("down")
+    )
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+
+    assert len(spec["media_plan"]) == 1
+    entry = spec["media_plan"][0]
+    assert entry["image_query"] == "recetas semanales gastronomia guia pdf"
+    assert entry["needed"] is True
+
+
+def test_media_plan_relaxed_needs_image_covers_generic_sections(monkeypatch):
+    """S1/T10: relajado — toda seccion que NO cae en _MEDIA_SKIP_HINTS tiene
+    imagen (antes solo titulos con hints explicitos -> 1 de 10 capitulos)."""
+    generic = [
+        "Capitulo 1 empeza cero que podes",
+        "Mitos y verdades",
+        "Errores comunes",
+        "Plan de 30 dias",
+    ]
+    skip = ["Introduccion", "Aviso legal", "Precio y lanzamiento", "Conclusions"]
+    _stub_model(monkeypatch, generic + skip, {})
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+    needed = {entry["section"]: entry["needed"] for entry in spec["media_plan"]}
+
+    for title in generic:
+        assert needed[title] is True, title
+    for title in skip:
+        assert needed[title] is False, title
 
 
 def test_bonus_plan_maps_product_keywords(monkeypatch):
