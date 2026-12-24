@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     EXECUTOR_CONTENT_MAX_ATTEMPTS: int = 3
     # Base del backoff (segundos); el delay del intento n es base * 2**(n-1).
     EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS: float = 2.0
+    # Pasada de proofreading (correccion de erratas) despues de redactar cada seccion.
+    # Best-effort: degrada al borrador si el modelo falla o perturba tokens R-NN. Se puede
+    # apagar para ahorrar ~la mitad de las llamadas LLM del generador (A/B calidad vs velocidad).
+    EXECUTOR_PROOFREAD_ENABLED: bool = True
     # Maximo de secciones del outline. Cada seccion cuesta ~85s en Strata (hasta ~250s
     # bajo carga); sin tope, un outline de 18-23 secciones no entra en el deadline de 15 min.
     EXECUTOR_MAX_OUTLINE_SECTIONS: int = 10

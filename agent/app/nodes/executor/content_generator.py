@@ -14,6 +14,20 @@ _FOREIGN_SCRIPT_RE = re.compile(
     "[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]"
 )
 
+# Adjacent identical words of 4+ letters on the same line are almost always a generation
+# error ("comidas comidas"); collapse to one. Short repeats ("no no", "ay ay") can be
+# legitimate emphasis, so words under 4 characters are left alone.
+_DOUBLED_WORD_RE = re.compile(r"\b(\w{4,})[ \t]+\1\b", re.IGNORECASE)
+
+
+def _collapse_doubled_words(text):
+    """Collapse adjacent duplicated words (4+ letters) until stable; case-preserving."""
+    previous = None
+    while previous != text:
+        previous = text
+        text = _DOUBLED_WORD_RE.sub(lambda m: m.group(1), text)
+    return text
+
 
 def _sanitize_body(text):
     """Deterministic S4/T4 cleanup of generated section text.
@@ -31,7 +45,10 @@ def _sanitize_body(text):
     block structure the PDF product renderer relies on.
     """
     cleaned = _FOREIGN_SCRIPT_RE.sub("", str(text))
-    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in cleaned.split("\n")]
+    lines = [
+        _collapse_doubled_words(re.sub(r"[ \t]+", " ", line).strip())
+        for line in cleaned.split("\n")
+    ]
     normalized = []
     previous_blank = False
     for line in lines:
@@ -89,6 +106,72 @@ def _draft_with_retry(spec, chapter_title, settings):
     return (False, chapter_title, last_error)
 
 
+# Recipe-id tokens must survive proofreading untouched: the assembler validates them
+# against the promised count (assemble_product._validate_content), so a proofread that
+# perturbs them would corrupt the artifact. \bR-(\d{1,3})\b matches the R-NN scheme.
+_RECIPE_TOKEN_RE = re.compile(r"\bR-(\d{1,3})\b")
+
+
+def _recipe_token_signature(text):
+    return sorted(set(_RECIPE_TOKEN_RE.findall(str(text))))
+
+
+def _proofread_prompt(chapter_title, body):
+    """Best-effort typo/grammar correction that must not alter structure or recipe ids."""
+    return (
+        f"Corregi unicamente erratas de ortografia, tildacion y gramatica del texto de la "
+        f"seccion '{chapter_title}' de un producto digital en espanol. "
+        "Quita tambien cualquier palabra suelta en ingles u otro idioma extranjero que este "
+        "fuera de lugar, y corrige las palabras que se duplicaron por error. "
+        "NO cambies la estructura: conserva identicos todos los titulos, listas, saltos de "
+        "linea y identificadores de receta (R-NN). NO agregues ni elimines contenido que "
+        "aporte informacion, no reformules ideas: solo escribe correctamente las palabras. "
+        "Devuelve solo el texto corregido, sin comentarios.\n\n" + body
+    )
+
+
+def _proofread_body(chapter_title, body, settings):
+    """Run one best-effort LLM proofread pass over a drafted section body.
+
+    Honest degradation: if the model is unavailable, returns empty text, or perturbs the
+    recipe-id tokens, the original drafted body is kept unchanged. This reduces typos
+    without ever risking the artifact's structural validation.
+    """
+    attempts = max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS)
+    backoff_base = settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS
+    for attempt in range(1, attempts + 1):
+        try:
+            corrected = call_executor_model(
+                [{"role": "user", "content": _proofread_prompt(chapter_title, body)}]
+            )
+        except ServiceUnavailableError:
+            if attempt < attempts:
+                time.sleep(backoff_base * (2 ** (attempt - 1)))
+            continue
+        corrected = str(corrected or "")
+        if not corrected.strip():
+            return body
+        if _recipe_token_signature(corrected) != _recipe_token_signature(body):
+            return body
+        return corrected
+    return body
+
+
+def _draft_and_proofread(spec, chapter_title, settings):
+    """Draft one section, sanitize it, then proofread it. Both stages degrade honestly.
+
+    When EXECUTOR_PROOFREAD_ENABLED is false the correction pass is skipped entirely and the
+    sanitized draft is returned as-is (A/B switch: halves the generator's LLM calls).
+    """
+    ok, chapter, payload = _draft_with_retry(spec, chapter_title, settings)
+    if not ok:
+        return (False, chapter, payload)
+    cleaned = _sanitize_body(payload)
+    if not settings.EXECUTOR_PROOFREAD_ENABLED:
+        return (True, chapter, cleaned)
+    return (True, chapter, _proofread_body(chapter_title, cleaned, settings))
+
+
 def content_generator(state: ExecutorState) -> dict:
     """Draft each outline chapter with the model, concurrently. Never fabricate a failed section."""
     spec = state.get("spec") or {}
@@ -97,12 +180,12 @@ def content_generator(state: ExecutorState) -> dict:
 
     max_workers = max(1, settings.EXECUTOR_CONTENT_CONCURRENCY)
 
-    # executor.map preserva el orden del outline; las secciones corren en paralelo.
+    # executor.map preserva el orden del outline; borrador + proofreading por seccion, en paralelo.
     results = []
     if outline:
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             results = list(
-                executor.map(lambda chapter: _draft_with_retry(spec, chapter, settings), outline)
+                executor.map(lambda chapter: _draft_and_proofread(spec, chapter, settings), outline)
             )
 
     sections = []

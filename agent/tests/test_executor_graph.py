@@ -84,6 +84,18 @@ def test_executor_graph_invalid_brief_fails():
     assert any("brief" in error.lower() for error in result["errors"])
 
 
+@patch("app.nodes.executor.content_generator.call_executor_model", return_value="contenido de la seccion")
+@patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
+def test_executor_graph_carries_brief_warnings_to_product(_planner, _generator):
+    """Los warnings del brief deben llegar intactos al artefacto (herencia brief -> producto)."""
+    brief = {**BRIEF, "warnings": ["los puntajes de vendabilidad no miden demanda comercial real"]}
+    graph = build_executor_graph()
+    result = graph.invoke({"executor_id": "ex-warn-carry", "brief": brief}, config=CONFIG)
+
+    assert result["status"] == "succeeded"
+    assert "los puntajes de vendabilidad no miden demanda comercial real" in result["product"]["warnings"]
+
+
 @patch("app.nodes.executor.content_generator.call_executor_model", return_value="Anexo con R-28 y R-01")
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Anexos"]}')
 def test_graph_flags_recipe_ids_outside_promised_count(_planner, _generator):
