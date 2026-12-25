@@ -346,6 +346,35 @@ def _section_title(title: str, styles: dict) -> Paragraph:
     return para
 
 
+_LEADING_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.*\S)\s*$")
+
+
+def _strip_duplicate_leading_heading(body: str, title: str) -> str:
+    """Drop the body's first heading when it repeats the section title.
+
+    ``build_product_story`` renders the section title itself (``_section_title``);
+    a body that opens with the same heading would otherwise duplicate it both on
+    the page and in the table of contents. Only a leading heading whose text
+    matches the title (trim + case/accent-insensitive) is removed.
+    """
+    if not body or not title:
+        return body
+    key = _normalize_title(title)
+    lines = body.split("\n")
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start >= len(lines):
+        return body
+    match = _LEADING_HEADING_RE.match(lines[start])
+    if not match or _normalize_title(match.group(1)) != key:
+        return body
+    end = start + 1
+    while end < len(lines) and not lines[end].strip():
+        end += 1
+    return "\n".join(lines[end:])
+
+
 def _cover_flowables(spec: dict, styles: dict) -> list:
     title = str(spec.get("title") or "Producto digital").strip()
     flowables: list = [
@@ -356,6 +385,8 @@ def _cover_flowables(spec: dict, styles: dict) -> list:
         Spacer(1, 0.7 * cm),
     ]
     value_prop = spec.get("value_prop")
+    if isinstance(value_prop, (list, tuple)):
+        value_prop = "; ".join(str(item) for item in value_prop)
     if value_prop:
         flowables.append(Paragraph(md_inline(str(value_prop)), styles["cover_subtitle"]))
     # T12 (S6): internal planning info (first_version) stays out of the
@@ -456,7 +487,9 @@ def build_product_story(artifact: dict, image_fetcher=None) -> tuple[list, Table
             image = section_images.get(_normalize_title(title))
             if image:
                 story.extend(_stock_image_flowables(image, styles))
-        story.extend(markdown_to_flowables(section.get("body") or "", styles))
+        story.extend(
+            markdown_to_flowables(_strip_duplicate_leading_heading(section.get("body") or "", title), styles)
+        )
     story.append(PageBreak())
     story.extend(_ficha_flowables(spec, metadata, styles))
     return story, toc

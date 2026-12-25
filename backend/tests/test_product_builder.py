@@ -131,6 +131,36 @@ class TestBuildProductStory:
         assert (0, "Bienvenida") in section_entries
         assert (0, "Desayunos") in section_entries
 
+    def test_cover_joins_list_value_prop_instead_of_raw_repr(self):
+        # value_prop may arrive as a list; the cover must render the joined text,
+        # never the raw Python list repr (['...']).
+        artifact = {
+            "spec": {**ARTIFACT["spec"], "value_prop": ["Calidad y soporte primero."]},
+            "content": [],
+            "metadata": {},
+        }
+        story, _ = build_product_story(artifact)
+        texts = _paragraph_texts(story)
+        assert "Calidad y soporte primero." in texts  # joined text on cover + ficha
+        assert not any(t.lstrip().startswith("[") for t in texts)  # no raw list repr
+
+    def test_body_heading_equal_to_section_title_is_deduped(self):
+        # A section body that opens with a heading equal to the section title must
+        # not duplicate it visually or in the TOC (the builder renders the title).
+        artifact = {
+            "spec": ARTIFACT["spec"],
+            "content": [{"title": "Introducción", "body": "## Introducción\n\nTexto de apertura.\n"}],
+            "metadata": {},
+        }
+        story, _ = build_product_story(artifact)
+        texts = _paragraph_texts(story)
+        assert texts.count("Introducción") == 1  # visible heading not duplicated
+        entries = [
+            f.toc_entry for f in story if isinstance(f, Paragraph) and getattr(f, "toc_entry", None)
+        ]
+        assert entries.count((0, "Introducción")) == 1  # section title still indexed
+        assert entries.count((1, "Introducción")) == 0  # no stray duplicate TOC entry
+
     def test_honest_note_present_when_declared_below_promised(self):
         story, _ = build_product_story(ARTIFACT)
         texts = _paragraph_texts(story)
