@@ -1,0 +1,26 @@
+# research-wave-2
+
+**Estado: CERRADO** (2026-12-26). Suite `tests/research/`: **295 passed / 2 skipped**. Experimentos live E0/E1 documentados; planner ruteado según E1.
+
+Ola 2 de la auditoría de research (`docs/audit-research-quality-2026-12-25.md`): honestidad de sellability (fees multi-marketplace + provenance) y experimentos controlados del área `problems`.
+
+## Specs
+
+- **S1** (D5a, verbatim del reporte): «**Sellability colapsa a 0 fuera de Gumroad**: `PLATFORM_FEES` solo tiene Gumroad (`candidate_scoring.py:78-80`) → cualquier candidate priceado en Etsy/Hotmart/Kiwify/Payhip recibe margin_factor 0.0. (...) **Fix gratuito**: constantes de fees públicas (documentadas) para Etsy/Hotmart/Kiwify/Payhip»
+- **S2** (D5b, verbatim del reporte): «`demand_signals` del brief se marcan `"real"` para cualquier lista no vacía (`executor_brief.py:240`) siendo snippets sin números — contradice la regla de honestidad de candidate_scoring. (...) provenance `"derived"` para señales snippet-based.»
+- **S3** (D6a, verbatim del reporte): «El planner genera queries a Twitter/Instagram/Facebook (`planner.py:198-207`) y el worker **descarta esos dominios como ruido** (`worker.py:47-51`) → queries garantizadas desperdiciadas. (...) **Fix gratuito**: quitar/rutear las queries sociales»
+- **S4** (D6b, verbatim del reporte + AUDIT_FINDINGS): «Los 4 hipotéticos del hallazgo 5 de AUDIT_FINDINGS sobre el área `problems` **nunca se experimentaron** (...) **Fix gratuito**: correr los 4 experimentos controlados del hallazgo 5 (ya especificados en la recomendación 6.3 de AUDIT_FINDINGS).» Recomendación 6.3 verbatim: «**(Media) Investigar el área `problems` con experimentos controlados** antes de modificar código del worker/planner: variar consultas, penalización, `excluded_terms` y umbral por separado, midiendo evidencias retenidas (hipótesis de la sección 5).» Hipótesis verbatim (AUDIT_FINDINGS §5): (1) «**Dominios no indexables en las consultas**: las 10 consultas del área `problems` apuntan a Twitter, Instagram y Facebook, que no son indexables por los proveedores de búsqueda.» (2) «**Penalización severa en `calculate_relevance()`**: hasta −6 puntos para evidencias del área `problems` (−2 sin término de problema, −3 sin término de segmento, −1 si no es `user_experience`).» (3) «**`excluded_terms` incluye términos necesarios**: el conjunto global contiene "problemas", "problema", "dificultades", que son términos clave para las consultas del área `problems`.» (4) «**Inconsistencia de umbrales**: `minimum_relevance` 2.5 para `problems` vs. 3.0 para el resto puede producir un filtrado inconsistente entre áreas.»
+- **S5** (user, verbatim): «Empeza con la ola 2»
+
+## Tasks
+
+- **T1** (S1): `PLATFORM_FEES` con fees públicas documentadas de Etsy/Hotmart/Kiwify/Payhip. Route: gentle-ai-worker C (`my3okq5m-7-elwk` → `my3oycfn-8-lnhr`, escalación de superficies aprobada). Commit: **5d0ee83**. Risk: item 3.
+- **T2** (S2): provenance `"derived"` para demand_signals snippet-based en el brief. Route: gentle-ai-worker C. Commit: **5d0ee83**. Risk: none.
+- **T3** (S4): harness + E0/E1 live + doc de resultados. Route: inline (parent). Commit: **01ca457**. H1 confirmada con matiz; H2–H4 resueltas por arqueología (stack removido en `0e0ecf3`).
+- **T4** (S3): strip de tokens sociales en las 6 queries del área `problems` (rutear, no borrar; query 3 gana «clientes» para no colapsar). Route: inline (parent, TDD RED→GREEN). Commit: **70d64dc**. Risk: none.
+- **T5**: regresión **295 passed / 2 skipped** exit 0. Route: inline (parent). Commit: docs de cierre.
+
+## Log
+
+- **L1** (user, verbatim): «Empeza con la ola 2» — Ola 2 del reporte `docs/audit-research-quality-2026-12-25.md` (Ola 1 cerrada: `odd/tasks/research-wave-1.md`, commits a5dc124/f99432c/4ba31ac/8b70e9d). Orden heredado del reporte: experimentos ANTES de modificar código del worker/planner (recomendación 6.3); E1 (queries sociales) informa T4. Restricciones: determinista + gratuito; fees con fuente documentada en comentario; provenance `"derived"` sigue la regla de honestidad ya existente en candidate_scoring.
+- **L2** (evidence, 2026-12-26): Writer C escaló superficies (4 tests pinneaban «Etsy/Hotmart fee unknown») → decisión parent: aprobar ambos (precedente Ola 1, intención preservable re-apuntando a MercadoLibre); Hotmart pin 0.0 → 3.8 computado. Fee table: Gumroad 0.10+0, Etsy 0.095+0.45, Hotmart 0.099, Kiwify 0.0999, Payhip 0.05. Regresión writer: 292 passed. Experimentos E0/E1 (12 queries live): retención 0.618→0.800, sociales = 14/19 noise drops; adapter pass 25%; threshold 60 chars 0 drops live; variación EN quoted 0 raw. T4: routing de 6 queries (bug propio corregido en RED: query 4 omitida y query 3 sin «clientes» — el count test los catches). **Slice boundary**: rama `feat/product-visual-media` = 22559 líneas/89 commits sobre origin/main; wave-2 = 5d0ee83, 01ca457, 70d64dc + docs. Gotcha harness: `build_research_plan` retorna key `research_plan` (no `plan`); el registry de conectores imprime una línea a stdout al importar (strip antes de parsear JSON).
