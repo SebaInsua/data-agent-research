@@ -266,7 +266,12 @@ def test_page_enrichment_returns_nothing_without_commercial_data(monkeypatch):
     assert result == []
 
 
-def test_page_enrichment_skips_non_marketplace_urls(monkeypatch):
+def test_non_marketplace_fetching_limited_to_top_n(monkeypatch):
+    # Wave 3 T5 (S2/D8): the old "marketplace-only qualification" rule became
+    # "marketplace pass + bounded top-N non-marketplace pass". Non-marketplace
+    # URLs are still never fetched unbounded: only the documented top-N,
+    # ranked by score, are attempted. Intent preserved from the previous
+    # test_page_enrichment_skips_non_marketplace_urls (calls were asserted zero).
     from app.services.research.connectors import page_enrichment as pe_module
 
     calls = []
@@ -277,9 +282,14 @@ def test_page_enrichment_skips_non_marketplace_urls(monkeypatch):
 
     monkeypatch.setattr(pe_module, "_http_get", fake_get)
     provider = pe_module.PageEnrichmentProvider()
-    result = provider.collect("demand", evidence=[{"url": "https://blog.example.com/post", "title": "Post"}])
-    assert result == []
-    assert calls == []  # no fetch attempted for non-marketplace domains
+    evidence = [
+        {"url": f"https://blog{i}.example.com/post", "title": f"Post {i}",
+         "search_score": float(i) / 10}
+        for i in range(6)
+    ]
+    result = provider.collect("demand", evidence=evidence)
+    assert len(calls) == pe_module.MAX_NON_MARKETPLACE_URLS  # capped, not zero
+    assert len(result) == pe_module.MAX_NON_MARKETPLACE_URLS
 
 
 # ---------------------------------------------------------------------------

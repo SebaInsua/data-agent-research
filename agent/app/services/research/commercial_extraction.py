@@ -19,8 +19,13 @@ MARKETPLACE_DOMAINS = {
     "appsumo.com": "AppSumo",
     "ebay.com": "eBay",
     "ebay.es": "eBay",
+    "ebay.it": "eBay",
+    "ebay.ca": "eBay",
     "ebay.com.ar": "eBay",
     "amazon.com": "Amazon",
+    "amazon.es": "Amazon",
+    "amazon.it": "Amazon",
+    "amazon.ca": "Amazon",
     "amazon.com.ar": "Amazon",
     "amazon.com.mx": "Amazon",
     "amazon.com.br": "Amazon",
@@ -38,12 +43,24 @@ _AMOUNT_RE = re.compile(
 )
 
 # Sales/reviews hints, matched against accent-stripped lowercase text so
-# "reseñas" matches as "resenas".
+# "reseñas" matches as "resenas". Wave 3 T6 (S3/D9): CA/IT/PT/FR forms added
+# alongside the original EN/ES ones; all alternatives are accent-free and
+# digits-anchored, mirroring the existing pattern style.
 _SALES_RE = re.compile(
-    r"(\d[\d.,]*)\s*(?:sales|sold|ventas|vendidos)"
+    r"(\d[\d.,]*)\s*(?:"
+    r"sales|sold|ventas|vendidos"
+    r"|vendes|venuts|venduts|vendudes"
+    r"|vendite|venduti|vendute|venduto"
+    r"|vendas|vendidas"
+    r"|ventes|vendus|vendues)"
 )
 _REVIEWS_RE = re.compile(
-    r"(\d[\d.,]*)\s*(?:reviews|resenas|opiniones|ratings|calificaciones)"
+    r"(\d[\d.,]*)\s*(?:"
+    r"reviews|resenas|opiniones|ratings|calificaciones"
+    r"|ressenyes|valoracions|opinions"
+    r"|recensioni|valutazioni|opinioni"
+    r"|avaliacoes|opinioes"
+    r"|avis|evaluations)"
 )
 
 
