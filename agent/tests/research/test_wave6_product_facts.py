@@ -155,6 +155,57 @@ def test_non_marketplace_url_skipped(monkeypatch):
     assert calls == []
 
 
+# --- T6 fix: product targeting + junk-path filter ------------------------------
+
+
+def test_login_page_not_crawled(monkeypatch):
+    calls = _wire(monkeypatch, facts_result={"price": 1})
+    item = _marketplace_item(url="https://hotmart.com/login/curso-reposteria")
+    assert enrich_product_facts([item], market="notion") == 0
+    assert calls == []
+
+
+def test_root_page_not_crawled(monkeypatch):
+    calls = _wire(monkeypatch, facts_result={"price": 1})
+    item = _marketplace_item(url="https://hotmart.com/")
+    assert enrich_product_facts([item], market="notion") == 0
+    assert calls == []
+
+
+def test_bare_language_prefix_not_crawled(monkeypatch):
+    calls = _wire(monkeypatch, facts_result={"price": 1})
+    item = _marketplace_item(url="https://hotmart.com/la")
+    assert enrich_product_facts([item], market="notion") == 0
+    assert calls == []
+
+
+def test_product_page_crawled(monkeypatch):
+    calls = _wire(monkeypatch, facts_result={"price": 1})
+    item = _marketplace_item(
+        url="https://hotmart.com/productos/curso-reposteria")
+    assert enrich_product_facts([item], market="notion") == 1
+    assert calls == ["https://hotmart.com/productos/curso-reposteria"]
+
+
+def test_search_hit_on_marketplace_domain_not_crawled(monkeypatch):
+    """Plain search results (evidence_type search_result) are not products."""
+    calls = _wire(monkeypatch, facts_result={"price": 1})
+    item = _marketplace_item()
+    item["evidence_type"] = "search_result"
+    item["source"] = "gumroad.com"
+    assert enrich_product_facts([item], market="notion") == 0
+    assert calls == []
+
+
+def test_connector_source_crawled_even_without_commercial_type(monkeypatch):
+    calls = _wire(monkeypatch, facts_result={"price": 1})
+    item = _marketplace_item(url="https://payhip.com/b/abc123")
+    item["evidence_type"] = "listing"
+    item["source"] = "connector:payhip"
+    assert enrich_product_facts([item], market="notion") == 1
+    assert calls == ["https://payhip.com/b/abc123"]
+
+
 def test_fetch_none_leaves_item_untouched(monkeypatch):
     _wire(monkeypatch, fetch_result=None)
     item = _marketplace_item()

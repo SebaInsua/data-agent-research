@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import os
+from urllib.parse import urlparse
 
 from app.services.research.url_dedup import normalized_url_key
 from app.services.research.commercial_extraction import _extract_marketplace
@@ -36,6 +37,33 @@ LOGGER = logging.getLogger(__name__)
 # Upper bound of product pages crawled per research run (each crawl is one
 # HTTP fetch plus, when enabled, one local LLM call).
 MAX_PRODUCT_CRAWLS = 10
+
+# Path segments that mark a marketplace URL as a non-product page (live wave 6
+# diagnosis: the SearXNG site: ladder seeds homepages, logins, help sections
+# and dashboards; crawling them wastes the cap on nav junk or 403 walls).
+_JUNK_PATH_SEGMENTS = frozenset({
+    "login", "signin", "sign-in", "signup", "log-in", "logout",
+    "help", "support", "faq", "dashboard", "home", "auth", "oauth", "sso",
+    "accounts", "account", "about", "blog", "category", "categories",
+    "search", "pricing",
+})
+
+
+def _is_product_url(url: str) -> bool:
+    """True when the marketplace URL looks like a product page.
+
+    Rejects root/home pages (empty path), pages whose path contains a known
+    junk segment (login/help/dashboard/...), and paths with no segment of at
+    least 3 characters (bare language prefixes like /la, /es).
+    """
+    path = (urlparse(url).path or "").strip("/")
+    if not path:
+        return False
+    segments = [segment for segment in path.split("/") if segment]
+    lowered = {segment.lower() for segment in segments}
+    if lowered & _JUNK_PATH_SEGMENTS:
+        return False
+    return any(len(segment) >= 3 for segment in segments)
 
 # Numeric/textual commercial fields merged into source_metadata when the
 # item does not already carry a value (existing values win; nothing is
@@ -88,8 +116,19 @@ def enrich_product_facts(evidence: list, market: str | None = None) -> int:
     for item in evidence:
         if crawled >= MAX_PRODUCT_CRAWLS:
             break
+        # Wave 6 T6 fix: only commercial/connector evidence is a product
+        # candidate — plain search hits on marketplace domains (homepages,
+        # login walls, help sections) are not products and wasted the cap.
+        is_product_evidence = (
+            item.get("evidence_type") == "commercial"
+            or str(item.get("source") or "").startswith("connector:")
+        )
+        if not is_product_evidence:
+            continue
         url = item.get("url") or ""
         if not url or _extract_marketplace(url) is None:
+            continue
+        if not _is_product_url(url):
             continue
         key = normalized_url_key(url)
         if not key or key in seen:

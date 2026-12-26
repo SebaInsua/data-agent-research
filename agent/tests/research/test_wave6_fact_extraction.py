@@ -418,4 +418,4 @@ def test_defaults_match_the_contract(monkeypatch):
 
     assert url == "http://localhost:8080/v1/chat/completions"
     assert model == "qwen4-35b-a3b-custom-qwen4-35b-a3b-uncensored-q4-k-m"
-    assert timeout == 60.0
+    assert timeout == 120.0

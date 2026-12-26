@@ -39,7 +39,7 @@ _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_URL = "http://localhost:8080/v1/chat/completions"
 DEFAULT_MODEL = "qwen4-35b-a3b-custom-qwen4-35b-a3b-uncensored-q4-k-m"
-DEFAULT_TIMEOUT_SECONDS = 60.0
+DEFAULT_TIMEOUT_SECONDS = 120.0
 # Opt-in flag (same documented convention as llm_planner / search_provider).
 _ENABLED_VALUES = ("1", "true", "yes", "on")
 
