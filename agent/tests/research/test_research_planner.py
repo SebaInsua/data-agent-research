@@ -1,4 +1,14 @@
+import pytest
+
 from app.nodes.research.planner import build_research_plan
+
+
+@pytest.fixture(autouse=True)
+def _llm_planner_disabled(monkeypatch):
+    """research-wave-5 T2: the LLM planner flag is opt-in. Pin it off
+    explicitly so a stray environment can never enable it — these contract
+    tests stay on the deterministic path with or without Strata running."""
+    monkeypatch.setenv("RESEARCH_PLANNER_LLM", "off")
 
 
 BASE_STATE = {
