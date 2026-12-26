@@ -284,22 +284,22 @@ def test_worker_confidence_combines_score_and_market_relevance(monkeypatch):
                 # Community domain -> high (strongest signal, must hold)
                 {"url": "https://reddit.com/r/ecommerce",
                  "title": "Experiencia vendiendo en ecommerce",
-                 "body": "Comparto mi experiencia vendiendo productos de ecommerce en reddit con la comunidad de emprendedores.",
+                 "body": "Comparto mi experiencia vendiendo productos de ecommerce en Argentina en reddit con la comunidad de emprendedores.",
                  "score": 0.8},
                 # High score + market mentioned -> high
                 {"url": "https://ejemplo.com/ventas-ecommerce",
                  "title": "Curso de ventas para ecommerce",
-                 "body": "Curso completo de ventas enfocado en ecommerce con estrategias de mercado y segmentacion de publico objetivo.",
+                 "body": "Curso completo de ventas enfocado en ecommerce con estrategias de mercado y segmentacion de publico objetivo en Argentina.",
                  "score": 1.0},
                 # Medium score, no market mention -> medium
                 {"url": "https://ejemplo.com/noticia",
                  "title": "Noticia general de negocios",
-                 "body": "Noticia general sobre el panorama de negocios y economia sin foco en un mercado o segmento especifico.",
+                 "body": "Noticia general sobre el panorama de negocios y economia en Argentina sin foco en un mercado o segmento especifico.",
                  "score": 0.5},
                 # Low score, no market mention -> low
                 {"url": "https://ejemplo.com/blog",
                  "title": "Blog generico",
-                 "body": "Contenido muy generico que no tiene relacion con el mercado objetivo ni con el segmento de publico.",
+                 "body": "Contenido muy generico que no tiene relacion con el mercado objetivo en Argentina ni con el segmento de publico.",
                  "score": 0.1},
             ]
 

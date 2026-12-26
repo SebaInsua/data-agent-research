@@ -1,6 +1,7 @@
 
 from app.graph.research.state import ResearchState
 from app.schemas.research import RESEARCH_AREAS
+from app.services.research.url_dedup import normalized_url_key
 
 
 def _content_key(item: dict) -> str:
@@ -15,7 +16,9 @@ def aggregate_evidence(state: ResearchState) -> dict:
     content_seen: set[str] = set()
 
     for item in state.get("evidence", []):
-        url_key = item.get("url", "").split("#", 1)[0].rstrip("/").lower()
+        # S4 (research-wave-1 T2): same shared normalized key as the worker,
+        # adapter and merge_evidence.
+        url_key = normalized_url_key(item.get("url", ""))
         content_key = _content_key(item)
 
         if url_key and url_key in unique:

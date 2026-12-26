@@ -1,3 +1,4 @@
+import inspect
 import re
 import unicodedata
 from datetime import datetime, timezone
@@ -5,6 +6,7 @@ from urllib.parse import urlparse
 import asyncio
 
 from app.graph.research.state import ResearchState
+from app.services.research.url_dedup import normalized_url_key
 from app.services.research.search_provider import ProviderError, get_search_provider
 from app.services.research.trailsearch_adapter import TrailSearchProviderError
 from app.services.research.connectors import (
@@ -53,6 +55,76 @@ DEMAND_SIGNAL_MARKERS = (
 EXPERIENCE_PATTERN = re.compile(r"(?i)\b(experience|worked|employed|hired)\b.*?(resume|cv|portfolio)")
 SEGMENT_PATTERN = re.compile(r"industry|market|company|platform|software|tool|service")
 PROBLEM_PATTERN = re.compile(r"(?i)(problems|issues|challenges)\b")
+
+# S2 (research-wave-1 T1): deterministic language check. Per-language function
+# word vocabularies (accent-stripped, lowercase) used to detect EN/IT/Catalan
+# contamination when a target language is set. Overlap across Romance languages
+# is intentional: an item is only down-ranked when it shares NO token with the
+# target vocabulary (conservative, lesson R3-001: never drop valid items).
+LANGUAGE_VOCABULARIES = {
+    "es": frozenset({
+        "de", "del", "los", "las", "por", "para", "con", "que", "una", "como",
+        "mas", "pero", "este", "esta", "todo", "todos", "toda", "sobre", "sin",
+        "muy", "cuando", "donde", "tambien", "entre", "hasta", "desde", "solo",
+        "puede", "mejor", "anos", "cada", "segun", "forma",
+    }),
+    "en": frozenset({
+        "the", "and", "for", "with", "your", "from", "this", "that", "have",
+        "has", "are", "was", "were", "will", "best", "top", "guide", "how",
+        "what", "why", "you", "they", "them", "their", "there", "been",
+        "does", "done", "make", "made", "most", "more", "than", "then",
+        "where", "when", "which", "while", "about", "into", "over", "during",
+        "before", "after", "above", "below",
+    }),
+    "it": frozenset({
+        "della", "degli", "delle", "dello", "dalla", "dalle", "per", "con",
+        "gli", "delle", "uno", "una", "come", "piu", "anche", "molto",
+        "questo", "questa", "tutto", "tutta", "dove", "quando", "senza",
+        "oltre", "nei", "negli", "nelle", "suo", "sua", "sono", "nel",
+        "nella", "tra", "fra",
+    }),
+    "ca": frozenset({
+        "els", "les", "del", "des", "per", "amb", "uns", "unes", "aquesta",
+        "aqueix", "molt", "mes", "quan", "tot", "tota", "sense",
+        "segon", "durant", "cada", "alts", "molts",
+    }),
+    "pt": frozenset({
+        "dos", "das", "em", "nos", "nas", "com", "para", "pela", "pelo",
+        "umas", "como", "mais", "muito", "este", "esta", "isso", "onde",
+        "quando", "todos", "todas", "sem", "desde", "voce", "nao", "voce",
+    }),
+    "fr": frozenset({
+        "des", "les", "pour", "avec", "sans", "sur", "sous", "qui", "est",
+        "sont", "plus", "tres", "cette", "ces", "toutes", "quand",
+        "comment", "dans", "son", "ses", "nos", "vos", "mes", "peut",
+        "etre", "vous", "nous",
+    }),
+}
+
+
+def _language_tokens(text: str) -> set:
+    """Normalized tokens (accent-stripped, lowercase, length >= 2) of text."""
+    normalized = unicodedata.normalize("NFD", (text or "").lower())
+    without_marks = "".join(
+        char for char in normalized if not unicodedata.combining(char)
+    )
+    return {
+        token for token in re.split(r"[^a-z0-9]+", without_marks)
+        if len(token) >= 2
+    }
+
+
+def text_matches_language(text: str, language) -> bool:
+    """True when the text shares at least one token with the target language
+    vocabulary (S2, research-wave-1 T1).
+
+    Conservative by design: an unknown or absent language matches everything
+    (never down-ranks), and only ZERO token overlap signals contamination.
+    """
+    vocab = LANGUAGE_VOCABULARIES.get((language or "").strip().lower())
+    if not vocab:
+        return True
+    return bool(_language_tokens(text) & vocab)
 
 
 def _strip_accents(text: str) -> str:
@@ -142,8 +214,24 @@ def _connector_providers():
 
 
 def _normalized_url_key(url: str) -> str:
-    """URL dedup key matching the graph-level merge_evidence convention."""
-    return (url or "").lower().strip("/").split("?")[0]
+    """URL dedup key (S4, research-wave-1 T2).
+
+    Delegates to the shared normalized key so the worker, the adapter and the
+    graph-level merge_evidence collapse the same URLs: lowercase, scheme/www
+    stripped, trailing slash, query string and fragment removed.
+    """
+    return normalized_url_key(url)
+
+
+def _provider_supports_search_options(provider) -> bool:
+    """True when the provider's search() accepts the SearXNG option kwargs
+    (S2, research-wave-1 T1). Providers and test mocks that keep the old
+    (query, max_results) contract are called without the options."""
+    try:
+        signature = inspect.signature(provider.search)
+    except (TypeError, ValueError):
+        return False
+    return "language" in signature.parameters
 
 
 def _merge_enrichment(evidence: list, enriched_item: dict) -> None:
@@ -185,12 +273,22 @@ async def research_worker(state: ResearchState) -> dict:
     evidence = []
     errors = []
 
+    provider = _resolve_provider()
+    max_results = state.get("max_results_per_query", 5)
     try:
-        # Execute async search against configured provider
-        results = await _resolve_provider().search(
-            task["queries"],
-            state.get("max_results_per_query", 5),
-        )
+        # Execute async search against configured provider. S2 (research-wave-1
+        # T1): SearXNG query options are wired from the research state; engines
+        # stay driven by the container settings.yml (S3) and are not passed.
+        if _provider_supports_search_options(provider):
+            results = await provider.search(
+                task["queries"],
+                max_results,
+                language=state.get("language") or "es",
+                time_range="year",
+                categories="general",
+            )
+        else:
+            results = await provider.search(task["queries"], max_results)
         
     except (ProviderError, TrailSearchProviderError) as exc:
         # Error recuperable del proveedor - agregar a errors[]
@@ -220,6 +318,8 @@ async def research_worker(state: ResearchState) -> dict:
             
             evidence.extend(hotmart_results)
 
+    language = state.get("language") or "es"
+
     # Procesar resultados del proveedor principal (ya filtrados por except)
     for item in results:
         url = item.get("url") or ""
@@ -242,8 +342,10 @@ async def research_worker(state: ResearchState) -> dict:
         if _is_noise_domain(domain):
             continue
         
-        normalized_url = url.lower().strip("/").split("?")[0]
-        seen_urls = {ev["url"] for ev in evidence}
+        # S4 (research-wave-1 T2): dedup on both sides with the shared
+        # normalized key, so query/fragment variants collapse.
+        normalized_url = normalized_url_key(url)
+        seen_urls = {normalized_url_key(ev.get("url", "")) for ev in evidence}
         if normalized_url in seen_urls:
             continue
         
@@ -256,6 +358,20 @@ async def research_worker(state: ResearchState) -> dict:
             f"{title} {observation}",
         )
 
+        geo_relevance = (
+            "target_market"
+            if _is_geo_relevant(f"{title} {observation}", geography)
+            else None
+        )
+
+        # S2 (research-wave-1 T1): deterministic down-rank, never a drop
+        # (lesson R3-001). Language contamination and an unmentioned geography
+        # both demote confidence to low; the item stays in the evidence.
+        if not text_matches_language(f"{title} {observation}", language):
+            confidence = "low"
+        if geography and geo_relevance is None:
+            confidence = "low"
+
         evidence.append({
             "area": area,
             "source": url,
@@ -264,11 +380,7 @@ async def research_worker(state: ResearchState) -> dict:
             "observation": observation,
             "collected_at": datetime.now(timezone.utc).isoformat(),
             "confidence": confidence,
-            "geo_relevance": (
-                "target_market"
-                if _is_geo_relevant(f"{title} {observation}", geography)
-                else None
-            ),
+            "geo_relevance": geo_relevance,
             "source_type": (
                 "demand_signal" if _is_demand_signal_url(url) else "web"
             ),
