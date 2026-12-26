@@ -101,6 +101,26 @@ def _matches_rejection(candidate, token):
     return bool(marketplace) and marketplace == token
 
 
+def _observed_sales_count(item):
+    """Wave 6 T5 (research-wave-6 S1): observed sales count of an evidence
+    item — from attached LLM facts first, then the commercial metadata
+    bucket. None when nothing is observed (bool excluded, negative rejected).
+    """
+    facts = item.get("facts")
+    if isinstance(facts, dict):
+        value = facts.get("sales_count")
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    metadata = item.get("source_metadata")
+    if isinstance(metadata, dict):
+        nested = metadata.get("commercial")
+        bucket = nested if isinstance(nested, dict) else metadata
+        value = bucket.get("sales_count")
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    return None
+
+
 def _apply_prior_decision_penalties(candidates, prior_decisions):
     """Re-weight candidates from prior review decisions (B6b, additive).
 
@@ -290,9 +310,13 @@ def evaluate_opportunity(state: ResearchState) -> dict:
 
         # Construir rationale con mención a ausencia de datos comerciales de ventas
         if count > 0:
-            # Verificar si hay datos de ventas en la evidencia del área
+            # Verificar si hay ventas OBSERVADAS en la evidencia comercial del
+            # área: sales_count de facts extraídos de páginas de producto o
+            # del bucket comercial (wave 6 T5: evidencia-hechos, no basta con
+            # que exista evidencia comercial).
             has_sales_data = any(
                 item.get("evidence_type") == "commercial"
+                and _observed_sales_count(item) is not None
                 for item in items
             )
             

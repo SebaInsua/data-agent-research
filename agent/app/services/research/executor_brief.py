@@ -81,6 +81,16 @@ def _collect_gumroad_prices(evidence):
 
 def _build_price_band(evidence, candidates):
     prices, currencies = _collect_gumroad_prices(evidence)
+    # Wave 6 T5 (research-wave-6 S1): prices extracted from product pages by
+    # the local LLM are observed facts too — they join the measured pool.
+    for item in evidence:
+        facts = item.get("facts")
+        if isinstance(facts, dict):
+            price = facts.get("price")
+            if isinstance(price, (int, float)) and not isinstance(price, bool):
+                prices.append(float(price))
+                if facts.get("currency"):
+                    currencies.append(str(facts["currency"]))
     if prices:
         currency = max(set(currencies), key=currencies.count) if currencies else None
         return {
@@ -108,6 +118,35 @@ def _build_price_band(evidence, candidates):
     return {
         "min": None, "median": None, "max": None,
         "currency": None, "sample_count": 0, "provenance": "unavailable",
+    }
+
+
+def _observed_facts(evidence):
+    """Aggregate the numeric facts attached to evidence by the wave 6 crawl.
+
+    Returns rating_average / reviews_count / sales_count (max observed, when
+    several items carry facts) plus a provenance marker: "extracted" when at
+    least one numeric fact exists, "unavailable" otherwise. Facts come from
+    the local LLM reading product pages, so they are observed but not
+    marketplace-native numbers.
+    """
+    ratings, reviews, sales = [], [], []
+    for item in evidence:
+        facts = item.get("facts")
+        if not isinstance(facts, dict):
+            continue
+        for bucket, key in ((ratings, "rating"), (reviews, "reviews_count"),
+                            (sales, "sales_count")):
+            value = facts.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                bucket.append(float(value))
+    return {
+        "rating_average": round(max(ratings), 2) if ratings else None,
+        "reviews_count": int(max(reviews)) if reviews else None,
+        "sales_count": int(max(sales)) if sales else None,
+        "provenance": (
+            "extracted" if (ratings or reviews or sales) else "unavailable"
+        ),
     }
 
 
@@ -272,6 +311,7 @@ def build_executor_brief(report, niche_ranking=None) -> dict:
     competition = _build_competition(evidence, candidates)
     demand_signals, demand_signals_measured = _build_demand_signals(evidence)
     audience_channel = _build_audience_channel(evidence)
+    observed_facts = _observed_facts(evidence)
 
     # Wave 2 T2 (S2): honest provenance for the demand signals — "real" only
     # when measured numbers exist (candidate_scoring.demand_signals() same
@@ -335,6 +375,7 @@ def build_executor_brief(report, niche_ranking=None) -> dict:
         "price_band": price_band,
         "competition": competition,
         "demand_signals": demand_signals,
+        "observed_facts": observed_facts,
         "audience_channel": audience_channel,
         "differentiation": _advisory_differentiation(price_band, competition),
         "mvp_scope": _advisory_mvp_scope(concept),
@@ -344,6 +385,7 @@ def build_executor_brief(report, niche_ranking=None) -> dict:
                 "price_band": price_band["provenance"],
                 "competition": competition["provenance"],
                 "demand_signals": demand_signals_provenance,
+                "observed_facts": observed_facts["provenance"],
             },
             "advisory_note": (
                 "Los campos 'differentiation', 'mvp_scope', 'success_criteria' y "

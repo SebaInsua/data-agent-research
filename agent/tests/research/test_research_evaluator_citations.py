@@ -18,6 +18,11 @@ FIXED_EVIDENCE = [
         "confidence": "high",
         "geo_relevance": "target_market",
         "evidence_type": "commercial",
+        # Wave 6 T5 re-point: the fixture pins "Se encontraron datos
+        # comerciales"; has_sales_data now requires an OBSERVED sales_count
+        # (facts or commercial bucket). facts.sales_count keeps the pinned
+        # rationale without touching the scores (scoring reads no facts).
+        "facts": {"sales_count": 42},
     },
     {
         "area": "demand",
