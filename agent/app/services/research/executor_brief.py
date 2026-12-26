@@ -13,18 +13,52 @@ implements the digital product. Two kinds of fields, kept strictly apart:
 """
 from statistics import median
 
-from app.nodes.research.candidate_scoring import audience_channels
+from app.nodes.research.candidate_scoring import (
+    audience_channels,
+    candidate_is_relevant,
+    relevance_terms,
+)
 
 __all__ = ["build_executor_brief", "render_brief_markdown"]
+
+# Wave 1 T4 (S1): escape-hatch warning (lesson R3-001) — when no candidate
+# matches the relevance terms, the brief falls back to the unfiltered top and
+# says so in its warnings.
+RELEVANCE_FALLBACK_WARNING = (
+    "ningún candidate coincidió con los términos de relevancia; "
+    "fallback al top sin filtrar"
+)
 
 
 # ---------------------------------------------------------------------------
 # Measured-field builders (real evidence only; provenance-marked)
 # ---------------------------------------------------------------------------
 
-def _top_candidate(report):
+def _pick_brief_candidate(report):
+    """Top candidate for the brief, relevance-filtered (wave 1 T4 / S1).
+
+    Filters the report's candidates with relevance_terms(market, target
+    segment, objective) + candidate_is_relevant and returns the top among the
+    relevant ones. The report's candidates list is never modified — the filter
+    is brief-side only (ranking already filters internally). Returns
+    (candidate, fell_back): when the filter empties the list, falls back to
+    the unfiltered top with fell_back=True (R3-001: the filter always has an
+    escape hatch). Empty terms keep every candidate; no candidates -> (None,
+    False) with no warning.
+    """
     candidates = report.get("candidates") or []
-    return candidates[0] if candidates else None
+    if not candidates:
+        return None, False
+    terms = relevance_terms(
+        report.get("market"), report.get("target_segment"), report.get("objective")
+    )
+    relevant = [
+        candidate for candidate in candidates
+        if candidate_is_relevant(candidate, terms)
+    ]
+    if relevant:
+        return relevant[0], False
+    return candidates[0], True
 
 
 def _collect_gumroad_prices(evidence):
@@ -198,30 +232,78 @@ def _build_audience_channel(evidence):
 # Public API
 # ---------------------------------------------------------------------------
 
-def build_executor_brief(report) -> dict:
-    """Derive a build-ready executor brief from a research report."""
+def build_executor_brief(report, niche_ranking=None) -> dict:
+    """Derive a build-ready executor brief from a research report.
+
+    The concept candidate is relevance-filtered (wave 1 T4 / S1): the top
+    RELEVANT candidate wins; when none matches, the unfiltered top is used
+    with a warning (R3-001 escape hatch). The report's candidates list is
+    never modified.
+
+    niche_ranking (wave 1 T4 / S1, optional): when non-empty (niche_discovery
+    with ranked niches), the brief's concept/audience are seeded from the
+    rank-1 entry (niche name, suggested product, price band from its
+    attributed evidence) instead of the raw top candidate. Other brief fields
+    keep their current sources.
+    """
     report = report or {}
     candidates = report.get("candidates") or []
     evidence = report.get("evidence") or []
     target_segment = report.get("target_segment") or ""
     objective = report.get("objective") or ""
-    top = _top_candidate(report)
+    top, relevance_fallback = _pick_brief_candidate(report)
 
     price_band = _build_price_band(evidence, candidates)
     competition = _build_competition(evidence, candidates)
     demand_signals = _build_demand_signals(evidence)
     audience_channel = _build_audience_channel(evidence)
 
-    concept = {
-        "title_stem": (top or {}).get("title_stem") or "",
-        "marketplace": (top or {}).get("marketplace") or "",
-        "niche": target_segment,
-        "product_type": _derive_product_type(target_segment, objective),
-    }
+    rank1 = None
+    if niche_ranking:
+        first = niche_ranking[0]
+        rank1 = first if isinstance(first, dict) else None
+
+    if rank1 is not None:
+        concept = {
+            "title_stem": (
+                rank1.get("suggested_product")
+                or (top or {}).get("title_stem")
+                or ""
+            ),
+            "marketplace": (top or {}).get("marketplace") or "",
+            "niche": rank1.get("niche") or "",
+            "product_type": _derive_product_type(target_segment, objective),
+        }
+        audience = rank1.get("niche") or ""
+        # Price band from the rank-1 entry's attributed-evidence price (its
+        # best relevant candidate); provenance "derived" — no direct Gumroad
+        # measurement here, nothing fabricated. Without a price the measured
+        # band stands.
+        if rank1.get("price") is not None:
+            price_band = {
+                "min": rank1["price"],
+                "median": rank1["price"],
+                "max": rank1["price"],
+                "currency": rank1.get("currency"),
+                "sample_count": 1,
+                "provenance": "derived",
+            }
+    else:
+        concept = {
+            "title_stem": (top or {}).get("title_stem") or "",
+            "marketplace": (top or {}).get("marketplace") or "",
+            "niche": target_segment,
+            "product_type": _derive_product_type(target_segment, objective),
+        }
+        audience = target_segment
+
+    warnings = list(report.get("limitations") or [])
+    if relevance_fallback:
+        warnings.append(RELEVANCE_FALLBACK_WARNING)
 
     return {
         "concept": concept,
-        "audience": target_segment,
+        "audience": audience,
         "objective": objective,
         "sellability": (top or {}).get("sellability"),
         "price_band": price_band,
@@ -243,7 +325,7 @@ def build_executor_brief(report) -> dict:
                 "datos medidos; no son datos medidos."
             ),
         },
-        "warnings": list(report.get("limitations") or []),
+        "warnings": warnings,
     }
 
 

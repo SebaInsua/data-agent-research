@@ -281,7 +281,12 @@ def generate_report(state: ResearchState) -> dict:
     # Fase 4 / R2 (additive): executor handoff brief derived from the ranked
     # candidates and measured evidence. Lives inside the report dict; no new
     # state key (avoids the LangGraph undeclared-key drop).
-    report["executor_brief"] = build_executor_brief(report)
+    # Wave 1 T4 (S1): the brief's concept pick is relevance-filtered with a
+    # fallback warning, and niche_discovery seeds it from the rank-1 niche
+    # entry (passed explicitly; the report dict keeps its exact keys).
+    report["executor_brief"] = build_executor_brief(
+        report, niche_ranking=niche_ranking
+    )
 
     if niche_ranking is not None:
         report["niche_ranking"] = niche_ranking

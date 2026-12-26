@@ -619,6 +619,60 @@ def test_report_schema_niche_ranking_is_additive():
 
 
 # ---------------------------------------------------------------------------
+# Wave 1 T4 (S1): niche_discovery brief seeded from the rank-1 niche entry
+# ---------------------------------------------------------------------------
+
+def test_niche_discovery_brief_seeds_concept_from_rank1_entry():
+    state = _niche_report_state()
+    result = generate_report(state)
+    report = result["report"]
+    brief = report["executor_brief"]
+    entry = report["niche_ranking"][0]
+
+    # Concept/audience seeded from the rank-1 niche entry, not the raw top
+    # candidate (niche name + suggested_product).
+    assert entry["niche"] == state["niche_catalog"][0]["niche"]
+    assert brief["concept"]["niche"] == entry["niche"]
+    assert brief["concept"]["title_stem"] == entry["suggested_product"]
+    assert brief["audience"] == entry["niche"]
+    # Price band seeded from the entry's attributed-evidence price.
+    band = brief["price_band"]
+    assert band["provenance"] == "derived"
+    assert band["min"] == entry["price"] == 25.0
+    assert band["max"] == entry["price"]
+    assert band["median"] == entry["price"]
+    assert band["currency"] == entry["currency"]
+    # Other brief fields keep their current sources (no candidates here).
+    assert brief["competition"]["candidate_count"] == 0
+    assert brief["sellability"] is None
+
+
+def test_niche_discovery_brief_unchanged_when_niche_ranking_empty():
+    # Empty niche_ranking: the brief stays candidate-based (current behavior).
+    state = {
+        **NICHE_STATE,
+        "niche_catalog": [],
+        "candidates": [{
+            "marketplace": "Gumroad",
+            "title_stem": "plantillas notion para freelancers",
+            "price": 12.0,
+            "currency": "USD",
+            "sellability": 5.0,
+        }],
+        "evidence": [],
+    }
+    result = generate_report(state)
+    report = result["report"]
+    assert report["niche_ranking"] == []
+    brief = report["executor_brief"]
+    assert brief["concept"]["title_stem"] == "plantillas notion para freelancers"
+    assert brief["concept"]["niche"] == state["target_segment"]
+    assert brief["audience"] == state["target_segment"]
+    assert brief["sellability"] == 5.0
+    assert not any("fell back" in warning for warning in brief["warnings"])
+
+
+# ---------------------------------------------------------------------------
 # End-to-end through the public graph interface (niche mode)
 # ---------------------------------------------------------------------------
 
