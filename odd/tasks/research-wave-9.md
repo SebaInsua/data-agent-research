@@ -32,22 +32,21 @@ Connector cableado desde ola 3 con tests; solo falta `REDDIT_CLIENT_ID`/`REDDIT_
 en `agent/.env`. App creation bloqueada por Reddit («Max clients have been reached» con 0 apps
 y 2 cuentas — restricción de cuenta/IP, no del proyecto).
 
-1. Crear la app: probar `old.reddit.com/prefs/apps`, otra IP (tethering), o cuenta más vieja.
-   Tipo **script**, redirect `http://localhost:8080`. **(lado del usuario)**
-2. `agent/.env`: `REDDIT_CLIENT_ID=...` + `REDDIT_CLIENT_SECRET=...` (sensitive path — lo edita
-   el usuario; verificar por el log del agente, no leyendo el .env).
-3. Restart del agente + smoke: «el log NO debe imprimir «Reddit connector skipped»».
-4. «Un run live corto confirmando evidencia `reddit` en el dump.»
+App creation **bloqueada del lado del usuario** (L4): probó de varias formas, no puede crearla.
+Ruta: buscar otra forma o descartarlo.
 
-### S3 — Eje A: entrega / publicación (decisión del usuario)
+1. Probe alternativo (parent): endpoints públicos de Reddit sin OAuth
+   (`www.reddit.com/r/<sub>/hot.json`, `api.reddit.com`) — si responden 200 con datos, el
+   conector gana un modo anónimo sin creds; si no, descartar y declarar residual.
+2. Si hay modo anónimo: tests + wiring (el conector actual enciende iff creds).
+3. «Un run live corto confirmando evidencia `reddit` en el dump.»
 
-8 olas sin publicar. Forma pendiente:
+### S3 — Eje A: entrega / publicación (decidido, L3)
 
-- Opción 1: merge de la rama completa a main (1 commit de merge, historia de 120 commits).
-- Opción 2: PRs encadenados por ola (olas 1–8 como slices revisables) — skill
-  `gentle-ai-chained-pr`.
+8 olas sin publicar. **Decisión (L3)**: cuando finalicen todas las mejoras y se verifique que
+hubo una mejora significativa, **subir todo como una V3** (rama completa a main en un push).
 
-Riesgo: item 3/5 (contrato de entrega). Push/PR/merge = decisión del usuario (policy).
+Riesgo: item 3/5 (contrato de entrega). Push/merge = decisión del usuario (policy), tomada en L3.
 
 ### S4 — Eje D (opcional): gaps de la auditoría §4
 
@@ -59,11 +58,11 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 |----|-------|-------|-------|--------|
 | T0 | — | Promoción a spec + mirror Engram + todo | parent | (docs) |
 | T1 | S1 | Probes precio hotmart: checkout/purchase API por refcode, campañas, oferta opaca | parent | — |
-| T2 | S1 | Conector/extensión de precio según T1 (+ browser solo si 1–3 fallan) + tests RED→GREEN | parent | — |
+| T2 | S1 | Precio por **descripción** en `hotmart_categories`: extracción con regex monetaria (R$/US$/MX$/€), guardas de salario/cuotas, `commercial.price`+`facts.price`, tests RED→GREEN | parent | — |
 | T3 | S1 | Regresión + run live: criterio de cierre S1 (band real sample ≥ 3) | parent | — |
-| T4 | S2 | Reddit: app (usuario) + `.env` + restart agente + smoke por log | usuario + parent | — |
-| T5 | S2 | Run live corto con evidencia `reddit` en el dump | parent | — |
-| T6 | S3 | Entrega según forma decidida (merge o PRs encadenados) | decisión usuario + parent | — |
+| T4 | S2 | Reddit sin OAuth: probe endpoints públicos → modo anónimo o descartar | parent | — |
+| T5 | S2 | Run live corto con evidencia `reddit` en el dump (si T4 da modo anónimo) | parent | — |
+| T6 | S3 | Entrega: rama completa como **V3** tras mejora significativa verificada (L3) | parent + usuario | — |
 | T7 | S4 | 2–3 gaps de auditoría §4 (opcional) | parent | — |
 
 ## Log
@@ -73,7 +72,34 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
   acá?». Este documento nació como la propuesta guardada.
 - **L2** (usuario, 2026-12-26): «Bueno perfecto, quiero que leas el archivo research wave 9.md
   dentro de odd/tasks y inicies la implementacion de la ola 9, estas autorizado» — autorización
-  de la ola 9; doc promovido a spec (S1–S4 / T0–T7).
+  de la ola 9; doc promovido a spec (S1–S4 / T0–T7). Commit `ddc2684`.
+- **L3** (usuario, 2026-12-26, sobre la forma de entrega): «Cuando finalicemos todas las mejoras
+  y probemos que hubo una mejora significativa subimos todos los cambios como una V3» — T6 pasa
+  a merge completo de la rama como V3, al final.
+- **L4** (usuario, 2026-12-26, sobre Reddit): «No me deja, ya probe de varias formas y no puedo,
+  asi que habria que buscar otra forma o descartarlo» — app creation bloqueada del lado del
+  usuario; T4 pivota a probe de endpoints públicos sin OAuth, o residual declarado.
+- **L5** (evidence, 2026-12-27, probes T1 rounds 1–7 + browser): **mapa de rutas de precio
+  hotmart agotado; la única fuente honesta es la descripción del producto.**
+  - `checkout.hotmart.com/{offer}` → 404 · `pay.hotmart.com/{offer|refcode}` → error pages
+    `008`/`049` sin precio · `consumer.hotmart.com` → shell SPA 1.8 KB.
+  - SSG listings/categorías: schema ES tiene key `price` pero **vacía en 8/8 categorías**
+    (`probe_wave9d`); pt-br ni la tiene. Precio solo en `description`/`title` (2/24 y 1/24).
+  - Campañas → redirect a listing; `dsp-cdn.hotmart.com` → 403 WAF.
+  - APIs de precio descubiertas en bundles (`_app-*.js` envConfig): `CHECKOUT_PRICE` =
+    `api-hotmart-async-checkout.hotmart.com` → **DNS 10.25.x interno** · `CHECKOUT_LOAD` =
+    `api-checkout-load.hotpay.aws.hotmart` (sin TLD, interno) · staging `*.buildstaging.com`
+    → 10.200.x interno · `PRICES` = `api-display-gateway.dsp.hotmart.com` **público** con
+    `/public/v1/payment/checkout/load-products`: payload reverseado del caller del bundle
+    (`{products:[{affiliation,coupon,offer}],additionalData:{shopperIp}}`) → **500 `{}`
+    anónimo** con 5 variantes de headers/cookies (requiere auth interna).
+  - Browser (app browser, 2 productos renderizados): `Curso Doce Páscoa` → 0 hits `R$`
+    (5.4 KB); `ÍMÃ DO DINHEIRO` → «12 x de R$ 36,73 … ou R$ 377,00 à vista» — el precio
+    visible **sale de la descripción escrita por el vendedor**, no hay widget estructurado.
+  - Decisión T2: extraer precio de `description` en `HotmartCategoriesProvider` (fuente
+    determinística 24 productos/página); `_fetch_product` del conector seeded queda como está.
+    Ruta browser descartada: no agrega nada sobre la descripción (costo playwright + chromium
+    ~120 MB sin ganancia).
 
 ---
 
