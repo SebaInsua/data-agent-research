@@ -1,7 +1,7 @@
 """S2: every demand and competitors query must be anchored to the market so a
 research run does not drift to generic digital-products results. The problems
-area keeps its deliberate social/Forum experiment queries and is not asserted
-here (its noise is filtered separately in S1)."""
+area keeps its routed pain-point queries (social tokens stripped, wave 2 T4)
+and is not asserted here (its noise is filtered separately in S1)."""
 from app.nodes.research.planner import build_research_plan
 
 MARKET = "plantillas de Notion"

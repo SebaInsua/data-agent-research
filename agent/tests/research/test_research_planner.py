@@ -42,7 +42,7 @@ def test_original_queries_keep_exact_text_and_order():
     # be appended, never inserted or reworded.
     assert plan["demand"][0] == '"plantillas digitales" demanda búsquedas tendencias consumidores en Argentina en español'
     assert plan["competitors"][0] == '"plantillas digitales" plataformas competidores alternativas precios en Argentina'
-    assert plan["problems"][0] == "emprendedor Argentina problemas negocio dificultades twitter"
+    assert plan["problems"][0] == "emprendedor Argentina problemas negocio dificultades"
 
 
 def test_demand_variations_include_english_and_price_intent():
