@@ -41,6 +41,10 @@ Ruta: buscar otra forma o descartarlo.
 2. Si hay modo anónimo: tests + wiring (el conector actual enciende iff creds).
 3. «Un run live corto confirmando evidencia `reddit` en el dump.»
 
+**Veredicto T4 (L6)**: paso 1 ejecutado, 9 rutas agotadas, **ninguna da datos sin OAuth** →
+pasos 2–3 quedan condicionales; T5 **droppeada** con residual declarado (Reactivar iff el
+usuario consigue la app desde otra red/IP, o aparece un mirror público viable).
+
 ### S3 — Eje A: entrega / publicación (decidido, L3)
 
 8 olas sin publicar. **Decisión (L3)**: cuando finalicen todas las mejoras y se verifique que
@@ -58,10 +62,10 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 |----|-------|-------|-------|--------|
 | T0 | — | Promoción a spec + mirror Engram + todo | parent | (docs) |
 | T1 | S1 | Probes precio hotmart: checkout/purchase API por refcode, campañas, oferta opaca | parent | `b1be0ac` (docs/evidence) |
-| T2 | S1 | Precio por **descripción** en `hotmart_categories`: extracción con regex monetaria (R$/US$/MX$/€), guardas de salario/cuotas, `commercial.price`+`facts.price`, tests RED→GREEN | parent | — |
+| T2 | S1 | Precio por **descripción** en `hotmart_categories`: extracción con regex monetaria (R$/US$/MX$/€), guardas de salario/cuotas, `commercial.price`+`facts.price`, tests RED→GREEN | parent | `60e52dd` |
 | T3 | S1 | Regresión + run live: criterio de cierre S1 (band real sample ≥ 3) | parent | — |
-| T4 | S2 | Reddit sin OAuth: probe endpoints públicos → modo anónimo o descartar | parent | — |
-| T5 | S2 | Run live corto con evidencia `reddit` en el dump (si T4 da modo anónimo) | parent | — |
+| T4 | S2 | Reddit sin OAuth: probe endpoints públicos → modo anónimo o descartar | parent | — (veredicto: descartar, L6) |
+| T5 | S2 | Run live corto con evidencia `reddit` en el dump (si T4 da modo anónimo) | parent | dropped (T4 no dio modo anónimo) |
 | T6 | S3 | Entrega: rama completa como **V3** tras mejora significativa verificada (L3) | parent + usuario | — |
 | T7 | S4 | 2–3 gaps de auditoría §4 (opcional) | parent | — |
 
@@ -100,6 +104,22 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
     determinística 24 productos/página); `_fetch_product` del conector seeded queda como está.
     Ruta browser descartada: no agrega nada sobre la descripción (costo playwright + chromium
     ~120 MB sin ganancia).
+- **L6** (evidence, 2026-12-27, probe T4 rounds 1–3): **Reddit inalcanzable sin OAuth desde
+  esta red — 9 rutas agotadas, residual declarado.**
+  - Directo `www|old|api.reddit.com/r/Notion/hot.json` con UA Firefox → **403** block page
+    190 KB («blocked by network security»); **el browser integrado de la app también**
+    (misma IP, fingerprint real) → mismo block. Bloqueo a nivel de IP, no de UA.
+  - RSS `.rss` (4 variantes con cooldown) → 404/429 rate-limit sin auth.
+  - `r.jina.ai` → 200 pero jina mismo está bloqueado por Reddit.
+  - `api.pullpush.io` → ReadTimeout (muerto desde 2024).
+  - `api.pushshift.io` → 403 `{"detail":"Not authenticated"}` (hoy requiere key).
+  - `arctic-shift.photon-reddit.com` → 500 `Technical difficulties` / redirect loop (degradado).
+  - redlib ×8 instancias (catsarch, perennialte, opnxng, bloat, privacyredirect,
+    nohost, zaggy, private.coffee) → Anubis/Cloudflare challenge, 404 o «RSS is disabled».
+  - SearXNG local (misma IP bloqueada) → `site:reddit.com` 0 results; query plana 9 results
+    0 reddit.
+  - Decisión: **descartar por ahora** (L4: «buscar otra forma o descartarlo»); T5 dropped;
+    residual reactivable iff creds de app desde otra red/IP o mirror público viable.
 
 ---
 
@@ -120,7 +140,9 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 2. **Reddit off (T4 ola 8)**: app creation bloqueada por Reddit («Max clients have been
    reached» con 0 apps y 2 cuentas — restricción de cuenta/IP, no del proyecto). Connector
    cableado desde ola 3 con tests; solo falta `REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET` en
-   `agent/.env`.
+   `agent/.env`. **Ola 9 T4 (L6)**: 9 rutas públicas probeadas, ninguna da datos sin OAuth
+   desde esta red (bloqueo IP + mirrors con challenge) → residual declarado, reactivar iff
+   creds desde otra red/IP.
 3. **Entrega**: 8 olas sin publicar. Forma pendiente: rama completa a main vs PRs encadenados.
 4. **Gaps de la auditoría §4** (`docs/audit-research-quality-2026-12-25.md`): re-evaluación con
    providers reales, error cases sin testear, brief consumido por el ejecutor, 4 archivos raíz,
@@ -143,6 +165,8 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 
 ## Higiene pendiente
 
+- **Slice boundary (registrado 2026-12-27)**: ~30.502 líneas authored / 124 commits sobre
+  origin/main (lock files excluidos). Forma de entrega: V3 completa (L3, T6).
 - Scratch de probes en `/tmp` (`probe_hotmart*.py`, `probe_wave6*.py`, `/tmp/research_suite.log`).
 - Jobs de background terminados (job-3/4/12..38) — limpiar si molestan.
 - Ruido del working tree: LF→CRLF en avisos de commit, `.pi/extensions/hermes-worker/*`.
