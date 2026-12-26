@@ -32,6 +32,7 @@ MARKETPLACE_DOMAINS = {
     "myshopify.com": "Shopify",
     "kiwify.com": "Kiwify",
     "payhip.com": "Payhip",
+    "itch.io": "itch.io",
 }
 
 # Currency-anchored amounts. Longer anchors first so "US$" is not split,
