@@ -31,8 +31,25 @@ producto vendible) + volumen de ventas + fit ES (hotmart) + Reddit.
   Commit: **`9d129d2`** — 9 tests RED (4 failed nuevos / 5 pinean gate+PRESERVE) → GREEN 9/9;
   suite research **547/2** (538+9). `Risk: item 3` (código compartido con rank_candidates/evaluator —
   verificado vía suite completa + 2 PRESERVE).
-- **T2** (S1): `sales_count` hotmart — probe live de página de producto hotmart marketplace (T4 seed +
-  T5 UA) por «más de N copias» → extracción (regex o prompt LLM) → `facts.sales_count`. Probe primero. Route: parent. Commit: **PENDING**.
+- **T2** (S1): `sales_count` hotmart — **12 rondas de probes live** (Firefox UA) cerraron el alcance:
+  SearXNG no respeta `site:hotmart.com` (0 hits con path ni dominio); `/es/marketplace?searchTerm=` es
+  shell JS (búsqueda client-side, params ignorados); páginas de producto sin JSON-LD Product ni precio
+  meta; sweeps de 21 chunks JS sin REST de búsqueda. **Superficie estática hallada**: páginas de
+categoría SSG — `__NEXT_DATA__` → `resultsData.requestData.results` (24 productos: title,
+  slug, producerReferenceCode, rating, totalReviews; `offer` = código opaco; **precio y ventas no
+  están en el payload estático** → None honestos, no fabricados); taxonomía de 18 categorías en
+  `/es/marketplace/categorias` (slugs pt-BR, locale-agnósticos). Fix: conector nuevo
+  `hotmart_categories.py` — keyword map términos→categorías (fallback 6 defaults determinísticos,
+  cap 6 fetches), relevance filter con stem 6 chars (inflectores ES: «electricistas»→«electricidad»),
+  evidencia `commercial` por producto (rating/reviews en facts y commercial bucket, url
+  `www.hotmart.com/product/<slug>/<refcode>`), never-raise por categoría (degraded solo si todas
+  fallan), UA Firefox/126 (WAF hotmart 403-a Chrome, ola 7 T5). Tests: `test_wave8_hotmart_categories.py`
+  (10: parse, url, payload roto, rating/reviews ausentes, selección por keyword, defaults, relevance,
+  error aislado, degraded total, wiring). RED→GREEN 10/10 (bug de paréntesis en `_relevant`: el join
+  externo espaciaba caracteres del haystack); suite research **557/2** (+10). Route: parent.
+  Commit: **`d119ea9`**.
+  Residual honesto: `sales_count` y `price` de hotmart son client-side → quedan None; el conector
+  aporta marketplace/rating/reviews (candidatos vía commercial bucket de T1).
 - **T3** (S1): verificación hotmart ES end-to-end — run live con mercado ES (electricistas/plomeros MX)
   verificando evidencia commercial hotmart + facts + candidatos > 0 (prueba de fit ES). Route: parent. Commit: **PENDING**.
 - **T4** (S1): Reddit on — `REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET` (app gratis usuario) + smoke del
@@ -46,8 +63,8 @@ live que el parent ejecuta mejor en contexto.
 
 | Task | Commit | Slice boundary |
 |---|---|---|
-| T1 | `9d129d2` | 29441/115 |
-| T2 | PENDING | — |
+| T1 | `1b239ee` (amend de `9d129d2`) | 29441/115 |
+| T2 | `d119ea9` | 29972/116 |
 | T3 | PENDING | — |
 | T5 cierre | PENDING | — |
 

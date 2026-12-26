@@ -12,6 +12,9 @@ from app.services.research.connectors.base import (
 from app.services.research.connectors.etsy import EtsyConnector
 from app.services.research.connectors.gumroad import GumroadProvider
 from app.services.research.connectors.hotmart import HotmartConnector
+from app.services.research.connectors.hotmart_categories import (
+    HotmartCategoriesProvider,
+)
 from app.services.research.connectors.hn_algolia import HnAlgoliaProvider
 from app.services.research.connectors.itchio import ItchioConnector
 from app.services.research.connectors.page_enrichment import PageEnrichmentProvider
@@ -30,6 +33,7 @@ __all__ = [
     "utc_now_iso",
     "PageEnrichmentProvider",
     "GumroadProvider",
+    "HotmartCategoriesProvider",
     "HnAlgoliaProvider",
     "RedditProvider",
     "get_reddit_provider",

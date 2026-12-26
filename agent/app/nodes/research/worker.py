@@ -14,6 +14,7 @@ from app.services.research.connectors import (
     GumroadProvider,
     HnAlgoliaProvider,
     HotmartConnector,
+    HotmartCategoriesProvider,
     ItchioConnector,
     PageEnrichmentProvider,
     PayhipConnector,
@@ -216,6 +217,7 @@ def _connector_providers():
         # Payhip falls back to URL-seeding (discover 403); itch.io is
         # search-scrapeable. Plain classes, no credentials.
         HotmartConnector(),
+        HotmartCategoriesProvider(),
         EtsyConnector(),
         PayhipConnector(),
         ItchioConnector(),
