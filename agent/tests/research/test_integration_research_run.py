@@ -246,6 +246,48 @@ def client():
     return TestClient(app)
 
 
+def test_legacy_run_fresh_thread_per_call():
+    """S1 (research-wave-7): el legacy /research/run no tiene idempotency
+    key; un thread_id fijo en el payload hacía que PostgresSaver acumulara
+    estado entre ejecuciones (evidencia 91->125->156; facts junk del
+    checkpoint de la ronda 1 re-mezclados en cada ronda posterior). Cada
+    llamada debe recibir un hilo de checkpoint fresco, mientras la respuesta
+    sigue devolviendo el thread_id original para correlación."""
+    from fastapi import FastAPI
+
+    configs = []
+
+    class RecordingGraph:
+        async def ainvoke(self, payload, config=None):
+            configs.append(config)
+            return {"status": "completed", "report": None, "errors": []}
+
+    app = FastAPI()
+    app.include_router(router, prefix="/research")
+    app.state.research_graph = RecordingGraph()
+    client = TestClient(app)
+
+    body = {
+        "research_id": "wave7-thread",
+        "thread_id": "wave7-thread",
+        "market": "plantillas de notion para productividad",
+        "target_segment": "estudiantes",
+        "objective": "validar demanda",
+        "language": "es",
+        "max_results_per_query": 5,
+        "use_data_connectors": True,
+        "research_type": "market_validation",
+    }
+    for _ in range(2):
+        response = client.post("/research/run", json=body)
+        assert response.status_code == 200
+
+    assert len(configs) == 2
+    threads = [c["configurable"]["thread_id"] for c in configs]
+    assert threads[0] != threads[1], "hilo de checkpoint repetido entre llamadas"
+    assert all(c["configurable"]["checkpoint_ns"] == "research" for c in configs)
+
+
 if __name__ == "__main__":
     print("Running integration tests for POST /research/run")
     client_instance = None
