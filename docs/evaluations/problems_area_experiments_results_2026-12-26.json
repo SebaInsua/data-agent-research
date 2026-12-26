@@ -1,0 +1,442 @@
+{
+  "meta": {
+    "date": "2026-12-26",
+    "state": {
+      "research_id": "problems-experiments-2026-12-26",
+      "market": "plantillas de Notion para productividad",
+      "target_segment": "freelancers y creadores de contenido",
+      "objective": "validar nichos digitales vendibles para freelancers en Argentina",
+      "geography": "Argentina",
+      "language": "es",
+      "research_type": "market_validation",
+      "max_results_per_query": 5
+    },
+    "h2_h3_h4": "penalty/excluded_terms/threshold code paths removed with contract-v1 (0e0ecf3); not present in agent/app"
+  },
+  "E0": {
+    "variant": "E0_baseline_all_queries",
+    "queries": [
+      "emprendedor Argentina problemas negocio dificultades twitter",
+      "microemprendedor Argentina dificultad vender gestionar pedidos twitter",
+      "microemprendedor Argentina dificultad vender gestionar pedidos instagram",
+      "emprendedor Argentina problema administrar negocio 2026 instagram",
+      "emprendedores.com foro problemas administrar negocio Argentina",
+      "facebook.com grupos emprendedores Argentina problemas comunes 2026",
+      "\"no sé cómo\" vender online Argentina emprendedor",
+      "\"dificultad para\" gestionar pedidos Instagram microemprendimiento",
+      "\"problema con\" cobrar clientes emprendimiento Argentina",
+      "site:reddit.com/r/NegociosArgentina emprendimiento problemas ventas",
+      "entrepreneur problems selling online Argentina",
+      "\"freelancers y creadores de contenido\" problems challenges struggles selling Argentina"
+    ],
+    "totals": {
+      "queries": 12,
+      "raw": 220,
+      "post_adapter": 55,
+      "invalid": 0,
+      "short_body": 0,
+      "no_domain": 0,
+      "noise_domain": 19,
+      "duplicate": 2,
+      "retained": 34
+    },
+    "retention_rate": 0.618,
+    "adapter_pass_rate": 0.25,
+    "retained_domains": [
+      "as.com",
+      "blog.hubspot.es",
+      "buenosairesherald.com",
+      "ciencia.lasalle.edu.co",
+      "contablix.ar",
+      "degerencia.com",
+      "elresaltador.com.ar",
+      "emprendedores.es",
+      "emprending.ar",
+      "english.elpais.com",
+      "open.spotify.com",
+      "repositorio.puce.edu.ec",
+      "repositorio.uleam.edu.ec",
+      "repositorio.unesum.edu.ec",
+      "viviralmaximo.net",
+      "www.ambito.com",
+      "www.autonomosyemprendedor.es",
+      "www.bbva.com.ar",
+      "www.cronista.com",
+      "www.forbesargentina.com",
+      "www.goaragon.es",
+      "www.hbs.edu",
+      "www.lariberaweb.com",
+      "www.lavoz.com.ar",
+      "www.pistacho.app",
+      "www.reddit.com",
+      "www.tiendanube.com",
+      "www.youtube.com",
+      "zenvia.com"
+    ],
+    "per_query": [
+      {
+        "query": "emprendedor Argentina problemas negocio dificultades twitter",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 3,
+        "duplicate": 0,
+        "retained": 2,
+        "language_demoted": 0,
+        "geo_demoted": 2,
+        "retained_domains": [
+          "as.com",
+          "www.lavoz.com.ar"
+        ]
+      },
+      {
+        "query": "microemprendedor Argentina dificultad vender gestionar pedidos twitter",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 1,
+        "duplicate": 0,
+        "retained": 4,
+        "language_demoted": 0,
+        "geo_demoted": 3,
+        "retained_domains": [
+          "blog.hubspot.es",
+          "www.tiendanube.com",
+          "www.bbva.com.ar",
+          "www.goaragon.es"
+        ]
+      },
+      {
+        "query": "microemprendedor Argentina dificultad vender gestionar pedidos instagram",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 1,
+        "retained": 4,
+        "language_demoted": 0,
+        "geo_demoted": 2,
+        "retained_domains": [
+          "www.lariberaweb.com",
+          "elresaltador.com.ar",
+          "www.pistacho.app",
+          "zenvia.com"
+        ]
+      },
+      {
+        "query": "emprendedor Argentina problema administrar negocio 2026 instagram",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 5,
+        "duplicate": 0,
+        "retained": 0,
+        "language_demoted": 0,
+        "geo_demoted": 0,
+        "retained_domains": []
+      },
+      {
+        "query": "emprendedores.com foro problemas administrar negocio Argentina",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 0,
+        "retained": 5,
+        "language_demoted": 0,
+        "geo_demoted": 4,
+        "retained_domains": [
+          "www.cronista.com",
+          "www.forbesargentina.com",
+          "www.ambito.com",
+          "emprendedores.es",
+          "open.spotify.com"
+        ]
+      },
+      {
+        "query": "facebook.com grupos emprendedores Argentina problemas comunes 2026",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 5,
+        "duplicate": 0,
+        "retained": 0,
+        "language_demoted": 0,
+        "geo_demoted": 0,
+        "retained_domains": []
+      },
+      {
+        "query": "\"no sé cómo\" vender online Argentina emprendedor",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 2,
+        "duplicate": 0,
+        "retained": 3,
+        "language_demoted": 0,
+        "geo_demoted": 1,
+        "retained_domains": [
+          "emprending.ar",
+          "viviralmaximo.net",
+          "contablix.ar"
+        ]
+      },
+      {
+        "query": "\"dificultad para\" gestionar pedidos Instagram microemprendimiento",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 1,
+        "retained": 4,
+        "language_demoted": 0,
+        "geo_demoted": 4,
+        "retained_domains": [
+          "repositorio.uleam.edu.ec",
+          "ciencia.lasalle.edu.co",
+          "repositorio.unesum.edu.ec",
+          "repositorio.puce.edu.ec"
+        ]
+      },
+      {
+        "query": "\"problema con\" cobrar clientes emprendimiento Argentina",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 3,
+        "duplicate": 0,
+        "retained": 2,
+        "language_demoted": 0,
+        "geo_demoted": 1,
+        "retained_domains": [
+          "degerencia.com",
+          "www.autonomosyemprendedor.es"
+        ]
+      },
+      {
+        "query": "site:reddit.com/r/NegociosArgentina emprendimiento problemas ventas",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 0,
+        "retained": 5,
+        "language_demoted": 0,
+        "geo_demoted": 5,
+        "retained_domains": [
+          "www.reddit.com",
+          "www.reddit.com",
+          "www.reddit.com",
+          "www.reddit.com",
+          "www.reddit.com"
+        ]
+      },
+      {
+        "query": "entrepreneur problems selling online Argentina",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 0,
+        "retained": 5,
+        "language_demoted": 3,
+        "geo_demoted": 1,
+        "retained_domains": [
+          "english.elpais.com",
+          "buenosairesherald.com",
+          "www.youtube.com",
+          "www.cronista.com",
+          "www.hbs.edu"
+        ]
+      },
+      {
+        "query": "\"freelancers y creadores de contenido\" problems challenges struggles selling Argentina",
+        "raw": 0,
+        "post_adapter": 0,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 0,
+        "retained": 0,
+        "language_demoted": 0,
+        "geo_demoted": 0,
+        "retained_domains": []
+      }
+    ]
+  },
+  "E1": {
+    "variant": "E1_without_social_queries",
+    "queries": [
+      "emprendedores.com foro problemas administrar negocio Argentina",
+      "\"no sé cómo\" vender online Argentina emprendedor",
+      "\"problema con\" cobrar clientes emprendimiento Argentina",
+      "site:reddit.com/r/NegociosArgentina emprendimiento problemas ventas",
+      "entrepreneur problems selling online Argentina",
+      "\"freelancers y creadores de contenido\" problems challenges struggles selling Argentina"
+    ],
+    "totals": {
+      "queries": 6,
+      "raw": 100,
+      "post_adapter": 25,
+      "invalid": 0,
+      "short_body": 0,
+      "no_domain": 0,
+      "noise_domain": 5,
+      "duplicate": 0,
+      "retained": 20
+    },
+    "retention_rate": 0.8,
+    "adapter_pass_rate": 0.25,
+    "retained_domains": [
+      "buenosairesherald.com",
+      "contablix.ar",
+      "degerencia.com",
+      "emprendedores.es",
+      "emprending.ar",
+      "english.elpais.com",
+      "open.spotify.com",
+      "viviralmaximo.net",
+      "www.ambito.com",
+      "www.autonomosyemprendedor.es",
+      "www.cronista.com",
+      "www.forbesargentina.com",
+      "www.hbs.edu",
+      "www.reddit.com",
+      "www.youtube.com"
+    ],
+    "per_query": [
+      {
+        "query": "emprendedores.com foro problemas administrar negocio Argentina",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 0,
+        "retained": 5,
+        "language_demoted": 0,
+        "geo_demoted": 4,
+        "retained_domains": [
+          "www.cronista.com",
+          "www.forbesargentina.com",
+          "www.ambito.com",
+          "emprendedores.es",
+          "open.spotify.com"
+        ]
+      },
+      {
+        "query": "\"no sé cómo\" vender online Argentina emprendedor",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 2,
+        "duplicate": 0,
+        "retained": 3,
+        "language_demoted": 0,
+        "geo_demoted": 1,
+        "retained_domains": [
+          "emprending.ar",
+          "viviralmaximo.net",
+          "contablix.ar"
+        ]
+      },
+      {
+        "query": "\"problema con\" cobrar clientes emprendimiento Argentina",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 3,
+        "duplicate": 0,
+        "retained": 2,
+        "language_demoted": 0,
+        "geo_demoted": 1,
+        "retained_domains": [
+          "www.autonomosyemprendedor.es",
+          "degerencia.com"
+        ]
+      },
+      {
+        "query": "site:reddit.com/r/NegociosArgentina emprendimiento problemas ventas",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 0,
+        "retained": 5,
+        "language_demoted": 0,
+        "geo_demoted": 5,
+        "retained_domains": [
+          "www.reddit.com",
+          "www.reddit.com",
+          "www.reddit.com",
+          "www.reddit.com",
+          "www.reddit.com"
+        ]
+      },
+      {
+        "query": "entrepreneur problems selling online Argentina",
+        "raw": 20,
+        "post_adapter": 5,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 0,
+        "retained": 5,
+        "language_demoted": 3,
+        "geo_demoted": 1,
+        "retained_domains": [
+          "english.elpais.com",
+          "buenosairesherald.com",
+          "www.youtube.com",
+          "www.cronista.com",
+          "www.hbs.edu"
+        ]
+      },
+      {
+        "query": "\"freelancers y creadores de contenido\" problems challenges struggles selling Argentina",
+        "raw": 0,
+        "post_adapter": 0,
+        "invalid": 0,
+        "short_body": 0,
+        "no_domain": 0,
+        "noise_domain": 0,
+        "duplicate": 0,
+        "retained": 0,
+        "language_demoted": 0,
+        "geo_demoted": 0,
+        "retained_domains": []
+      }
+    ]
+  }
+}
