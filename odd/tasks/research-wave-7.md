@@ -51,7 +51,23 @@ verificación live final.
   → 200 pero ya los filtra T2. Fix: `FALLBACK_USER_AGENT` + un retry con UA alternativo en 403 dentro de
   `fetch_page_text` (nunca raise; segundo fallo → None); PRESERVE: 404 no reintenta. El conector payhip ya
   mandaba UA. 23 tests en test_wave6_page_content; suite 538/2.
-- **T6** (S6): live + regresión + cierre. Route: parent. Commit: —
+- **T6** (S6): live + regresión + cierre. Route: parent. Commit: **`2a25544`**.
+  **Regresión completa: 762 passed / 35 skipped, exit 0** (job-32, 214.51s; 743 + 19 nuevos T1–T5).
+  **Live 3 rondas** (job-30 agente con código ola 7 + job-31, 39m18s; payloads wave6-r{1,2,3} con hilos
+  frescos por T1): `wave7-r{1,2,3}.json` en `docs/evaluations/wave5_live_3runs/`.
+  - **r1**: 88 ev / **10 facts gumroad TODOS con precio** (79.0/54.0/24.99/2.99/24.0/5.99/14.99/4.9/10.0/9.99
+    USD/EUR — backfill meta tags T3) / 5 cand (cap MAX_CANDIDATES) / scores [6.7,5.9,5.9,7.8] /
+    **band {0.0, 10.0, 79.0} usd sample 30 provenance REAL** / observed rating 5.0 (9 reviews) extracted.
+  - **r2**: 70 ev / 5 facts itch.io (1 con price 2.0 USD) / 0 cand / scores [5.9,5.5,5.2,0.0] / band {2.0} USD REAL.
+  - **r3**: 70 ev / 8 facts itch.io (fadrio 2.0 EUR + rating 5.0/4) / 0 cand / scores [5.4,6.0,5.0,0.0] / band {2.0} EUR REAL.
+  - **vs ola 6**: r1 181 ev (acumuladas) → 88 limpias; facts junk → 0 junk (T2: todo gumroad/itch producto);
+    band r1 derived/parcial → **real sample 30**; r2/r3 band 0.0/derived → real 2.0.
+  - **Falso positivo diagnosticado**: dump de evaluación con doble lookup (`band.get('price_band')` sobre el
+    propio dict) — el band siempre estuvo; `provenance.measured.price_band: "real"` lo confirmó. No hay bug de código.
+  - **Residuals honestos**: (a) `payhip.com/marketplace` 403 Cloudflare con ambos UAs (no hay ruta por UA);
+    (b) itch.io free/pay-what-you-want sin price en meta/JSON-LD → price None (requiere render JS);
+    (c) candidatos 0 en r2/r3 — eje del evaluador/generación de candidatos, no objetivo de la ola 7;
+    (d) Reddit connector off por env vars.
 
 Routing: todo parent (inline). Cada fix es chico-medio; T3 es el único que se acerca al peso de un
 writer y necesita probes live del HTML de Gumroad que el parent ejecuta mejor en contexto.
@@ -61,6 +77,10 @@ writer y necesita probes live del HTML de Gumroad que el parent ejecuta mejor en
 - **L1** (user, verbatim): «Okey vamos con la ola 7 entonces» — autorización de la ola sobre los
   residuals R1–R5 reportados en el cierre de la ola 6 (commits bb7f47f/65c08c3/cb03874/da58383;
   regresión 743/35; live r1 16 facts gumroad, r2b 8 facts itch.io con price 2.0 server-side).
+- **L2** (parent, cierre T6): live 3 rondas con código ola 7 — r1 88 ev/10 facts gumroad con precio/
+  5 cand/band real sample 30; r2 70 ev/5 facts itch/band 2.0 USD; r3 70 ev/8 facts/band 2.0 EUR.
+  Regresión 762/35. Residuals: payhip Cloudflare 403, itch free sin price meta, candidatos 0 en r2/r3
+  (eje evaluador), Reddit env off. Falso positivo del band en el dump de evaluación (doble lookup, sin bug).
 
 ## Commits de la ola
 
@@ -71,6 +91,8 @@ writer y necesita probes live del HTML de Gumroad que el parent ejecuta mejor en
 | T3 | `419881a` | 29034/110 |
 | T4 | `90dc9b8` | 29084/111 |
 | T5 | `1e4c11f` | 29167/112 |
+| docs T1–T5 | `b3cfcb4` | 29180/113 |
+| T6 cierre | `2a25544` | 29205/114 |
 
 Slice boundary registrado: la rama supera las ~400 líneas de slice desde ola 5-live (25579/99 →
 29167/112); la forma de entrega se decide al publicar (rama completa vs PRs encadenados).
