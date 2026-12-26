@@ -119,8 +119,10 @@ def enrich_product_facts(evidence: list, market: str | None = None) -> int:
         # Wave 6 T6 fix: only commercial/connector evidence is a product
         # candidate — plain search hits on marketplace domains (homepages,
         # login walls, help sections) are not products and wasted the cap.
+        # evidence_type is "connector" for connector-sourced items (the
+        # worker's tag), "commercial" for the commercial bucket.
         is_product_evidence = (
-            item.get("evidence_type") == "commercial"
+            item.get("evidence_type") in ("commercial", "connector")
             or str(item.get("source") or "").startswith("connector:")
         )
         if not is_product_evidence:

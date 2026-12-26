@@ -206,6 +206,18 @@ def test_connector_source_crawled_even_without_commercial_type(monkeypatch):
     assert calls == ["https://payhip.com/b/abc123"]
 
 
+def test_connector_evidence_type_crawled(monkeypatch):
+    """Live wave 6 diagnosis: the worker tags connector items with
+    evidence_type "connector" (not "commercial"), and gumroad items carry
+    source "gumroad:discover" — both must still crawl."""
+    calls = _wire(monkeypatch, facts_result={"price": 1})
+    item = _marketplace_item()
+    item["evidence_type"] = "connector"
+    item["source"] = "gumroad:discover"
+    assert enrich_product_facts([item], market="notion") == 1
+    assert calls == ["https://gumroad.com/l/notion-plantilla"]
+
+
 def test_fetch_none_leaves_item_untouched(monkeypatch):
     _wire(monkeypatch, fetch_result=None)
     item = _marketplace_item()
