@@ -1,10 +1,83 @@
-# Feature: research-wave-9 (PROPUESTA — para realizar más tarde)
+# Feature: research-wave-9
 
-Estado: **PROPUESTA** (no autorizada aún). Documento de planificación escrito el 2026-12-26
-tras el cierre de la ola 8 (`2a65a6d`). Objetivo de negocio: **investigar el mercado de
-productos digitales para poder vender**.
+Estado: **AUTHORIZED** (usuario, 2026-12-26 — ver Log L2). Documento de planificación escrito
+el 2026-12-26 tras el cierre de la ola 8 (`2a65a6d`) y promovido a spec al iniciar la ola 9.
+Objetivo de negocio: **investigar el mercado de productos digitales para poder vender**.
 
-## Estado al cierre de ola 8
+Rama de trabajo: `feat/product-visual-media` (~30097 líneas / 120 commits sobre origin/main).
+
+## Specs
+
+### S1 — Eje B: precio hotmart (candidatos con precio → band real → sellability honesta)
+
+Hoy los candidatos hotmart llegan sin precio: la búsqueda es client-side, `offer` es un código
+opaco (ola 8 T2) y sellability baja por ausencia de precio. Rutas a explorar **probe primero,
+código después**:
+
+1. **API de checkout/purchase**: `purchase.hotmart.com` y `consumer.hotmart.com` aparecen en los
+   21 bundles JS de la página de producto (ola 8 T2). Probar endpoints de oferta/checkout por
+   `producerReferenceCode` o `productId` — si devuelven el precio sin auth, conector nuevo o
+   extensión del existente.
+2. **Rendering con browser** (playwright/puppeteer headless): caro pero determinista; solo si
+   (1) falla. Evaluar costo por producto vs cap MAX_PRODUCTS.
+3. **Proxy de datos**: el marketplace SSG tiene `campaigns` (ej. `black_november_2024`) — las
+   campañas traen precios en sus páginas? Probe barato.
+
+Criterio de cierre (verbatim del doc de planificación): «al menos 1 run live con candidatos
+hotmart con `price` observado y band `provenance: real` con sample ≥ 3.»
+
+### S2 — Eje C: Reddit on (T4 pospuesto de ola 8)
+
+Connector cableado desde ola 3 con tests; solo falta `REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET`
+en `agent/.env`. App creation bloqueada por Reddit («Max clients have been reached» con 0 apps
+y 2 cuentas — restricción de cuenta/IP, no del proyecto).
+
+1. Crear la app: probar `old.reddit.com/prefs/apps`, otra IP (tethering), o cuenta más vieja.
+   Tipo **script**, redirect `http://localhost:8080`. **(lado del usuario)**
+2. `agent/.env`: `REDDIT_CLIENT_ID=...` + `REDDIT_CLIENT_SECRET=...` (sensitive path — lo edita
+   el usuario; verificar por el log del agente, no leyendo el .env).
+3. Restart del agente + smoke: «el log NO debe imprimir «Reddit connector skipped»».
+4. «Un run live corto confirmando evidencia `reddit` en el dump.»
+
+### S3 — Eje A: entrega / publicación (decisión del usuario)
+
+8 olas sin publicar. Forma pendiente:
+
+- Opción 1: merge de la rama completa a main (1 commit de merge, historia de 120 commits).
+- Opción 2: PRs encadenados por ola (olas 1–8 como slices revisables) — skill
+  `gentle-ai-chained-pr`.
+
+Riesgo: item 3/5 (contrato de entrega). Push/PR/merge = decisión del usuario (policy).
+
+### S4 — Eje D (opcional): gaps de la auditoría §4
+
+Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4 de abajo).
+
+## Tasks
+
+| ID | Specs | Tarea | Route | Commit |
+|----|-------|-------|-------|--------|
+| T0 | — | Promoción a spec + mirror Engram + todo | parent | (docs) |
+| T1 | S1 | Probes precio hotmart: checkout/purchase API por refcode, campañas, oferta opaca | parent | — |
+| T2 | S1 | Conector/extensión de precio según T1 (+ browser solo si 1–3 fallan) + tests RED→GREEN | parent | — |
+| T3 | S1 | Regresión + run live: criterio de cierre S1 (band real sample ≥ 3) | parent | — |
+| T4 | S2 | Reddit: app (usuario) + `.env` + restart agente + smoke por log | usuario + parent | — |
+| T5 | S2 | Run live corto con evidencia `reddit` en el dump | parent | — |
+| T6 | S3 | Entrega según forma decidida (merge o PRs encadenados) | decisión usuario + parent | — |
+| T7 | S4 | 2–3 gaps de auditoría §4 (opcional) | parent | — |
+
+## Log
+
+- **L1** (usuario, 2026-12-26): «Guarda en algun .md la ola 9 para realizar mas tarde» — tras
+  el cierre de ola 8 y la pregunta «¿Arrancamos la entrega, el eje precio, o cerramos el día
+  acá?». Este documento nació como la propuesta guardada.
+- **L2** (usuario, 2026-12-26): «Bueno perfecto, quiero que leas el archivo research wave 9.md
+  dentro de odd/tasks y inicies la implementacion de la ola 9, estas autorizado» — autorización
+  de la ola 9; doc promovido a spec (S1–S4 / T0–T7).
+
+---
+
+## Estado al cierre de ola 8 (contexto)
 
 - Regresión: **787 passed / 35 skipped** (`tests/` completo, exit 0, 4m23s).
 - Live 3 mercados (dumps `docs/evaluations/wave5_live_3runs/wave8-t5-r{1,2,3}.json`):
@@ -27,46 +100,9 @@ productos digitales para poder vender**.
    providers reales, error cases sin testear, brief consumido por el ejecutor, 4 archivos raíz,
    backend/frontend sin auditar, effectiveness del validation loop (R7/B6).
 
-## Ejes propuestos
-
-### Eje A — Entrega / publicación (decisión del usuario)
-
-- Opción 1: merge de la rama completa a main (1 commit de merge, historia de 120 commits).
-- Opción 2: PRs encadenados por ola (olas 1–8 como slices revisables) — skill
-  `gentle-ai-chained-pr` en
-  `C:\Users\sebas\AppData\Local\gentle-shell\versions\5.4.0-1.6.0\node_modules\.pnpm\gentle-pi@5.4.0_@earendil-w_57e09df3dfd5327dd8d56d2b0e0f667c\node_modules\gentle-pi\skills\chained-pr\SKILL.md`.
-- Riesgo: item 3/5 (contrato de entrega). Push/PR/merge = decisión del usuario (policy).
-
-### Eje B — Precio hotmart (candidatos con precio → band real → sellability honesta)
-
-Rutas a explorar (probe primero, código después):
-1. **API de checkout/purchase**: `purchase.hotmart.com` y `consumer.hotmart.com` aparecen en los
-   21 bundles JS de la página de producto (ola 8 T2). Probar endpoints de oferta/checkout por
-   `producerReferenceCode` o `productId` — si devuelven el precio sin auth, conector nuevo o
-   extensión del existente.
-2. **Rendering con browser** (playwright/puppeteer headless): caro pero determinista; solo si
-   (1) falla. Evaluar costo por producto vs cap MAX_PRODUCTS.
-3. **Proxy de datos**: el marketplace SSG tiene `campaigns` (ej. `black_november_2024`) — las
-   campañas traen precios en sus páginas? Probe barato.
-Criterio de cierre: al menos 1 run live con candidatos hotmart con `price` observado y band
-`provenance: real` con sample ≥ 3.
-
-### Eje C — Reddit on (T4 pospuesto)
-
-1. Crear la app: probar `old.reddit.com/prefs/apps`, otra IP (tethering), o cuenta más vieja.
-   Tipo **script**, redirect `http://localhost:8080`.
-2. `agent/.env`: `REDDIT_CLIENT_ID=...` + `REDDIT_CLIENT_SECRET=...` (sensitive path — lo edita
-   el usuario; verificar por el log del agente, no leyendo el .env).
-3. Restart del agente + smoke: el log NO debe imprimir «Reddit connector skipped».
-4. Un run live corto confirmando evidencia `reddit` en el dump.
-
-### Eje D (opcional) — Gaps de auditoría §4
-
-Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (4).
-
 ## Runbook de resume (para retomar la ola 9)
 
-1. `mem_context` + `mem_search` topic `odd/research-wave-8` (obs 184) para el estado.
+1. `mem_context` + `mem_search` topic `odd/research-wave-9` para el estado.
 2. Leer este documento hasta el final + `odd/tasks/research-wave-8.md` (Cierre).
 3. Servicios: frontend 5173, backend 8000, **agent 8001** (`run_dev.py`), SearXNG 8081,
    Strata 8080, PG app 5432 (`data_agent`), PG test 5433 (`test_research`),
@@ -77,8 +113,7 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (4).
    desnudo crashea por `trailsearch-install/`).
 6. Runs live: payload a archivo + `curl --data-binary @file -H "Content-Type: application/json; charset=utf-8"`,
    cooldown `sleep 30` entre runs, `curl -sm 1500`.
-7. Al abrir la ola 9: feature doc `odd/tasks/research-wave-9.md` (este mismo archivo, promovido
-   a spec con S#/T#), mirror Engram, `todo`, commits por tarea sobre la rama.
+7. Commits por tarea sobre la rama.
 
 ## Higiene pendiente
 
@@ -89,8 +124,15 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (4).
   `EXECUTOR_LLM_MODEL=qwen4-35b-a3b-custom-qwen4-35b-a3b-uncensored-q4-k-m` +
   `RESEARCH_PLANNER_LLM=on` del lado del usuario (si no está hecho).
 
-## Log
+## Datos útiles para los probes (de ola 8 T2)
 
-- **L1** (usuario, 2026-12-26): «Guarda en algun .md la ola 9 para realizar mas tarde» — tras
-  el cierre de ola 8 y la pregunta «¿Arrancamos la entrega, el eje precio, o cerramos el día
-  acá?». Este documento es la propuesta guardada; la autorización de la ola 9 queda pendiente.
+- Producto de ejemplo: `https://www.hotmart.com/product/curso-doce-pascoa/Q22545193O`
+  (producerReferenceCode `Q22545193O`).
+- Banner SSG (`__NEXT_DATA__` → `props.pageProps.bannerSeason.products`): 4 items con
+  `offer` (ej. `xmra2nr2`), `producerReferenceCode`, `productId`, `campaigns`
+  (`fake_black_november_2024`, `black_november_2024`).
+- Categorías SSG: `resultsData.requestData.results` (24 productos c/u con `offer` opaco,
+  `campaigns`, `coupons`).
+- Hosts de los 21 bundles JS: `consumer.hotmart.com`, `purchase.hotmart.com`, `api-sec-vlc`,
+  `tracking-api`, `observability`, `dsp-cdn`, `sso`.
+- UA que pasa el WAF: Firefox/126 (Chrome/124 → 403 en internal-pages).
