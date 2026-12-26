@@ -61,7 +61,13 @@ categoría SSG — `__NEXT_DATA__` → `resultsData.requestData.results` (24 pro
   executor_brief — un solo fix cubre los tres call sites). Tests: `test_wave8_relevance_gate.py` (6:
   2 RED inflexión + 4 PRESERVE/guard). GREEN 6/6; suite research **563/2** (+6).
   `Risk: item 3` (código compartido) → mitigado con suite research completa. Re-run de verificación:
-  `wave8-r2` (pendiente al cierre de T3). Route: parent. Commit: **`ea2e57f`**.
+  `wave8-r2` (19m56s, 127 KB): status completed, 79 ev, 13 commercial hotmart_categories, **4
+candidatos** — 3 Hotmart electricidad (sellability 1.0: «manual completo de electricidad
+domiciliaria», «mecanica electricidad electronica», «tecnico en reparacion de electrodomesticos»)
+  + 1 itch.io («electroscape», 0.4). Gate fix verificado end-to-end: «electricistas» matcheó
+  «electricidad». Residual honesto: precio None en todos (hotmart client-side, itch free) →
+  price_band unavailable; el eje precio sigue débil hasta tener precio de hotmart. Route: parent.
+  Commit: **`ea2e57f`** (gate) + dumps `wave8-r1/r2.json` en el commit de cierre T3.
 - **T4** (S1): Reddit on — `REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET` (app gratis usuario) + smoke del
   connector. Route: **usuario** (env) + parent (smoke). Commit: —.
 - **T5** (S1): regresión completa + 3 runs live + cierre docs. Route: parent. Commit: **PENDING**.
@@ -76,6 +82,7 @@ live que el parent ejecuta mejor en contexto.
 | T1 | `1b239ee` (amend de `9d129d2`) | 29441/115 |
 | T2 | `d119ea9` → amend `2d77aba` | 29972/116 |
 | T3 gate inflexión | `ea2e57f` | 30043/117 |
+| T3 docs + dumps live | `4849f7b` | 210 files |
 | T5 cierre | PENDING | — |
 
 ## Log
