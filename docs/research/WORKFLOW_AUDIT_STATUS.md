@@ -196,6 +196,8 @@ El Research Workflow v1 está implementado con los siguientes componentes verifi
 
 ### 5. Evaluator: "no ventas" sin verificación de datos comerciales (NUEVO - 4 dic 2026)
 
+> **Resolución (wave 4, 2026-12-26)**: RESUELTA. El evaluator computa `has_sales_data` a partir de las evidencias (`evaluator.py:292-297`) y diferencia el rationale según ese campo. Ver también §6.
+
 **Descripción**: El evaluador siempre agrega "no ventas." al rationale cuando hay evidencia (count > 0), sin verificar si las evidencias contienen datos de ventas comerciales.
 
 **Evidencia**:
@@ -213,6 +215,8 @@ El Research Workflow v1 está implementado con los siguientes componentes verifi
 ---
 
 ### 6. Worker: No existe campo has_sales_data en evidencias (NUEVO - 4 dic 2026)
+
+> **Resolución (wave 4, 2026-12-26)**: RESUELTA. `has_sales_data` existe y se computa en `evaluator.py:292-297`; el rationale del evaluador ya distingue evidencias con/sin datos de ventas comerciales.
 
 **Descripción**: No hay distinción entre evidencias con y sin datos de ventas comerciales.
 
@@ -247,6 +251,8 @@ El Research Workflow v1 está implementado con los siguientes componentes verifi
 ---
 
 ### 8. Umbral de longitud en worker.py (100 chars) - Análisis pendiente (NUEVO - 4 dic 2026)
+
+> **Resolución (wave 4, 2026-12-26)**: DECIDIDO — mantener **60** (`worker.py:334`, `len(observation) < 60`). La deriva 100→75→60 quedó sin decisión documentada en FASE_1; se consolida 60 con evidencia: los experimentos controlados del área `problems` (Ola 2, `docs/evaluations/PROBLEMS_AREA_EXPERIMENTS_2026-12-26.md`, hallazgo N2) mostraron **0 drops** por este threshold en 19 queries ES reales — el filtro no discrimina ruido en queries reales, así que bajarlo más solo dejaría entrar snippets cortos. Decisión registrada en `odd/tasks/research-wave-4.md`.
 
 **Descripción**: El worker filtra resultados con body < 100 caracteres. Se necesita determinar si esto es ruido o datos válidos.
 
