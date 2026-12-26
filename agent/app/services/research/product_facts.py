@@ -45,17 +45,31 @@ _JUNK_PATH_SEGMENTS = frozenset({
     "login", "signin", "sign-in", "signup", "log-in", "logout",
     "help", "support", "faq", "dashboard", "home", "auth", "oauth", "sso",
     "accounts", "account", "about", "blog", "category", "categories",
-    "search", "pricing",
+    "search", "pricing", "mi-cuenta", "ayuda", "reports", "perfil",
+    "settings",
 })
+
+# S2 (research-wave-7): app subdomains are never product pages regardless of
+# path shape (live r2b burned cap slots on help.*, app-vlc.*, sso.*, club.*
+# and internal-pages.* pages). Checked against the lowercased hostname.
+_JUNK_HOST_PREFIXES = (
+    "help.", "app.", "app-vlc.", "sso.", "club.", "accounts.", "account.",
+    "support.", "internal-pages.", "status.", "blog.", "careers.",
+    "developers.", "docs.", "api.",
+)
 
 
 def _is_product_url(url: str) -> bool:
     """True when the marketplace URL looks like a product page.
 
-    Rejects root/home pages (empty path), pages whose path contains a known
-    junk segment (login/help/dashboard/...), and paths with no segment of at
-    least 3 characters (bare language prefixes like /la, /es).
+    Rejects app/help subdomains, root/home pages (empty path), pages whose
+    path contains a known junk segment (login/help/dashboard/...), and paths
+    with no segment of at least 3 characters (bare language prefixes like
+    /la, /es).
     """
+    hostname = (urlparse(url).hostname or "").lower()
+    if hostname.startswith(_JUNK_HOST_PREFIXES):
+        return False
     path = (urlparse(url).path or "").strip("/")
     if not path:
         return False

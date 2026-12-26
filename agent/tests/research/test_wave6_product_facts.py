@@ -241,6 +241,41 @@ def test_response_schema_preserves_facts():
     assert dumped["facts"] == {"price": 9.9, "claims": ["a"]}
 
 
+def test_app_and_help_subdomains_not_crawled(monkeypatch):
+    """S2 (research-wave-7): live r2b crawled help.*, app-vlc.*, sso.*,
+    club.* and internal-pages.* pages and burned cap slots and fact budget
+    on help-center articles and dashboards. App subdomains are never product
+    pages regardless of path shape."""
+    from app.services.research.product_facts import _is_product_url
+
+    junk_urls = [
+        "https://help.hotmart.com/es/section/25851794870285/mi-cuenta",
+        "https://app-vlc.hotmart.com/reports",
+        "https://sso.hotmart.com/login",
+        "https://club.hotmart.com/oauth/login/",
+        "https://help.etsy.com/hc/es/articles/115015672808-C%C3%B3mo-abrir",
+        "https://internal-pages.hotmart.com/es/productos-digitales/crear-curso-online",
+    ]
+    for url in junk_urls:
+        assert _is_product_url(url) is False, url
+
+
+def test_marketplace_products_still_pass_after_host_filter(monkeypatch):
+    """PRESERVE S2: real product pages on the same marketplaces must keep
+    passing (hotmart marketplace path, gumroad creator page, etsy listing,
+    itch.io game page, www.etsy.com)."""
+    from app.services.research.product_facts import _is_product_url
+
+    product_urls = [
+        "https://hotmart.com/es/marketplace/productos/cotiza-tu-trabajo-electrico",
+        "https://enigmavfx.gumroad.com/l/vfxblueprint",
+        "https://www.etsy.com/listing/1234567890/plantilla-notion",
+        "https://maiastudios.itch.io/eletricista-animated-free",
+    ]
+    for url in product_urls:
+        assert _is_product_url(url) is True, url
+
+
 def test_fetch_none_leaves_item_untouched(monkeypatch):
     _wire(monkeypatch, fetch_result=None)
     item = _marketplace_item()
