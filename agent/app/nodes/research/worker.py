@@ -17,10 +17,6 @@ from app.services.research.connectors import (
     WikipediaPageviewsProvider,
     get_reddit_provider,
 )
-try:
-    from app.services.research.hotmart_mock import HotmartMockConnector
-except ImportError:
-    pass  # Conector no disponible, continuar sin él
 
 
 # Resuelto en el primer uso, no al importar: main.py carga agent/.env despues de
@@ -295,28 +291,6 @@ async def research_worker(state: ResearchState) -> dict:
         error_msg = str(exc)[:200]
         errors.append(error_msg)
         results = []  # No buscar más resultados si el proveedor falló
-
-    # INTEGRACION CONECTOR COMERCIAL (HOTMART MOCK)
-    if state.get("use_commercial_connectors", False):
-        market = state.get("market") or task.get("market")
-        if not market:
-            raise ValueError("HotMart connector requires 'market' field in state")
-        else:
-            from app.services.research.connector_registry import ConnectorRegistry
-            
-            connector_cls = ConnectorRegistry.get_connector_class("hotmart_mock")
-            instance = connector_cls(config={"source_name": "hotmart_mock"})
-            
-            niche = state.get("target_segment") or None
-            
-            hotmart_results = await instance.discover_products(
-                market=market,
-                niche=niche,
-                queries=task["queries"],
-                max_results=min(state.get("max_results_per_query", 5), 10)
-            )
-            
-            evidence.extend(hotmart_results)
 
     language = state.get("language") or "es"
 
