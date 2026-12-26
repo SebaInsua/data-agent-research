@@ -9,9 +9,13 @@ from app.services.research.connectors.base import (
     make_evidence,
     utc_now_iso,
 )
+from app.services.research.connectors.etsy import EtsyConnector
 from app.services.research.connectors.gumroad import GumroadProvider
+from app.services.research.connectors.hotmart import HotmartConnector
 from app.services.research.connectors.hn_algolia import HnAlgoliaProvider
+from app.services.research.connectors.itchio import ItchioConnector
 from app.services.research.connectors.page_enrichment import PageEnrichmentProvider
+from app.services.research.connectors.payhip import PayhipConnector
 from app.services.research.connectors.reddit import RedditProvider, get_reddit_provider
 from app.services.research.connectors.trends import (
     TrendsProvider,

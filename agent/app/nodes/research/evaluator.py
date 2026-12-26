@@ -3,8 +3,10 @@ import unicodedata
 
 from app.graph.research.state import ResearchState
 from app.nodes.research.candidate_scoring import (
+    candidate_is_relevant,
     demand_signals,
     rank_candidates,
+    relevance_terms,
     saturation,
 )
 
@@ -359,6 +361,19 @@ def evaluate_opportunity(state: ResearchState) -> dict:
     # Sellability scoring (B3) and saturation metric (B4): additive wiring.
     # The three area scores above are untouched.
     candidates = rank_candidates(evidence)
+    # Wave 6 T3 (research-wave-6 S2): relevance gate on the market_validation
+    # path — the niche path already filters in report.py and executor_brief.py
+    # already filters its pick; without this, unrelated marketplace titles
+    # ("VFX Blueprint" in a Notion-templates market) rank unfiltered. Empty
+    # terms keep every candidate (candidate_is_relevant), so runs without
+    # market/segment/objective text stay backward compatible.
+    _gate_terms = relevance_terms(
+        state.get("market"), state.get("target_segment"), state.get("objective")
+    )
+    candidates = [
+        candidate for candidate in candidates
+        if candidate_is_relevant(candidate, _gate_terms)
+    ]
     # B6b (additive): re-weight from prior review decisions; absent decisions
     # leave candidates exactly as ranked (backward compatible).
     candidates, penalized_markets = _apply_prior_decision_penalties(

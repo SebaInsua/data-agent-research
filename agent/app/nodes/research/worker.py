@@ -10,13 +10,18 @@ from app.services.research.url_dedup import normalized_url_key
 from app.services.research.search_provider import ProviderError, get_search_provider
 from app.services.research.trailsearch_adapter import TrailSearchProviderError
 from app.services.research.connectors import (
+    EtsyConnector,
     GumroadProvider,
     HnAlgoliaProvider,
+    HotmartConnector,
+    ItchioConnector,
     PageEnrichmentProvider,
+    PayhipConnector,
     TrendsProvider,
     WikipediaPageviewsProvider,
     get_reddit_provider,
 )
+from app.services.research.product_facts import enrich_product_facts
 
 
 # Resuelto en el primer uso, no al importar: main.py carga agent/.env despues de
@@ -206,6 +211,14 @@ def _connector_providers():
         GumroadProvider(),
         HnAlgoliaProvider(),
         get_reddit_provider(),  # disabled (empty) unless REDDIT_* creds are set
+        # Wave 6 T4 (research-wave-6 S2): marketplace connectors. Hotmart/Etsy
+        # are URL-seeded through SearXNG (no keyword search / captcha walls);
+        # Payhip falls back to URL-seeding (discover 403); itch.io is
+        # search-scrapeable. Plain classes, no credentials.
+        HotmartConnector(),
+        EtsyConnector(),
+        PayhipConnector(),
+        ItchioConnector(),
     )
 
 
@@ -402,6 +415,11 @@ async def research_worker(state: ResearchState) -> dict:
             if key and key not in existing_keys:
                 evidence.append(item)
                 existing_keys.add(key)
+
+    # Wave 6 T3 (research-wave-6 S1): crawl marketplace product pages already
+    # in the evidence and attach LLM-extracted facts (price/rating/sales).
+    # Both flags default off, so the no-Strata regression stays untouched.
+    enrich_product_facts(evidence, market=state.get("market"))
 
     # Return evidence with consistent filtering (same threshold as above)
     return {"evidence": list(evidence),
