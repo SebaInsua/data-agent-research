@@ -15,4 +15,8 @@ beautifulsoup4
 # (method_whitelist -> allowed_methods) lives in-code at
 # app/services/research/connectors/trends.py.
 pytrends
+# Deep-scraping full-text extraction (research-wave-6 T1): trafilatura.extract
+# over fetched page HTML, with a requests+BeautifulSoup fallback in
+# app/services/research/page_content.py.
+trafilatura
 pytest-asyncio
