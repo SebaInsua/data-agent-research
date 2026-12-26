@@ -28,12 +28,12 @@ verificación live final.
 ## Tasks
 
 - **T1** (S1): hilo fresco por ejecución legacy `/research/run`. Route: parent. Commit: —
-- **T2** (S2): junk por subdominio/app + segmentos en español. Route: parent. Commit: **PENDING**.
+- **T2** (S2): junk por subdominio/app + segmentos en español. Route: parent. Commit: **`b1819b8`**.
   `_JUNK_HOST_PREFIXES` (help., app., app-vlc., sso., club., accounts., support., internal-pages.,
   status., blog., careers., developers., docs., api.) + segmentos es (`mi-cuenta`, `ayuda`, `reports`,
   `perfil`, `settings`). PRESERVE: marketplace/products gumroad/etsy listing/itch.io siguen pasando.
   25 tests en test_wave6_product_facts; suite 522/2.
-- **T3** (S3): facts numéricos: JSON-LD/meta price + metadata del conector gumroad. Route: parent. Commit: **PENDING**.
+- **T3** (S3): facts numéricos: JSON-LD/meta price + metadata del conector gumroad. Route: parent. Commit: **`419881a`**.
   Probe live: gumroad renderiza `product:price:amount`/`currency` server-side en meta tags (79.0 USD en
   enigmavfx) + JSON-LD Product; el conector gumroad ya trae `commercial.price`/`product.rating_average`
   del data-page. Fix: `page_content.extract_meta_facts(html)` (regex meta tags, nunca raise) + cache por
@@ -45,7 +45,7 @@ verificación live final.
   devuelven cero y la ladder cae al siguiente), luego `site:<domain>` amplio, luego dominio plano.
   4 tests pre-existentes actualizados (pinneaban la ladder vieja — contrato legítimamente cambiado por S4).
   25 tests en test_wave6_marketplace_connectors.
-- **T5** (S5): User-Agent de navegador en fetches + best-effort 403. Route: parent. Commit: **PENDING**.
+- **T5** (S5): User-Agent de navegador en fetches + best-effort 403. Route: parent. Commit: **`1e4c11f`**.
   Probe live: `internal-pages.hotmart.com` → 403 con Chrome/124 pero **200 (497 KB) con Firefox/126** (WAF con
   fingerprint de UA); `payhip.com/marketplace` → 403 con ambos (muro Cloudflare, residual honesto); help/app-vlc
   → 200 pero ya los filtra T2. Fix: `FALLBACK_USER_AGENT` + un retry con UA alternativo en 403 dentro de
@@ -61,3 +61,16 @@ writer y necesita probes live del HTML de Gumroad que el parent ejecuta mejor en
 - **L1** (user, verbatim): «Okey vamos con la ola 7 entonces» — autorización de la ola sobre los
   residuals R1–R5 reportados en el cierre de la ola 6 (commits bb7f47f/65c08c3/cb03874/da58383;
   regresión 743/35; live r1 16 facts gumroad, r2b 8 facts itch.io con price 2.0 server-side).
+
+## Commits de la ola
+
+| Task | Commit | Slice boundary |
+|---|---|---|
+| T1 | `ef2030c` | 28726/108 |
+| T2 | `b1819b8` | 28823/109 |
+| T3 | `419881a` | 29034/110 |
+| T4 | `90dc9b8` | 29084/111 |
+| T5 | `1e4c11f` | 29167/112 |
+
+Slice boundary registrado: la rama supera las ~400 líneas de slice desde ola 5-live (25579/99 →
+29167/112); la forma de entrega se decide al publicar (rama completa vs PRs encadenados).
