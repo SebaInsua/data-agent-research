@@ -218,6 +218,29 @@ def test_connector_evidence_type_crawled(monkeypatch):
     assert calls == ["https://gumroad.com/l/notion-plantilla"]
 
 
+def test_response_schema_preserves_facts():
+    """Wave 6 T6: /research/run serializes through response_model=
+    ResearchResponse -> ResearchReport -> ResearchEvidence. Without a facts
+    field on the schema model, every extracted fact was attached at runtime
+    and stripped at the HTTP boundary (live diagnosis: 0 facts in four
+    rounds while a direct in-process enrich attached ten)."""
+    from datetime import datetime, timezone
+
+    from app.schemas.research import ResearchEvidence
+
+    item = ResearchEvidence(
+        area="demand",
+        source="gumroad:discover",
+        url="https://gumroad.com/l/x",
+        title="T",
+        observation="O",
+        collected_at=datetime.now(timezone.utc),
+        facts={"price": 9.9, "claims": ["a"]},
+    )
+    dumped = item.model_dump()
+    assert dumped["facts"] == {"price": 9.9, "claims": ["a"]}
+
+
 def test_fetch_none_leaves_item_untouched(monkeypatch):
     _wire(monkeypatch, fetch_result=None)
     item = _marketplace_item()

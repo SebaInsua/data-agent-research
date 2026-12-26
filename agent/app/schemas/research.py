@@ -60,6 +60,13 @@ class ResearchEvidence(BaseModel):
     evidence_type: str | None = None  # Duplicado intencional para compatibilidad - el primero tiene prioridad
     relevance_score: float | None = None
 
+    # S1 (research-wave-6): hechos estructurados extraídos por LLM del crawl
+    # de la página de producto (price/rating/sales_count/title/pain_points/
+    # claims). Sin este campo, response_model=ResearchResponse los strippeaba
+    # en el borde HTTP aunque el worker los hubiera adjuntado.
+    facts: dict[str, Any] | None = Field(
+        default=None, description="Hechos estructurados del crawl (wave 6)")
+
 
 
 class ResearchScore(BaseModel):
