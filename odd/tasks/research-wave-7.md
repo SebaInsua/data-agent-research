@@ -40,8 +40,17 @@ verificación live final.
   URL (`meta_facts_for`); backfill merge-only-when-None en `enrich_product_facts` (meta → conector →
   facts); PRESERVE: valor LLM gana, sin numéricos → sin facts, merge a bucket intacto. 50 tests en los
   dos archivos wave 6; suite 532/2.
-- **T4** (S4): seeds de producto por patrón de path (hotmart `/marketplace/productos/`, etsy `/listing/`). Route: parent. Commit: —
-- **T5** (S5): User-Agent de navegador en fetches + best-effort 403. Route: parent. Commit: —
+- **T4** (S4): seeds de producto por patrón de path (hotmart `/marketplace/productos/`, etsy `/listing/`). Route: parent. Commit: **`90dc9b8`**.
+  Ladder de 3 pasos: seed por patrón de path primero (los engines sin soporte de path en `site:`
+  devuelven cero y la ladder cae al siguiente), luego `site:<domain>` amplio, luego dominio plano.
+  4 tests pre-existentes actualizados (pinneaban la ladder vieja — contrato legítimamente cambiado por S4).
+  25 tests en test_wave6_marketplace_connectors.
+- **T5** (S5): User-Agent de navegador en fetches + best-effort 403. Route: parent. Commit: **PENDING**.
+  Probe live: `internal-pages.hotmart.com` → 403 con Chrome/124 pero **200 (497 KB) con Firefox/126** (WAF con
+  fingerprint de UA); `payhip.com/marketplace` → 403 con ambos (muro Cloudflare, residual honesto); help/app-vlc
+  → 200 pero ya los filtra T2. Fix: `FALLBACK_USER_AGENT` + un retry con UA alternativo en 403 dentro de
+  `fetch_page_text` (nunca raise; segundo fallo → None); PRESERVE: 404 no reintenta. El conector payhip ya
+  mandaba UA. 23 tests en test_wave6_page_content; suite 538/2.
 - **T6** (S6): live + regresión + cierre. Route: parent. Commit: —
 
 Routing: todo parent (inline). Cada fix es chico-medio; T3 es el único que se acerca al peso de un

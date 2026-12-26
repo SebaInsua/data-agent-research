@@ -28,6 +28,12 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
+# Wave 7 T5: some WAFs fingerprint the exact browser UA (live probe 2026:
+# internal-pages.hotmart.com → 403 for Chrome/124, 200 for Firefox/126).
+FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:126.0) "
+    "Gecko/20100101 Firefox/126.0"
+)
 DEFAULT_TIMEOUT = 15
 DEFAULT_MAX_CHARS = 12000
 
@@ -156,6 +162,25 @@ def fetch_page_text(
         )
         return None
     status_code = getattr(response, "status_code", None)
+    # Wave 7 T5: one best-effort retry with the fallback UA on 403 (never
+    # raised; a second failure or error is still None).
+    if status_code == 403:
+        try:
+            response = _http_get(
+                url,
+                headers={
+                    "User-Agent": FALLBACK_USER_AGENT,
+                    "Accept": "text/html",
+                },
+                timeout=timeout,
+            )
+        except Exception as exc:
+            _LOGGER.warning(
+                "page_content: 403 retry %s failed (%s: %s)",
+                url, type(exc).__name__, exc,
+            )
+            return None
+        status_code = getattr(response, "status_code", None)
     if status_code != 200:
         _LOGGER.warning("page_content: fetch %s -> HTTP %s", url, status_code)
         return None

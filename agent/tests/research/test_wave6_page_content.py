@@ -288,3 +288,52 @@ def test_fetch_populates_meta_facts_cache(monkeypatch):
     page_content.fetch_page_text(url)
     assert page_content.meta_facts_for(url) == {
         "price": 79.0, "currency": "USD"}
+
+
+# --- Wave 7 T5 (research-wave-7, S5): best-effort 403 UA retry ---------------
+# Probe live 2026: internal-pages.hotmart.com returns 403 to Chrome/124 but
+# 200 (497 KB) to Firefox/126; some WAFs fingerprint the exact UA. One retry
+# with a fallback UA; payhip.com/marketplace stays 403 for both (honest
+# residual). Sacred: the retry never raises and still returns None on failure.
+
+
+def _status_get(*statuses):
+    """Seam returning one response per call, cycling through statuses."""
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None):
+        calls.append((url, headers or {}))
+        status = statuses[min(len(calls) - 1, len(statuses) - 1)]
+        if status == 200:
+            return SimpleNamespace(status_code=200, text=META_HTML)
+        return SimpleNamespace(status_code=status, text="forbidden")
+
+    return fake_get, calls
+
+
+def test_403_retries_with_fallback_user_agent(monkeypatch):
+    fake_get, calls = _status_get(403, 200)
+    monkeypatch.setattr(page_content, "_http_get", fake_get)
+    url = "https://example.com/ua-retry-hit"
+    result = page_content.fetch_page_text(url)
+    assert result is not None
+    assert len(calls) == 2
+    assert calls[0][1]["User-Agent"] == page_content.USER_AGENT
+    assert calls[1][1]["User-Agent"] == page_content.FALLBACK_USER_AGENT
+
+
+def test_403_both_user_agents_fail_returns_none(monkeypatch):
+    fake_get, calls = _status_get(403, 403)
+    monkeypatch.setattr(page_content, "_http_get", fake_get)
+    assert page_content.fetch_page_text(
+        "https://example.com/ua-retry-miss") is None
+    assert len(calls) == 2
+
+
+def test_non_403_error_does_not_retry(monkeypatch):
+    # PRESERVE: a 404 is final — no second fetch.
+    fake_get, calls = _status_get(404)
+    monkeypatch.setattr(page_content, "_http_get", fake_get)
+    assert page_content.fetch_page_text(
+        "https://example.com/ua-retry-404") is None
+    assert len(calls) == 1
