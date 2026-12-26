@@ -71,6 +71,24 @@ domiciliaria», «mecanica electricidad electronica», «tecnico en reparacion d
 - **T4** (S1): Reddit on — `REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET` (app gratis usuario) + smoke del
   connector. Route: **usuario** (env) + parent (smoke). Commit: —.
 - **T5** (S1): regresión completa + 3 runs live + cierre docs. Route: parent. Commit: **PENDING**.
+  - Regresión completa (job-37): **787 passed / 35 skipped, exit 0, 4m23s** (762 fin ola 7 + 25 ola 8:
+    T1 9 + T2 10 + gate T3 6).
+  - T4 (Reddit): **residual user-side** — «Max clients have been reached» con 0 apps creadas
+    (restricción de cuenta nueva/karma de Reddit, no del proyecto; intentos: old.reddit.com/prefs/apps,
+    cuenta más antigua). Connector cableado desde ola 3; solo falta el env cuando se pueda crear la app.
+  - 3 rondas live T5 (job-38, 47m20s): payloads reconstruidos desde los dumps wave7 (plantillas
+    notion / sin geo · hojas de calculo MX · meal prep España) → `wave8-t5-r{1,2,3}.json`, cooldown
+    30s. Reddit off (T4 pospuesto). **Resultados: candidatos > 0 en las 3** (wave 7: 5/0/0 →
+    wave 8: **21/4/2**):
+    - r1 notion: 131 ev, 30 hm_cat, 21 candidatos con precio (gumroad 0.99–19 usd, sell 7.8),
+      band **real** usd sample 30 {0.0, 10.0, 79.0}.
+    - r2 electricistas MX: 106 ev, 30 hm_cat, 4 candidatos (3 hotmart electricidad sell 5.0 +
+      1 itch), band **real** MXN 149 sample 1.
+    - r3 meal prep ES: 101 ev, 30 hm_cat, 2 candidatos (payhip €8.99 + hotmart donas),
+      band **derived** €8.99 sample 1.
+    - `hotmart_categories` = 30 items en las 3 rondas (MAX_PRODUCTS cap); commercial 30/run.
+    Residual honesto de ola 8: precio de hotmart client-side → candidatos hotmart sin precio;
+    band r3 sample 1 (derived). Route: parent.
 
 Routing: todo parent (inline). T1 es un fix acotado en `candidate_scoring.py`; T2–T3 necesitan probes/runs
 live que el parent ejecuta mejor en contexto.
@@ -82,8 +100,17 @@ live que el parent ejecuta mejor en contexto.
 | T1 | `1b239ee` (amend de `9d129d2`) | 29441/115 |
 | T2 | `d119ea9` → amend `2d77aba` | 29972/116 |
 | T3 gate inflexión | `ea2e57f` | 30043/117 |
-| T3 docs + dumps live | `4849f7b` | 210 files |
-| T5 cierre | PENDING | — |
+| T3 docs + dumps live | `3e4d66e` | 30064/119 |
+| T5 cierre (dumps + docs) | `e1abd15` | 29564/120 |
+
+## Cierre
+
+**Ola 8 CERRADA** — «de hechos a decisión de venta»: T1 candidatos desde facts (`1b239ee`),
+T2 conector hotmart_categories (`2d77aba`), T3 verificación ES end-to-end + gate inflexión
+(`ea2e57f`, `3e4d66e`), T4 residual user-side (Reddit app creation bloqueado por cuenta/IP),
+T5 regresión 787/35 + 3 runs live con candidatos > 0 en los 3 mercados. Eje de la ola:
+el sistema pasó de evidencia a decisión — 0 candidatos en 2 de 3 mercados (ola 7) → 21/4/2 (ola 8).
+Residuals: precio hotmart client-side (None honesto), band r3 sample 1, Reddit off.
 
 ## Log
 
