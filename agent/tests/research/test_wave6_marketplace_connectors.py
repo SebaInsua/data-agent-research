@@ -52,19 +52,20 @@ def test_hotmart_query_is_site_scoped_with_segment_first():
     queries = HotmartConnector.build_queries(
         market="Emprendedores digitales", target_segment="repostería / panaderos"
     )
-    assert queries[0] == "site:hotmart.com repostería"
-    assert queries[1] == "hotmart.com repostería"  # plain fallback (site: broke in live probe)
+    assert queries[0] == "site:hotmart.com/es/marketplace/productos/ repostería"
+    assert queries[1] == "site:hotmart.com repostería"
+    assert queries[2] == "hotmart.com repostería"  # plain fallback (site: broke in live probe)
 
 
 def test_hotmart_query_falls_back_to_market():
     queries = HotmartConnector.build_queries(market="gaming", target_segment=None)
-    assert queries[0] == "site:hotmart.com gaming"
+    assert queries[0] == "site:hotmart.com/es/marketplace/productos/ gaming"
 
 
 def test_etsy_and_payhip_queries_are_site_scoped():
     assert EtsyConnector.build_queries(
         market=None, target_segment="planner digital"
-    )[0] == "site:etsy.com planner digital"
+    )[0] == "site:etsy.com/listing/ planner digital"
     assert PayhipConnector.build_queries(
         market=None, target_segment="notion templates"
     )[0] == "site:payhip.com notion templates"
@@ -130,7 +131,11 @@ def test_hotmart_retries_with_plain_query_when_site_returns_nothing(monkeypatch)
 
     monkeypatch.setattr(HotmartConnector, "_search_searxng", fake_search)
     result = HotmartConnector().collect("demand", target_segment="repostería")
-    assert captured == ["site:hotmart.com repostería", "hotmart.com repostería"]
+    assert captured == [
+        "site:hotmart.com/es/marketplace/productos/ repostería",
+        "site:hotmart.com repostería",
+        "hotmart.com repostería",
+    ]
     assert len(result) == 1
     assert result[0]["data_mode"] is None
 
@@ -355,3 +360,35 @@ def test_marketplace_extraction_recovers_new_domains():
     assert MARKETPLACE_DOMAINS["gumroad.com"] == "Gumroad"
     assert extract_commercial_info(
         "", "https://datadesignstudio.gumroad.com/l/x")["marketplace"] == "Gumroad"
+
+# --- Wave 7 T4 (research-wave-7, S4): product-path seed queries --------------
+# Residual R4: the `site:hotmart.com <terms>` ladder returned marketing and
+# help pages instead of marketplace products. A path-pattern seed
+# (site:hotmart.com/es/marketplace/productos/, site:etsy.com/listing/) gives
+# SearXNG the product URL shape directly; engines without path support return
+# zero and the ladder falls through.
+
+
+def test_hotmart_ladder_leads_with_product_path_seed():
+    queries = HotmartConnector.build_queries(
+        market="hojas de calculo y facturas", target_segment="electricistas")
+    assert queries, "ladder vacía"
+    assert queries[0].startswith("site:hotmart.com/es/marketplace/productos/")
+    # PRESERVE: broad site: form and plain-domain fallback still present.
+    assert any(q.startswith("site:hotmart.com ") for q in queries)
+    assert any(q.startswith("hotmart.com ") for q in queries)
+
+
+def test_etsy_ladder_leads_with_listing_seed():
+    queries = EtsyConnector.build_queries(
+        market="plantillas de facturas", target_segment="plomeros")
+    assert queries, "ladder vacía"
+    assert queries[0].startswith("site:etsy.com/listing/")
+    # PRESERVE: broad site: form and plain-domain fallback still present.
+    assert any(q.startswith("site:etsy.com ") for q in queries)
+    assert any(q.startswith("etsy.com ") for q in queries)
+
+
+def test_marketplace_connectors_ladder_empty_without_terms():
+    assert HotmartConnector.build_queries(market="", target_segment="") == []
+    assert EtsyConnector.build_queries(market="", target_segment="") == []

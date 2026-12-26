@@ -92,16 +92,21 @@ class HotmartConnector(EvidenceProvider):
 
     @classmethod
     def build_queries(cls, market=None, target_segment=None, geography=None):
-        """Query ladder: site: form first, plain-domain fallback second.
+        """Query ladder: product-path seed, site: form, plain-domain fallback.
 
-        The plain fallback exists because the ``site:`` operator returned
-        off-domain junk with the current SearXNG engine configuration (live
-        probe, 2026), while plain ``<domain> <terms>`` returned in-domain URLs.
+        Wave 7 T4 (residual R4): the plain/broad queries returned marketing
+        and help pages; the path-pattern seed gives SearXNG the marketplace
+        product URL shape directly (engines without path support return zero
+        and the ladder falls through).
         """
         terms = cls._search_terms(market, target_segment)
         if not terms:
             return []
-        return [f"site:{cls.domain} {terms}", f"{cls.domain} {terms}"]
+        return [
+            f"site:{cls.domain}/es/marketplace/productos/ {terms}",
+            f"site:{cls.domain} {terms}",
+            f"{cls.domain} {terms}",
+        ]
 
     def _collect(self, area, market=None, target_segment=None,
                  geography=None, language=None, evidence=None) -> list:

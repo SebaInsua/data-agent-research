@@ -73,12 +73,20 @@ class EtsyConnector(EvidenceProvider):
 
     @classmethod
     def build_queries(cls, market=None, target_segment=None, geography=None):
-        """Query ladder: site: form first, plain-domain fallback second
-        (site: returned off-domain junk in the 2026 live probe)."""
+        """Query ladder: listing-path seed, site: form, plain fallback.
+
+        Wave 7 T4 (residual R4): ``site:etsy.com/listing/`` gives SearXNG the
+        product URL shape directly (listing pages); the broad and plain forms
+        remain as fallthrough.
+        """
         terms = cls._search_terms(market, target_segment)
         if not terms:
             return []
-        return [f"site:{cls.domain} {terms}", f"{cls.domain} {terms}"]
+        return [
+            f"site:{cls.domain}/listing/ {terms}",
+            f"site:{cls.domain} {terms}",
+            f"{cls.domain} {terms}",
+        ]
 
     def _collect(self, area, market=None, target_segment=None,
                  geography=None, language=None, evidence=None) -> list:
