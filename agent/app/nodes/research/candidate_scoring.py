@@ -67,8 +67,29 @@ UNKNOWN_PRICE_MARGIN = 0.5
 # lowercase marketplace name; lookup is case-insensitive. Marketplaces not
 # listed here have unknown fees: economics marks them "unavailable" and the
 # degraded margin contributes 0.0 — nothing is fabricated.
+# Wave 2 T1 (S1): multi-marketplace expansion — sellability no longer collapses
+# to 0.0 outside Gumroad. Each entry carries its public fee structure and
+# provenance; the {rate, fixed} shape and economics() semantics are unchanged
+# (net = price * (1 - rate) - fixed), and unknown-marketplace fallback
+# semantics are untouched.
 PLATFORM_FEES = {
+    # Gumroad: 10% flat fee, no per-sale fixed fee. Public rates, 2026-12.
     "gumroad": {"rate": 0.10, "fixed": 0.0},
+    # Etsy: 6.5% transaction fee + ~3% payment processing (rate 0.095) +
+    # $0.20 listing fee + $0.25 currency-conversion/collection fee
+    # (fixed 0.45). Effective ~9.5% proportional plus the fixed component
+    # (~11.75% at $20, ~9.5% at higher prices). Public rates, 2026-12.
+    "etsy": {"rate": 0.095, "fixed": 0.45},
+    # Hotmart: ~9.9% standard fee. The fixed per-sale fee varies by price/plan
+    # and is approximated by the rate alone here (no fixed component). Public
+    # rates, 2026-12.
+    "hotmart": {"rate": 0.099, "fixed": 0.0},
+    # Kiwify: ~9.99% standard-plan fee. The fixed per-sale fee varies by plan
+    # and is approximated by the rate alone here. Public rates, 2026-12.
+    "kiwify": {"rate": 0.0999, "fixed": 0.0},
+    # Payhip: 5% free-plan fee (Plus plan 2%, Pro plan 0%); the conservative
+    # free-plan rate is used. No per-sale fixed fee. Public rates, 2026-12.
+    "payhip": {"rate": 0.05, "fixed": 0.0},
 }
 
 # Feasibility (R3 / S1): deterministic buildability scoring over measurable

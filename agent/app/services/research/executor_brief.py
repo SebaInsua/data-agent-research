@@ -6,7 +6,10 @@ implements the digital product. Two kinds of fields, kept strictly apart:
 - **Measured** (``price_band``, ``competition``, ``demand_signals``): derived
   only from real collected evidence (e.g. the Gumroad connector). Each carries
   a ``provenance`` marker (``real`` / ``derived`` / ``unavailable``) and never
-  invents numbers.
+  invents numbers. Wave 2 T2 (S2): ``demand_signals`` provenance is honest per
+  signal kind — snippet-based observations without measured numbers are
+  ``derived``; only signals carrying measured numbers (Gumroad ratings) are
+  ``real``, following the candidate_scoring honesty rule.
 - **Advisory** (``differentiation``, ``mvp_scope``, ``success_criteria``):
   recommendations derived from the measured data, explicitly marked as such so
   they are never mistaken for measured data.
@@ -136,22 +139,34 @@ def _build_competition(evidence, candidates):
 
 
 def _build_demand_signals(evidence):
+    """Demand signals from evidence, with measured-number awareness.
+
+    Wave 2 T2 (S2): snippet-based `demand_signal` observations carry no
+    measured numbers and are derived, never "real". Gumroad rating signals
+    carry measured numbers (rating_average / rating_count). Returns
+    (signals, has_measured_numbers) so the brief's provenance marker stays
+    honest (candidate_scoring honesty rule, S5).
+    """
     signals = []
+    has_measured_numbers = False
     for item in evidence:
         source_type = item.get("source_type")
         if source_type == "demand_signal":
             observation = (item.get("observation") or "").strip()
             if observation:
+                # Snippet-based signal: no measured numbers -> derived.
                 signals.append(observation)
         elif source_type == "gumroad":
             product = (item.get("source_metadata") or {}).get("product") or {}
             average = product.get("rating_average")
             if average is not None:
+                # Measured number observed -> genuine "real" signal.
+                has_measured_numbers = True
                 signals.append(
                     f"Gumroad '{product.get('name')}': "
                     f"rating {average}/5 ({product.get('rating_count')} reviews)"
                 )
-    return signals
+    return signals, has_measured_numbers
 
 
 # ---------------------------------------------------------------------------
@@ -255,8 +270,19 @@ def build_executor_brief(report, niche_ranking=None) -> dict:
 
     price_band = _build_price_band(evidence, candidates)
     competition = _build_competition(evidence, candidates)
-    demand_signals = _build_demand_signals(evidence)
+    demand_signals, demand_signals_measured = _build_demand_signals(evidence)
     audience_channel = _build_audience_channel(evidence)
+
+    # Wave 2 T2 (S2): honest provenance for the demand signals — "real" only
+    # when measured numbers exist (candidate_scoring.demand_signals() same
+    # convention: observed numbers drive "real"); snippet-based lists are
+    # "derived"; empty stays "unavailable".
+    if demand_signals_measured:
+        demand_signals_provenance = "real"
+    elif demand_signals:
+        demand_signals_provenance = "derived"
+    else:
+        demand_signals_provenance = "unavailable"
 
     rank1 = None
     if niche_ranking:
@@ -317,7 +343,7 @@ def build_executor_brief(report, niche_ranking=None) -> dict:
             "measured": {
                 "price_band": price_band["provenance"],
                 "competition": competition["provenance"],
-                "demand_signals": "real" if demand_signals else "unavailable",
+                "demand_signals": demand_signals_provenance,
             },
             "advisory_note": (
                 "Los campos 'differentiation', 'mvp_scope', 'success_criteria' y "
@@ -364,7 +390,10 @@ def render_brief_markdown(brief) -> str:
         lines.append("**Competencia:** no medida.")
 
     if brief.get("demand_signals"):
-        lines.append("**Señales de demanda:**")
+        signals_provenance = (
+            (brief.get("provenance") or {}).get("measured", {})
+        ).get("demand_signals")
+        lines.append(f"**Señales de demanda ({signals_provenance}):**")
         for signal in brief["demand_signals"]:
             lines.append(f"- {signal}")
 
