@@ -1,15 +1,22 @@
-"""Google Trends connector (T1 / S1, S3, S4).
+"""Google Trends connector (T1 / S1, S3, S4; wave-3 T1).
 
 pytrends 4.9.2 passes the removed urllib3 1.x kwarg ``method_whitelist`` to
 ``urllib3.util.retry.Retry``; under urllib3 2.x that raises TypeError before
 any request is made. ``install_urllib3_retry_compat`` translates the kwarg to
 ``allowed_methods`` so pytrends can run.
 
+Wave-3 T1 (S1/D7): the research geography is mapped to a deterministic
+ISO-3166 alpha-2 code via ``GEOGRAPHY_ISO2`` / ``resolve_geo_code`` and sent
+as pytrends' ``geo`` parameter, so interest is local, not worldwide. An
+unknown geography keeps ``geo=""`` (worldwide fallback) — never fabricated.
+
 Everything is wrapped in try/except: missing pytrends (ImportError), Google
 HTTP errors (currently HTTP 400 in this environment) and empty payloads all
 degrade to a provenance-marked note. Real interest numbers only when
 actually returned.
 """
+import unicodedata
+
 from app.services.research.connectors.base import EvidenceProvider, make_evidence
 
 TRENDS_EXPLORE_URL = "https://trends.google.com/trends/explore"
@@ -18,6 +25,146 @@ MAX_POINTS_KEPT = 12
 MAX_RELATED_KEPT = 5
 
 _COMPAT_INSTALLED = False
+
+# Deterministic geography-name -> ISO-3166 alpha-2 map (wave-3 T1 / S1).
+# Keys are stored accent-free and lowercase; lookup normalizes the input the
+# same way, so "México", "mexico" and "MEXICO" all resolve. Spanish and
+# English variants of common names are both mapped; anything unmapped keeps
+# the worldwide fallback (``geo=""``) instead of being guessed.
+GEOGRAPHY_ISO2 = {
+    # Latin America (the product's core region)
+    "argentina": "AR",
+    "bolivia": "BO",
+    "brasil": "BR",
+    "brazil": "BR",
+    "chile": "CL",
+    "colombia": "CO",
+    "costa rica": "CR",
+    "cuba": "CU",
+    "ecuador": "EC",
+    "el salvador": "SV",
+    "estados unidos": "US",
+    "guatemala": "GT",
+    "honduras": "HN",
+    "mexico": "MX",
+    "nicaragua": "NI",
+    "panama": "PA",
+    "paraguay": "PY",
+    "peru": "PE",
+    "puerto rico": "PR",
+    "republica dominicana": "DO",
+    "dominican republic": "DO",
+    "uruguay": "UY",
+    "venezuela": "VE",
+    # Iberia / Europe
+    "espana": "ES",
+    "spain": "ES",
+    "portugal": "PT",
+    "francia": "FR",
+    "france": "FR",
+    "alemania": "DE",
+    "germany": "DE",
+    "italia": "IT",
+    "italy": "IT",
+    "reino unido": "GB",
+    "united kingdom": "GB",
+    "uk": "GB",
+    "paises bajos": "NL",
+    "netherlands": "NL",
+    "belgica": "BE",
+    "belgium": "BE",
+    "suiza": "CH",
+    "switzerland": "CH",
+    "austria": "AT",
+    "polonia": "PL",
+    "poland": "PL",
+    "rusia": "RU",
+    "russia": "RU",
+    "ucrania": "UA",
+    "ukraine": "UA",
+    "turquia": "TR",
+    "turkey": "TR",
+    "grecia": "GR",
+    "greece": "GR",
+    "suecia": "SE",
+    "sweden": "SE",
+    "noruega": "NO",
+    "norway": "NO",
+    "dinamarca": "DK",
+    "denmark": "DK",
+    "finlandia": "FI",
+    "finland": "FI",
+    "irlanda": "IE",
+    "ireland": "IE",
+    "hungria": "HU",
+    "hungary": "HU",
+    "republica checa": "CZ",
+    "czech republic": "CZ",
+    "czechia": "CZ",
+    # Americas (non-Latin) / global
+    "usa": "US",
+    "us": "US",
+    "united states": "US",
+    "eeuu": "US",
+    "canada": "CA",
+    "sudafrica": "ZA",
+    "south africa": "ZA",
+    # Asia / Oceania / Middle East
+    "china": "CN",
+    "india": "IN",
+    "japon": "JP",
+    "japan": "JP",
+    "corea del sur": "KR",
+    "south korea": "KR",
+    "korea": "KR",
+    "indonesia": "ID",
+    "malasia": "MY",
+    "malaysia": "MY",
+    "filipinas": "PH",
+    "philippines": "PH",
+    "vietnam": "VN",
+    "tailandia": "TH",
+    "thailand": "TH",
+    "singapur": "SG",
+    "singapore": "SG",
+    "israel": "IL",
+    "australia": "AU",
+    "nueva zelanda": "NZ",
+    "new zealand": "NZ",
+}
+
+_KNOWN_ISO2_CODES = frozenset(GEOGRAPHY_ISO2.values())
+
+
+def _normalize_geography(geography) -> str:
+    """Accent-free, whitespace-collapsed, lowercase key for map lookup."""
+    decomposed = unicodedata.normalize("NFD", str(geography))
+    stripped = "".join(
+        ch for ch in decomposed if unicodedata.category(ch) != "Mn"
+    )
+    return " ".join(stripped.split()).casefold()
+
+
+def resolve_geo_code(geography) -> str:
+    """Deterministic geography-name -> ISO-3166 alpha-2 code (wave-3 T1).
+
+    Returns "" for empty/unknown geographies (worldwide fallback — pytrends
+    treats ``geo=""`` as worldwide interest). Already-supplied alpha-2 codes
+    present in the map are passed through unchanged; arbitrary 2-letter
+    strings are NOT treated as codes.
+    """
+    if not geography:
+        return ""
+    key = _normalize_geography(geography)
+    if not key:
+        return ""
+    if key in GEOGRAPHY_ISO2:
+        return GEOGRAPHY_ISO2[key]
+    if len(key) == 2 and key.isalpha():
+        code = key.upper()
+        if code in _KNOWN_ISO2_CODES:
+            return code
+    return ""
 
 
 def install_urllib3_retry_compat() -> bool:
@@ -99,20 +246,29 @@ class TrendsProvider(EvidenceProvider):
                 detail="Google Trends returned no interest data (blocked/400)",
             )]
         related = (data or {}).get("related") or {}
-        return self._to_evidence(area, keywords, geography, interest, related)
+        geo_code = (data or {}).get("geo", "")
+        return self._to_evidence(area, keywords, geography, interest, related,
+                                 geo_code=geo_code)
 
     def _fetch(self, keywords, geography) -> dict:
-        """Live pytrends query, normalized to plain data (no pandas downstream)."""
+        """Live pytrends query, normalized to plain data (no pandas downstream).
+
+        Wave-3 T1 (S1/D7): the research geography is mapped to an ISO-3166
+        alpha-2 code and sent as ``geo`` so interest is local; unknown
+        geography keeps ``geo=""`` (worldwide fallback).
+        """
         install_urllib3_retry_compat()
         from pytrends.request import TrendReq
 
+        geo_code = resolve_geo_code(geography)
         trends = TrendReq(hl="es", tz=0, timeout=(5, 10), retries=1)
-        trends.build_payload(keywords, timeframe="today 12-m", geo="")
+        trends.build_payload(keywords, timeframe="today 12-m", geo=geo_code)
         interest_df = trends.interest_over_time()
         related = trends.related_queries()
         return {
             "interest": self._normalize_interest(interest_df),
             "related": self._normalize_related(related),
+            "geo": geo_code,
         }
 
     @staticmethod
@@ -163,7 +319,8 @@ class TrendsProvider(EvidenceProvider):
             normalized[str(keyword)] = entry
         return normalized
 
-    def _to_evidence(self, area, keywords, geography, interest, related) -> list:
+    def _to_evidence(self, area, keywords, geography, interest, related,
+                     geo_code="") -> list:
         evidence_items = []
         for keyword in keywords:
             points = interest.get(keyword) or []
@@ -196,6 +353,7 @@ class TrendsProvider(EvidenceProvider):
                 source_metadata={
                     "provider": self.name,
                     "keyword": keyword,
+                    "geo_code": geo_code,
                     "interest_summary": {
                         "latest": latest,
                         "average": average,
@@ -215,4 +373,5 @@ class TrendsProvider(EvidenceProvider):
         return evidence_items
 
 
-__all__ = ["TrendsProvider", "install_urllib3_retry_compat"]
+__all__ = ["TrendsProvider", "install_urllib3_retry_compat",
+           "GEOGRAPHY_ISO2", "resolve_geo_code"]

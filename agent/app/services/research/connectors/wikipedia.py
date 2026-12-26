@@ -1,10 +1,17 @@
-"""Wikipedia pageviews connector (T2 / S1, S3, S4).
+"""Wikipedia pageviews connector (T2 / S1, S3, S4; wave-3 T4).
 
 REST pageviews per article as a demand-trend proxy. Wikimedia requires a
 descriptive User-Agent; article titles are normalized from the market /
 target segment. Non-200 responses (this environment returns 404/403) and
 network errors degrade to a provenance-marked note. Real view counts only
 when actually returned.
+
+Wave-3 T4 (S1/D7): the deterministic title derivation is expanded from the
+old 2-title cap to ``MAX_CANDIDATES`` (5): significant keywords of the market
+first, then of the target segment, then multi-word phrases of each term
+(stopwords removed, title-cased). 404s are tolerated gracefully — a missing
+article is skipped silently (expected when broadening candidates) and the
+connector never crashes; only a total failure degrades.
 """
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -17,7 +24,7 @@ USER_AGENT = (
 )
 API_ROOT = "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article"
 REQUEST_TIMEOUT = 8
-MAX_CANDIDATES = 2
+MAX_CANDIDATES = 5  # raised from 2 (wave-3 T4): broader deterministic coverage
 WINDOW_MONTHS = 12
 
 # Spanish/English function words that rarely name a Wikipedia article on their
@@ -38,24 +45,43 @@ def _http_get(url, headers=None, timeout=REQUEST_TIMEOUT):
 def _candidate_titles(market, target_segment) -> list:
     """Normalize market/target segment into candidate article titles.
 
-    Whole phrases ("Plantillas de Notion") rarely exist as Wikipedia articles,
-    so we extract the significant words (stopwords removed) and try those.
-    Market terms come first so the most relevant keywords win the limited
-    MAX_CANDIDATES slots. Each title is capitalized on the first letter.
+    Deterministic derivation (wave-3 T4 / S1, no LLM): whole phrases ("Plantillas
+    de Notion") rarely exist as Wikipedia articles, so the significant words
+    (stopwords removed) are extracted first — market terms win the early slots
+    — and then multi-word phrases of each term (stopwords removed, every word
+    title-cased) fill leftover slots. Deduped case-insensitively and capped at
+    ``MAX_CANDIDATES`` (raised from 2 to broaden coverage).
     """
     candidates = []
     seen = set()
+
+    def add(title):
+        if title and title.lower() not in seen:
+            seen.add(title.lower())
+            candidates.append(title)
+
+    significant_per_term = []
     for term in (market, target_segment):
         if not term:
             continue
+        words = []
         for word in str(term).split():
             cleaned = word.strip(".,;:!?()[]{}\"'")
             if not cleaned or cleaned.lower() in STOPWORDS:
                 continue
-            title = cleaned[0].upper() + cleaned[1:]
-            if title.lower() not in seen:
-                seen.add(title.lower())
-                candidates.append(title)
+            words.append(cleaned)
+        significant_per_term.append(words)
+
+    # Individual significant words first (market terms come first so the most
+    # relevant keywords win the limited slots).
+    for words in significant_per_term:
+        for word in words:
+            add(word[0].upper() + word[1:])
+    # Then multi-word phrases of each term, only filling leftover slots.
+    for words in significant_per_term:
+        if len(words) >= 2:
+            phrase = " ".join(w[0].upper() + w[1:] for w in words)
+            add(phrase)
     return candidates[:MAX_CANDIDATES]
 
 
@@ -89,6 +115,7 @@ class WikipediaPageviewsProvider(EvidenceProvider):
         start, end = _monthly_window()
         results = []
         failures = []
+        missing = []
         for title in candidates:
             wiki_path = quote(title.replace(" ", "_"))
             article_url = f"https://{lang}.wikipedia.org/wiki/{wiki_path}"
@@ -103,6 +130,11 @@ class WikipediaPageviewsProvider(EvidenceProvider):
                 failures.append(f"{title}: {type(exc).__name__}")
                 continue
             status = getattr(response, "status_code", None)
+            if status == 404:
+                # Wave-3 T4: a missing article is expected when broadening the
+                # candidate set — skip silently, never crash the connector.
+                missing.append(title)
+                continue
             if status != 200:
                 failures.append(f"{title}: HTTP {status}")
                 continue
@@ -117,10 +149,13 @@ class WikipediaPageviewsProvider(EvidenceProvider):
                 continue
             results.append(self._to_evidence(area, lang, title, article_url, views))
         if not results:
+            detail = "; ".join(
+                failures + [f"{title}: article not found" for title in missing]
+            )[:200]
             return [self.degraded(
                 area,
                 reason="wikipedia_pageviews_unavailable",
-                detail="; ".join(failures)[:200],
+                detail=detail,
             )]
         return results
 
