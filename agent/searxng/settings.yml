@@ -1,0 +1,76 @@
+# SearXNG settings — fuente de verdad versionada en el repo.
+# Feature research-wave-1, T3 (auditoría D3: la tuning vivía dentro del
+# contenedor y se perdía en cualquier recreate — RUNBOOK:40-52).
+#
+# Provenance: contenido IDÉNTICO al settings.yml del contenedor live
+# `agent-searxng-1` extraído el 2026-12-25 (docker exec), más este encabezado.
+# Se monta en /etc/searxng vía agent/searxng-compose.yml (./searxng volume).
+# Tuning histórica: probe P8 2026-12-20 (manual-test-polish T1: wikipedia
+# devolvía Gmail, mojito basura) y searxng-evidence-quality T2 2026-12-21
+# (google/duckduckgo/qwant rate-limited a 0 desde este host).
+#
+# Nota: el secret_key es el de la instancia local; sensible pero de bajo
+# riesgo (instancia loopback, sin usuarios).
+
+# Configuración completa para SearXNG con API JSON y CORS
+use_default_settings: true
+
+server:
+  secret_key: "penaJMCUhdEohARs1vdrzj28yrl8WO4N"
+  image_proxy: true
+
+api:
+  enable_noncrawl_http_api: true
+  api_version: 1
+
+ui:
+  default_lang: es
+  search_formats:
+    - html
+    - json
+
+search:
+  formats:
+    - html
+    - json
+
+# CORS para permitir acceso desde cualquier origen (seguridad local)
+corsdomain: "*"
+
+# Motores web generales adicionales como respaldo para no depender solo de
+# duckduckgo / google cse (que se suspenden por rate-limit bajo carga).
+engines:
+  - name: bing
+    engine: bing
+    shortcut: bi
+    disabled: false
+
+  - name: qwant
+    engine: qwant
+    qwant_categ: web
+    shortcut: qw
+    categories: [general, web]
+    disabled: true
+
+  # google / duckduckgo / qwant devolvieron 0 resultados para TODAS las queries
+  # probeadas (complejas y simples) el 2026-12-21 (feature searxng-evidence-
+  # quality T2): están bloqueados de forma consistente desde este host. Se
+  # deshabilitan para que SearXNG no espere sus timeouts en cada búsqueda y los
+  # engines sanos (bing, brave, startpage, mojeek) hagan el trabajo. Reversible:
+  # restaurar el backup y reiniciar si recuperan.
+  - name: google
+    disabled: true
+
+  - name: duckduckgo
+    disabled: true
+
+  # Default engines disabled after live probes (2026-12-20, feature
+  # manual-test-polish T1): the wikipedia engine returned unrelated pages
+  # (e.g. Gmail sign-in pages for finance queries) and mojito returned junk
+  # (Reddit/Xbox pages); both polluted the merged result set consumed by the
+  # research adapter. Relevant engines observed live: bing, brave, startpage.
+  - name: wikipedia
+    disabled: true
+
+  - name: mojito
+    disabled: true
