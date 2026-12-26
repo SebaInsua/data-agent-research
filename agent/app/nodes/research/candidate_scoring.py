@@ -34,6 +34,9 @@ fabricate one.
 """
 import re
 import unicodedata
+from urllib.parse import urlparse
+
+from app.services.research.commercial_extraction import MARKETPLACE_DOMAINS
 
 # Canonical marketplace names produced by commercial extraction.
 KNOWN_MARKETPLACES = frozenset({
@@ -274,19 +277,70 @@ def demand_signals(evidence):
     }
 
 
+def _marketplace_from_host(url):
+    """Marketplace name for a URL host via suffix match (wave 8 T1).
+
+    Subdomains match: `maiastudios.itch.io` -> itch.io. Returns None for
+    unknown hosts; nothing is inferred from path or content.
+    """
+    if not url:
+        return None
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return None
+    if not host:
+        return None
+    for domain, marketplace in MARKETPLACE_DOMAINS.items():
+        if host == domain or host.endswith("." + domain):
+            return marketplace
+    return None
+
+
+def _facts_commercial(item):
+    """Commercial dict synthesized from observed facts, or None (wave 8 T1).
+
+    Requires an observed numeric price (bool rejected) and a known marketplace
+    host. The caller only reaches this when the connector commercial bucket has
+    no marketplace. Every absent field stays None — nothing fabricated.
+    """
+    facts = item.get("facts")
+    if not isinstance(facts, dict):
+        return None
+    price = facts.get("price")
+    if not isinstance(price, (int, float)) or isinstance(price, bool):
+        return None
+    marketplace = _marketplace_from_host(item.get("url"))
+    if marketplace is None:
+        return None
+    return {
+        "marketplace": marketplace,
+        "price": price,
+        "currency": facts.get("currency"),
+        "sales_count": facts.get("sales_count"),
+        "reviews_count": facts.get("reviews_count"),
+    }
+
+
 def build_candidates(evidence):
     """Group commercial evidence into candidates by (marketplace, title stem).
 
     Each candidate keeps the max observed price/sales/reviews, the currency of
     the max-price observation, sorted unique evidence URLs, and the count of
     distinct source domains. Items without a commercial marketplace are
-    excluded.
+    excluded — except (wave 8 T1) items carrying observed numeric facts with a
+    known marketplace host: crawled product pages (itch.io price/ratings) seed
+    candidates too, and the connector bucket still wins when present.
     """
     groups = {}
     for item in evidence or []:
         commercial = _commercial_of(item)
-        if not commercial or commercial.get("marketplace") is None:
-            continue
+        marketplace = commercial.get("marketplace") if commercial else None
+        if marketplace is None:
+            commercial = _facts_commercial(item)
+            marketplace = commercial.get("marketplace") if commercial else None
+            if marketplace is None:
+                continue
         marketplace = commercial["marketplace"]
         stem = _title_stem(item.get("title"))
         key = (marketplace, stem)
