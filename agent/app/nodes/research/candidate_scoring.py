@@ -182,12 +182,21 @@ def relevance_terms(*texts):
 
 
 def candidate_is_relevant(candidate, terms):
-    """True when any relevance term appears as a whole word in the candidate's
-    title stem. Empty terms keep every candidate (no filter applied)."""
+    """True when any relevance term matches the candidate's title stem: whole
+    word, or a 6-char prefix (Spanish inflection — «electricistas» must match
+    «electricidad», same rule as the hotmart category connector, wave 8 T3).
+    Empty terms keep every candidate (no filter applied)."""
     if not terms:
         return True
     stem_words = (candidate.get("title_stem") or "").split()
-    return any(term in stem_words for term in terms)
+    for term in terms:
+        if term in stem_words:
+            return True
+        if len(term) > 6 and any(
+            word.startswith(term[:6]) for word in stem_words
+        ):
+            return True
+    return False
 
 
 def _origin_of(item):
