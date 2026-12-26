@@ -20,6 +20,7 @@ Sacred rule: ANY network failure returns ``None`` — nothing in this module
 raises into the caller.
 """
 import logging
+import re
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,6 +34,11 @@ DEFAULT_MAX_CHARS = 12000
 # Module-level per-run cache: key (url, timeout) -> capped text. Successful
 # fetches only; see the module docstring for the documented choice.
 _RUN_CACHE: dict = {}
+
+# Wave 7 T3: deterministic meta-tag facts (price/currency) observed during
+# each successful fetch, keyed by URL. Gumroad renders product:price:amount
+# server-side; trafilatura eats the JS widget, so the LLM never sees it.
+_META_CACHE: dict = {}
 
 
 def _http_get(url, headers=None, timeout=DEFAULT_TIMEOUT):
@@ -78,6 +84,50 @@ def _extract_text(html: str) -> str | None:
     return text.strip() or None
 
 
+def extract_meta_facts(html: str) -> dict | None:
+    """Deterministic numeric facts from meta tags (never raises).
+
+    Reads ``product:price:amount``/``product:price:currency`` (Gumroad) with
+    an ``og:price:*`` fallback (other marketplaces). Returns
+    ``{"price": float, "currency": str | None}`` or None when no parsable
+    price is present.
+    """
+    try:
+        text = html or ""
+        amount = None
+        currency = None
+        for prop in ("product:price:amount", "og:price:amount"):
+            match = re.search(
+                r'<meta[^>]*\b' + prop + r'[^>]*\bcontent="([^"]+)"',
+                text, re.IGNORECASE,
+            ) or re.search(
+                r'<meta[^>]*\bcontent="([^"]+)"[^>]*\b' + prop,
+                text, re.IGNORECASE,
+            )
+            if match:
+                amount = match.group(1)
+                break
+        for prop in ("product:price:currency", "og:price:currency"):
+            match = re.search(
+                r'<meta[^>]*\b' + prop + r'[^>]*\bcontent="([^"]+)"',
+                text, re.IGNORECASE,
+            )
+            if match:
+                currency = match.group(1).strip().upper()
+                break
+        price = float(str(amount).strip()) if amount else None
+        if price is None:
+            return None
+        return {"price": price, "currency": currency}
+    except Exception:
+        return None
+
+
+def meta_facts_for(url: str) -> dict | None:
+    """Meta-tag facts cached during the last successful fetch of ``url``."""
+    return _META_CACHE.get(url)
+
+
 def fetch_page_text(
     url: str,
     timeout: int = DEFAULT_TIMEOUT,
@@ -114,6 +164,11 @@ def fetch_page_text(
     except Exception as exc:
         _LOGGER.warning("page_content: unreadable body for %s (%s)", url, exc)
         return None
+
+    # Wave 7 T3: cache deterministic meta facts before text extraction —
+    # they survive even when the page text is empty or trafilatura fails.
+    if url not in _META_CACHE:
+        _META_CACHE[url] = extract_meta_facts(html)
 
     text = _extract_text(html)
     if not text:

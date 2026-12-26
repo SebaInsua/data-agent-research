@@ -250,3 +250,41 @@ def test_different_urls_are_cached_separately(monkeypatch):
     assert [url for url, _ in counter] == [
         "https://example.com/a", "https://example.com/b"
     ]
+
+# --- Wave 7 T3 (research-wave-7, S3): deterministic meta-tag facts -----------
+
+META_HTML = """<html><head>
+<meta property="product:price:amount" content="79.0">
+<meta property="product:price:currency" content="USD">
+</head><body><p>Un producto con precio renderizado en el servidor.</p></body></html>"""
+
+
+def test_extract_meta_facts_product_price_tags():
+    assert page_content.extract_meta_facts(META_HTML) == {
+        "price": 79.0, "currency": "USD"}
+
+
+def test_extract_meta_facts_og_price_fallback():
+    html = ('<meta property="og:price:amount" content="12.5">'
+            '<meta property="og:price:currency" content="EUR"><p>x</p>')
+    assert page_content.extract_meta_facts(html) == {
+        "price": 12.5, "currency": "EUR"}
+
+
+def test_extract_meta_facts_none_without_price_tags():
+    assert page_content.extract_meta_facts(
+        "<html><body><p>nada</p></body></html>") is None
+
+
+def test_extract_meta_facts_never_raises_on_garbage():
+    garbage = "<meta property= product:price:amount content= >\x00<<<"
+    assert page_content.extract_meta_facts(garbage) is None
+
+
+def test_fetch_populates_meta_facts_cache(monkeypatch):
+    url = "https://example.com/meta-cache-test-unique"
+    assert page_content.meta_facts_for(url) is None
+    monkeypatch.setattr(page_content, "_http_get", _ok_get(META_HTML))
+    page_content.fetch_page_text(url)
+    assert page_content.meta_facts_for(url) == {
+        "price": 79.0, "currency": "USD"}

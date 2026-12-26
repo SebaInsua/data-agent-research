@@ -378,3 +378,67 @@ def test_gate_empty_terms_preserve_all_candidates():
     ]
     result = evaluate_opportunity({"evidence": evidence})
     assert len(result["candidates"]) == 2
+
+# --- Wave 7 T3 (research-wave-7, S3): numeric backfill -----------------------
+# Gumroad renders the price server-side (product:price:amount meta tag) but
+# trafilatura eats the JS widget, so the LLM sees no price; the connector's
+# discover data-page already carries price/ratings in source_metadata. Both
+# are deterministic observed values and backfill the LLM's None fields.
+
+
+def test_meta_price_backfills_when_llm_returns_none(monkeypatch):
+    calls = _wire(monkeypatch, facts_result=None)
+    monkeypatch.setattr(
+        product_facts, "meta_facts_for",
+        lambda url: {"price": 79.0, "currency": "USD"},
+    )
+    evidence = [_marketplace_item()]
+    assert enrich_product_facts(evidence) == 1
+    assert evidence[0]["facts"]["price"] == 79.0
+    assert evidence[0]["facts"]["currency"] == "USD"
+
+
+def test_connector_metadata_backfills_facts(monkeypatch):
+    calls = _wire(monkeypatch, facts_result=None)
+    monkeypatch.setattr(product_facts, "meta_facts_for", lambda url: None)
+    item = _marketplace_item(price=None, currency=None, reviews_count=12)
+    item["source_metadata"]["product"] = {
+        "rating_average": 4.8, "rating_count": 12}
+    evidence = [item]
+    assert enrich_product_facts(evidence) == 1
+    facts = evidence[0]["facts"]
+    assert facts.get("rating") == 4.8
+    assert facts.get("reviews_count") == 12
+
+
+def test_llm_value_wins_over_meta_backfill(monkeypatch):
+    calls = _wire(monkeypatch, facts_result={"price": 10.0})
+    monkeypatch.setattr(
+        product_facts, "meta_facts_for",
+        lambda url: {"price": 79.0, "currency": "USD"},
+    )
+    evidence = [_marketplace_item()]
+    enrich_product_facts(evidence)
+    # PRESERVE: existing LLM value wins; only None fields backfill.
+    assert evidence[0]["facts"]["price"] == 10.0
+    assert evidence[0]["facts"]["currency"] == "USD"
+
+
+def test_no_numeric_anywhere_attaches_nothing(monkeypatch):
+    calls = _wire(monkeypatch, facts_result=None)
+    monkeypatch.setattr(product_facts, "meta_facts_for", lambda url: None)
+    evidence = [_marketplace_item(price=None, currency=None, reviews_count=None)]
+    assert enrich_product_facts(evidence) == 0
+    assert "facts" not in evidence[0]
+
+
+def test_backfilled_price_merges_into_commercial_bucket(monkeypatch):
+    calls = _wire(monkeypatch, facts_result=None)
+    monkeypatch.setattr(
+        product_facts, "meta_facts_for",
+        lambda url: {"price": 79.0, "currency": "USD"},
+    )
+    evidence = [_marketplace_item(price=None, currency=None)]
+    enrich_product_facts(evidence)
+    bucket = evidence[0]["source_metadata"]["commercial"]
+    assert bucket["price"] == 79.0

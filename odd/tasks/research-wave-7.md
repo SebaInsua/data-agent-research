@@ -33,7 +33,13 @@ verificación live final.
   status., blog., careers., developers., docs., api.) + segmentos es (`mi-cuenta`, `ayuda`, `reports`,
   `perfil`, `settings`). PRESERVE: marketplace/products gumroad/etsy listing/itch.io siguen pasando.
   25 tests en test_wave6_product_facts; suite 522/2.
-- **T3** (S3): facts numéricos: JSON-LD/meta price + metadata del conector gumroad. Route: parent. Commit: —
+- **T3** (S3): facts numéricos: JSON-LD/meta price + metadata del conector gumroad. Route: parent. Commit: **PENDING**.
+  Probe live: gumroad renderiza `product:price:amount`/`currency` server-side en meta tags (79.0 USD en
+  enigmavfx) + JSON-LD Product; el conector gumroad ya trae `commercial.price`/`product.rating_average`
+  del data-page. Fix: `page_content.extract_meta_facts(html)` (regex meta tags, nunca raise) + cache por
+  URL (`meta_facts_for`); backfill merge-only-when-None en `enrich_product_facts` (meta → conector →
+  facts); PRESERVE: valor LLM gana, sin numéricos → sin facts, merge a bucket intacto. 50 tests en los
+  dos archivos wave 6; suite 532/2.
 - **T4** (S4): seeds de producto por patrón de path (hotmart `/marketplace/productos/`, etsy `/listing/`). Route: parent. Commit: —
 - **T5** (S5): User-Agent de navegador en fetches + best-effort 403. Route: parent. Commit: —
 - **T6** (S6): live + regresión + cierre. Route: parent. Commit: —

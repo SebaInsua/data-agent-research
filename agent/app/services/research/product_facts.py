@@ -30,7 +30,7 @@ from urllib.parse import urlparse
 from app.services.research.url_dedup import normalized_url_key
 from app.services.research.commercial_extraction import _extract_marketplace
 from app.services.research.fact_extraction import _fact_enabled, extract_facts
-from app.services.research.page_content import fetch_page_text
+from app.services.research.page_content import fetch_page_text, meta_facts_for
 
 LOGGER = logging.getLogger(__name__)
 
@@ -90,6 +90,41 @@ def _page_extraction_enabled() -> bool:
     return os.getenv("RESEARCH_PAGE_EXTRACTION", "").strip().lower() in {
         "1", "true", "yes", "on",
     }
+
+
+def _connector_numeric_facts(item: dict) -> dict:
+    """Numeric facts the connector already observed (gumroad data-page).
+
+    The Gumroad discover data-page carries ``price_cents`` and
+    ``ratings{count,average}`` in ``source_metadata``; when the product-page
+    crawl (LLM + meta tags) yields no value, these observed numbers backfill
+    the facts dict (research-wave-7 S3).
+    """
+    metadata = item.get("source_metadata")
+    if not isinstance(metadata, dict):
+        return {}
+    commercial = metadata.get("commercial")
+    if not isinstance(commercial, dict):
+        commercial = {}
+    product = metadata.get("product")
+    if not isinstance(product, dict):
+        product = {}
+    candidates = {
+        "price": (commercial.get("price"), product.get("price")),
+        "currency": (commercial.get("currency"), product.get("currency")),
+        "rating": (product.get("rating_average"),),
+        "reviews_count": (
+            commercial.get("reviews_count"), product.get("rating_count"),
+        ),
+        "sales_count": (commercial.get("sales_count"),),
+    }
+    facts: dict = {}
+    for field, values in candidates.items():
+        for value in values:
+            if value is not None:
+                facts[field] = value
+                break
+    return facts
 
 
 def _commercial_bucket(item: dict) -> dict | None:
@@ -155,7 +190,20 @@ def enrich_product_facts(evidence: list, market: str | None = None) -> int:
             text = fetch_page_text(url)
             if not text:
                 continue
-            facts = extract_facts(text, market=market)
+            facts = extract_facts(text, market=market) or {}
+            # Wave 7 T3: deterministic backfill — meta tags first (the real
+            # product page), then connector data-page metadata; existing LLM
+            # values always win (merge-only-when-None).
+            meta = meta_facts_for(url) or {}
+            connector = _connector_numeric_facts(item)
+            for field in ("price", "currency", "rating", "reviews_count",
+                          "sales_count"):
+                if facts.get(field) is None:
+                    value = meta.get(field)
+                    if value is None:
+                        value = connector.get(field)
+                    if value is not None:
+                        facts[field] = value
             if not facts:
                 continue
             item["facts"] = facts
