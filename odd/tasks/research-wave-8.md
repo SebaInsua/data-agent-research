@@ -50,8 +50,18 @@ categoría SSG — `__NEXT_DATA__` → `resultsData.requestData.results` (24 pro
   Commit: **`d119ea9`**.
   Residual honesto: `sales_count` y `price` de hotmart son client-side → quedan None; el conector
   aporta marketplace/rating/reviews (candidatos vía commercial bucket de T1).
-- **T3** (S1): verificación hotmart ES end-to-end — run live con mercado ES (electricistas/plomeros MX)
-  verificando evidencia commercial hotmart + facts + candidatos > 0 (prueba de fit ES). Route: parent. Commit: **PENDING**.
+- **T3** (S1): verificación hotmart ES end-to-end — **run live `wave8-r1`** (20m57s, 106 KB, payload
+  electricistas/plomeros MX): status completed, 71 ev, **13 evidencia `commercial` de
+  `connector:hotmart_categories`** (primera vez commercial en un run ES live; relevance funcionó —
+  items de electricidad arriba, defaults culinaria/saude después), commercial bucket íntegro
+  (marketplace Hotmart, rating observado, reviews_count). **Pero candidatos 0**: el gate
+  `candidate_is_relevant` (ola 6 T3) matchea palabra completa — «electricistas» nunca matchea
+  «electricidad» (misma inflexión que el conector T2 arregló con stem 6 chars). Fix: el gate acepta
+  también prefix de 6 chars (`candidate_is_relevant`, código compartido con evaluator/report/
+  executor_brief — un solo fix cubre los tres call sites). Tests: `test_wave8_relevance_gate.py` (6:
+  2 RED inflexión + 4 PRESERVE/guard). GREEN 6/6; suite research **563/2** (+6).
+  `Risk: item 3` (código compartido) → mitigado con suite research completa. Re-run de verificación:
+  `wave8-r2` (pendiente al cierre de T3). Route: parent. Commit: **`ea2e57f`**.
 - **T4** (S1): Reddit on — `REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET` (app gratis usuario) + smoke del
   connector. Route: **usuario** (env) + parent (smoke). Commit: —.
 - **T5** (S1): regresión completa + 3 runs live + cierre docs. Route: parent. Commit: **PENDING**.
@@ -64,8 +74,8 @@ live que el parent ejecuta mejor en contexto.
 | Task | Commit | Slice boundary |
 |---|---|---|
 | T1 | `1b239ee` (amend de `9d129d2`) | 29441/115 |
-| T2 | `d119ea9` | 29972/116 |
-| T3 | PENDING | — |
+| T2 | `d119ea9` → amend `2d77aba` | 29972/116 |
+| T3 gate inflexión | `ea2e57f` | 30043/117 |
 | T5 cierre | PENDING | — |
 
 ## Log
