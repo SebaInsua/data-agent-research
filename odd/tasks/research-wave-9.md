@@ -57,7 +57,7 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 | ID | Specs | Tarea | Route | Commit |
 |----|-------|-------|-------|--------|
 | T0 | — | Promoción a spec + mirror Engram + todo | parent | (docs) |
-| T1 | S1 | Probes precio hotmart: checkout/purchase API por refcode, campañas, oferta opaca | parent | — |
+| T1 | S1 | Probes precio hotmart: checkout/purchase API por refcode, campañas, oferta opaca | parent | `b1be0ac` (docs/evidence) |
 | T2 | S1 | Precio por **descripción** en `hotmart_categories`: extracción con regex monetaria (R$/US$/MX$/€), guardas de salario/cuotas, `commercial.price`+`facts.price`, tests RED→GREEN | parent | — |
 | T3 | S1 | Regresión + run live: criterio de cierre S1 (band real sample ≥ 3) | parent | — |
 | T4 | S2 | Reddit sin OAuth: probe endpoints públicos → modo anónimo o descartar | parent | — |

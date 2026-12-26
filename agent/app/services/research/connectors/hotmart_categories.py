@@ -24,6 +24,14 @@ Hotmart, observed rating/reviews in ``source_metadata.commercial`` and in
 SearXNG is bypassed entirely: category pages are fetched with ``requests``
 using the Firefox fallback User-Agent (wave-7 T5: hotmart's WAF fingerprinted
 Chrome/124 with a 403 on internal pages).
+
+Wave-9 T2 (research-wave-9 S1): probes L5 exhausted every structured price
+route (checkout/purchase hosts, internal CHECKOUT_PRICE/CHECKOUT_LOAD APIs,
+the public display gateway, dsp-cdn campaigns, browser-rendered pages) — the
+only honest price source is the seller-written description. ``_description_
+price`` extracts it with guards: cash preferred over installments, salary
+claims skipped, currency mapped from the anchor, ambiguous bare ``$`` skipped
+unless the text says dollars.
 """
 import json
 import re
@@ -33,6 +41,7 @@ from urllib.parse import urlparse
 import requests
 
 from app.services.research.connectors.base import EvidenceProvider, make_evidence
+from app.services.research.connectors.hotmart import _parse_price
 
 # Wave 7 T5 fallback UA: hotmart's WAF 403'd Chrome/124 and served 200 to
 # Firefox/126 on internal-pages (live probe, 2026-12-26).
@@ -48,6 +57,27 @@ _NEXT_DATA_RE = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S
 )
 
+# Wave-9 T2 description-price rules (probes L5). Anchor order matters:
+# US$/MX$/CA$/A$ must precede the bare \$ alternative.
+_PRICE_ANCHOR_RE = re.compile(r"(R\$|US\$|MX\$|CA\$|A\$|\$|€)\s*([0-9][0-9.,]*)")
+_CASH_RE = re.compile(
+    r"(a vista|a la vista|al contado|contado|pago unico|one[- ]payment"
+    r"|single payment|cash)", re.I,
+)
+_INSTALLMENT_RE = re.compile(
+    r"(\b\d+\s*x(\s|\.)|\bx\s+(de|hasta)\b|cuota|cuotas|parcela|parcelas"
+    r"|mensualidad|mensualidades)", re.I,
+)
+_SALARY_RE = re.compile(
+    r"(salari|sueldo|ingreso|remunera|faturamento|facturado|facturacion"
+    r"|gananci|ganhos|earnings|sueldos)", re.I,
+)
+_DOLLARS_WORD_RE = re.compile(r"(dolares|dollars|\busd\b)", re.I)
+_CURRENCY_BY_ANCHOR = {
+    "R$": "BRL", "US$": "USD", "MX$": "MXN", "CA$": "CAD", "A$": "AUD",
+    "€": "EUR", "$": "USD",
+}
+
 
 def _normalize(text):
     """Lowercase, strip diacritics, collapse whitespace (relevance matching)."""
@@ -56,6 +86,59 @@ def _normalize(text):
     decomposed = unicodedata.normalize("NFD", str(text))
     stripped = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
     return " ".join(stripped.lower().split())
+
+
+def _description_price(product):
+    """Extract ``(price, currency)`` from the seller-written title/description.
+
+    Rules (wave-9 probes, L5): installment amounts (``12 x de R$ 36,73``) are
+    skipped; a cash amount (``ou R$ 377,00 à vista``) wins over any other
+    accepted amount; salary/income claims (``Salários de até: R$ 3.597,66``)
+    are guarded; a bare ``$`` is ambiguous and skipped unless the text says
+    dollars. Returns ``(None, None)`` when nothing honest is observed.
+    """
+    text = " ".join(
+        str(product.get(key) or "") for key in ("title", "description")
+    )
+    dollars_word = bool(_DOLLARS_WORD_RE.search(_normalize(text)))
+    first = None
+    for match in _PRICE_ANCHOR_RE.finditer(text):
+        anchor, raw = match.group(1), match.group(2)
+        before = _normalize(text[max(0, match.start() - 45):match.start()])
+        if _SALARY_RE.search(before):
+            continue
+        if _INSTALLMENT_RE.search(before[-25:]):
+            continue
+        if anchor == "$" and not dollars_word:
+            continue
+        price = _parse_price(raw)
+        if price is None:
+            continue
+        currency = _CURRENCY_BY_ANCHOR.get(anchor)
+        after = _normalize(text[match.end():match.end() + 30])
+        if _CASH_RE.search(after):
+            return price, currency
+        if first is None:
+            first = (price, currency)
+    return first if first is not None else (None, None)
+
+
+def _facts_of(price, currency, rating, reviews):
+    """Observed-facts dict for a category product; None when nothing observed.
+
+    Wave-8 shape (rating/reviews) preserved; wave-9 adds the description
+    price and its currency when observed. Absent fields stay out — nothing
+    fabricated.
+    """
+    facts = {}
+    if price is not None:
+        facts["price"] = price
+        facts["currency"] = currency
+    if rating is not None:
+        facts["rating"] = rating
+    if reviews is not None:
+        facts["reviews_count"] = reviews
+    return facts or None
 
 
 # Keyword map: market/segment terms -> marketplace category slugs (the hotmart
@@ -237,10 +320,17 @@ class HotmartCategoriesProvider(EvidenceProvider):
                 observation += f"; rating {rating}"
             if reviews is not None:
                 observation += f", {reviews} reviews"
-            observation += (
-                "; price and sales volume are client-side rendered and were "
-                "not observed"
-            )
+            price, currency = _description_price(product)
+            if price is not None:
+                observation += (
+                    f"; price observed in the product description: {price:g}"
+                    + (f" {currency}" if currency else "")
+                )
+            else:
+                observation += (
+                    "; price and sales volume are client-side rendered and were "
+                    "not observed"
+                )
             items.append(make_evidence(
                 area,
                 source=f"connector:{self.name}",
@@ -259,8 +349,8 @@ class HotmartCategoriesProvider(EvidenceProvider):
                     "geography_context": geography,
                     "commercial": {
                         "marketplace": self.marketplace,
-                        "price": None,
-                        "currency": None,
+                        "price": price,
+                        "currency": currency,
                         "sales_count": None,
                         "reviews_count": reviews,
                         "rating": rating,
@@ -272,8 +362,7 @@ class HotmartCategoriesProvider(EvidenceProvider):
                         "category": product.get("category"),
                     },
                 },
-                facts={"rating": rating, "reviews_count": reviews}
-                if (rating is not None or reviews is not None) else None,
+                facts=_facts_of(price, currency, rating, reviews),
             ))
         return items
 
