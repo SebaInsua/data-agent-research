@@ -150,3 +150,87 @@ def test_renumbering_does_not_mutate_the_input_state():
     assemble_product(state)
 
     assert {s["title"]: s["body"] for s in state["sections"]} == original
+
+
+# --- S6 (odd/tasks/executor-quality-wave-2.md): robust recipe-header detection ---
+
+
+def test_triple_hash_recipe_headers_are_detected_and_renumbered():
+    """S6: '### R-NN' headers used to evade detection (only literal '## R-NN'
+    counted), leaving their numbering and in-section references unrenumbered."""
+    state = _state(
+        sections=[
+            {
+                "title": "Desayunos",
+                "body": (
+                    "--- ### R-01. Porras rápidas de masa express **Tiempo:** 30 minutos "
+                    "--- ### R-02. Tostada de revuelto de tofu **Tiempo:** 15 minutos"
+                ),
+            },
+            {
+                "title": "Sopas",
+                "body": (
+                    "--- ### R-01 · Crema de calabaza La olla grande "
+                    "--- ### R-02 · Sopa de lentejas rojas"
+                ),
+            },
+        ]
+    )
+    result = assemble_product(state)
+    bodies = _bodies(result)
+
+    # First recipe section keeps R-01/R-02; the second continues R-03/R-04.
+    assert "### R-01. Porras" in bodies["Desayunos"]
+    assert "### R-02. Tostada" in bodies["Desayunos"]
+    assert "### R-03 · Crema" in bodies["Sopas"]
+    assert "### R-04 · Sopa" in bodies["Sopas"]
+
+
+def test_bold_recipe_headers_are_detected_and_renumbered():
+    """S6: bold recipe headers ('**R-NN. Name**') used to evade detection too;
+    they are renumbered like heading headers."""
+    state = _state(
+        sections=[
+            {
+                "title": "Desayunos",
+                "body": "**R-01. Porras** Tiempo 30 minutos. **R-02. Tostada** Tiempo 15 minutos.",
+            },
+            {
+                "title": "Sopas",
+                "body": "**R-01. Crema** La olla grande. **R-02. Sopa** Lentejas rojas.",
+            },
+        ]
+    )
+    result = assemble_product(state)
+    bodies = _bodies(result)
+
+    assert "**R-01. Porras**" in bodies["Desayunos"]
+    assert "**R-02. Tostada**" in bodies["Desayunos"]
+    assert "**R-03. Crema**" in bodies["Sopas"]
+    assert "**R-04. Sopa**" in bodies["Sopas"]
+
+
+def test_detection_and_rewrite_share_the_same_digit_range():
+    """S6: detection allowed 4-digit ids while rewrite tokens allowed only 3;
+    R-0001 headers must be detected, renumbered and their in-section references
+    rewritten with the same width."""
+    state = _state(
+        spec={
+            "title": "Recetario",
+            "outline": ["Desayunos", "Sopas"],
+            "first_version": "2000 recetas",
+        },
+        sections=[
+            {"title": "Desayunos", "body": "## R-0001. Porras rápidas la masa (R-0001) se fríe"},
+            {"title": "Sopas", "body": "## R-0001 · Crema de calabaza seguimos la base (R-0001)"},
+        ],
+    )
+    result = assemble_product(state)
+    bodies = _bodies(result)
+
+    assert "## R-0001. Porras" in bodies["Desayunos"]
+    assert "(R-0001)" in bodies["Desayunos"]
+    # The second section continues the global scheme with the same 4-digit width.
+    assert "## R-0002 · Crema" in bodies["Sopas"]
+    assert "(R-0002)" in bodies["Sopas"]
+    assert "(R-0001)" not in bodies["Sopas"]

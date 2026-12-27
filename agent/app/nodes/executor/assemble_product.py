@@ -1,40 +1,74 @@
 import re
+from datetime import datetime, timezone
 
 from langchain_core.runnables import RunnableConfig
 
+from app.core.config import get_settings
 from app.graph.executor.state import ExecutorState, report_node_progress
 
+# S6 (odd/tasks/executor-quality-wave-2.md): detection and rewrite share one
+# digit range (1-4) so the R- namespace is consistent end to end.
 _RECIPE_ID_RE = re.compile(r"\bR-(\d{1,4})\b")
-_RECIPE_HEADER_ID_RE = re.compile(r"##\s*R-(\d{1,3})")
-_RECIPE_TOKEN_RE = re.compile(r"\bR-(\d{1,3})\b")
-_METHOD_HEADER_RE = re.compile(r"\*\*R-(\d{1,3})")
-_COUNT_RE = re.compile(r"\d+")
+# Recipe headers: '##'/'###' headings, or bold '**R-NN' headers formatted as
+# recipe headers ('**R-NN. Name**', '**R-NN · Name**', ...). Bare bold headers
+# without a separator ('**R-NN Name**') are base preparations (see below).
+_RECIPE_HEADER_ID_RE = re.compile(
+    r"#{2,3}\s*R-(\d{1,4})|\*\*\s*R-(\d{1,4})\s*[.:·—–-]"
+)
+_RECIPE_TOKEN_RE = re.compile(r"\bR-(\d{1,4})\b")
+_METHOD_HEADER_RE = re.compile(r"\*\*R-(\d{1,4})")
+
+# S7 (odd/tasks/executor-quality-wave-2.md): the promised count is anchored to a
+# unit word (receta/unidad/plato and their English forms) adjacent to the number,
+# in either order; a bare number (e.g. 'guia de 3 niveles') is not a count.
+_UNIT_WORDS = r"recetas?|unidades?|platos?|recipes|units|dishes"
+_COUNT_RE = re.compile(
+    rf"\b(\d+)\s+(?:{_UNIT_WORDS})\b|\b(?:{_UNIT_WORDS})\s+(?:de\s+)?(\d+)\b",
+    re.IGNORECASE,
+)
 
 
 def promised_recipe_count(spec):
     """Extract the promised recipe count from the spec first_version.
 
     Returns None when the spec does not promise a numeric count (e.g. "25 recetas" -> 25).
+    S7 (odd/tasks/executor-quality-wave-2.md): the number must be adjacent to a
+    unit word (receta/unidad/plato/recipe/unit/dish, Spanish and English); any
+    other number (e.g. "guia de 3 niveles") does not promise a count.
     Shared by the content generator (prompt) and the assembler (validation) so both
     agree on the same number. See odd/tasks/executor-quality-hardening.md S2/T2.
     """
     match = _COUNT_RE.search(str(spec.get("first_version") or ""))
-    return int(match.group(0)) if match else None
+    if not match:
+        return None
+    return int(match.group(1) or match.group(2))
+
+
+def _recipe_header_ids(body):
+    """Distinct recipe-header ids in document order (##/### headings or bold
+    recipe headers, S6), via the detection regex with one digit range."""
+    ids = []
+    for match in _RECIPE_HEADER_ID_RE.finditer(body):
+        value = match.group(1) or match.group(2)
+        ids.append(int(value))
+    return list(dict.fromkeys(ids))
 
 
 def _renumber_recipes(sections, promised):
     """Deterministic global renumbering of recipe headers (S5/T7).
 
-    Recipe sections declare recipes with markdown headers ('## R-NN', possibly
-    preceded by '--- '). Their headers are renumbered consecutively R-01..R-NN
-    in outline order, and every R-NN token inside a recipe section is rewritten
-    with that section's old->new mapping in a single pass (new ids never cascade
-    into other old ids). Non-recipe sections keep their R-NN references
-    untouched: they point at the global recipe scheme. Bold 'R-NN' headers in
-    non-recipe sections (base preparations such as methods) are renamed to
-    'P-NN' so they stop colliding with recipe ids. Heuristic note: a bold
-    'R-NN' header in a non-recipe section is treated as a preparation, not a
-    recipe reference.
+    Recipe sections declare recipes with markdown headers ('## R-NN' or
+    '### R-NN', possibly preceded by '--- ') or bold recipe headers
+    ('**R-NN. Name**', S6); their headers are renumbered consecutively
+    R-01..R-NN in outline order, and every R-NN token inside a recipe section
+    is rewritten with that section's old->new mapping in a single pass (new ids
+    never cascade into other old ids). Detection and rewrite share the same
+    digit range (S6). Non-recipe sections keep their R-NN references untouched:
+    they point at the global recipe scheme. Heuristic note (S6): a bold 'R-NN'
+    header WITH a separator ('R-NN.', 'R-NN ·', ...) is a recipe header; a bare
+    bold 'R-NN Name' header in a non-recipe section is treated as a preparation
+    (base preparations such as methods), renamed to 'P-NN' so it stops colliding
+    with recipe ids.
 
     Returns (sections, declared_count) with copied section dicts; the input is
     not mutated. Without any recipe header the sections are returned unchanged
@@ -54,7 +88,7 @@ def _renumber_recipes(sections, promised):
         body = section.get("body") or ""
         new_section = dict(section)
         if id(section) in recipe_sections:
-            old_ids = list(dict.fromkeys(int(m) for m in _RECIPE_HEADER_ID_RE.findall(body)))
+            old_ids = _recipe_header_ids(body)
             mapping = {}
             for old in old_ids:
                 mapping[f"R-{old:0{width}d}"] = f"R-{next_id:0{width}d}"
@@ -111,6 +145,14 @@ def assemble_product(state: ExecutorState, config: RunnableConfig | None = None)
 
     S3 (odd/tasks/executor-high-impact.md): records itself as current_node at start
     via the injected progress_reporter (best-effort; never interrupts the run).
+
+    S8 (odd/tasks/executor-quality-wave-2.md): provenance carries the LLM model
+    (from config), the generation timestamp and honest section counters. At this
+    point in the graph ``errors`` holds only the per-section failures recorded by
+    content_generator (an invalid brief short-circuits before this node), so
+    ``sections_failed`` is the error count; sections skipped by a lifecycle stop
+    are counted as neither ok nor failed. No token counts: the executor LLM client
+    returns only the content string and exposes no usage.
     """
     report_node_progress(config, "assemble_product")
     spec = state.get("spec") or {}
@@ -134,6 +176,10 @@ def assemble_product(state: ExecutorState, config: RunnableConfig | None = None)
             "outline": spec.get("outline_source"),
             "content": "generated",
             "brief_provenance": spec.get("provenance"),
+            "llm_model": get_settings().EXECUTOR_LLM_MODEL,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "sections_ok": len(sections),
+            "sections_failed": len(errors),
         },
         "warnings": warnings,
         "errors": errors,

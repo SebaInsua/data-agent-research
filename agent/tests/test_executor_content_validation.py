@@ -5,7 +5,7 @@ satisfy the outline or references recipes outside the promised count
 (evidence from job 2daa4c6f: annexes cited "R-28" for a 25-recipe product).
 """
 
-from app.nodes.executor.assemble_product import assemble_product
+from app.nodes.executor.assemble_product import assemble_product, promised_recipe_count
 
 
 def _state(**overrides):
@@ -98,3 +98,29 @@ def test_preexisting_warnings_are_preserved_alongside_validation():
 
     warnings = result["product"]["warnings"]
     assert "warning previa del planner" in warnings
+
+
+# --- S7 (odd/tasks/executor-quality-wave-2.md): count anchored to a unit word ---
+
+
+def test_count_requires_an_adjacent_unit_word():
+    """S7: a bare number must not promise recipes ('guía de 3 niveles' -> None);
+    the old regex took the first integer anywhere in the text."""
+    assert promised_recipe_count({"first_version": "guía de 3 niveles"}) is None
+    assert promised_recipe_count({"first_version": "3 fases de arranque"}) is None
+    assert promised_recipe_count({"first_version": "a guide of 3 levels"}) is None
+    assert promised_recipe_count({"first_version": "sin numeración"}) is None
+
+
+def test_count_is_extracted_from_unit_anchored_numbers():
+    """S7: number + unit word (receta/unidad/plato y sus formas en, es+en) in
+    either adjacency order yields the count."""
+    assert promised_recipe_count({"first_version": "25 recetas"}) == 25
+    assert promised_recipe_count({"first_version": "1 receta"}) == 1
+    assert promised_recipe_count({"first_version": "3 unidades"}) == 3
+    assert promised_recipe_count({"first_version": "2 platos"}) == 2
+    assert promised_recipe_count({"first_version": "25 recipes"}) == 25
+    assert promised_recipe_count({"first_version": "10 units"}) == 10
+    assert promised_recipe_count({"first_version": "5 dishes"}) == 5
+    assert promised_recipe_count({"first_version": "25 Recetas"}) == 25
+    assert promised_recipe_count({"first_version": "recetas 25"}) == 25

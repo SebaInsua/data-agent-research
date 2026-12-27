@@ -477,3 +477,57 @@ def test_format_elements_survive_model_failure(monkeypatch):
     assert [e["type"] for e in spec["format_elements"]] == [
         "ejercicios", "ejemplos practicos", "pasos guiados",
     ]
+
+
+# --- S9 (odd/tasks/executor-quality-wave-2.md): structured-output validation ---
+
+
+def test_outline_malformed_entries_are_dropped(monkeypatch):
+    """S9: non-string outline items no longer pass through str() coercion
+    ("42", "None", "{'titulo': ...}"); they are dropped structurally."""
+    payload = json.dumps(
+        {"outline": ["Introduccion", 42, None, {"titulo": "x"}, "   ", "Recetas"]},
+        ensure_ascii=False,
+    )
+    monkeypatch.setattr(
+        pp, "call_executor_model", lambda messages, response_format=None: payload
+    )
+
+    spec = pp.product_planner({"brief": BRIEF})["spec"]
+
+    assert spec["outline"] == ["Introduccion", "Recetas"]
+    assert spec["outline_source"] == "llm"
+
+
+def test_outline_non_object_payload_falls_back_to_derived(monkeypatch):
+    """S9: a payload that is not a JSON object (e.g. an array) is a schema
+    violation -> documented deterministic fallback instead of an AttributeError
+    on data.get crashing the node."""
+    monkeypatch.setattr(
+        pp, "call_executor_model", lambda messages, response_format=None: '["a", "b"]'
+    )
+
+    spec = pp.product_planner({"brief": BRIEF})["spec"]
+
+    assert spec["outline_source"] == "derived"
+    assert spec["outline"] == pp._fallback_outline(BRIEF)[:10]
+
+
+def test_image_queries_malformed_values_fall_back_to_deterministic(monkeypatch):
+    """S9: query values that are not non-empty strings are dropped; those
+    sections fall back to the deterministic builder instead of coercing junk
+    (e.g. 42 -> "42", ["plato"] -> "['plato']") into a search query."""
+    titles = ["Recetas", "Introduccion", "Como usar el producto"]
+    queries = {
+        "Recetas": ["plato colorido"],
+        "Introduccion": 42,
+        "Como usar el producto": "persona cocinando",
+    }
+    _stub_model(monkeypatch, titles, queries)
+
+    spec = pp.product_planner({"brief": BRIEF})["spec"]
+    by_section = {entry["section"]: entry["image_query"] for entry in spec["media_plan"]}
+
+    assert by_section["Como usar el producto"] == "persona cocinando"
+    assert by_section["Recetas"] == pp._build_image_query("Recetas", spec)
+    assert by_section["Introduccion"] == pp._build_image_query("Introduccion", spec)

@@ -203,12 +203,27 @@ def _sanitize_title(title):
     return " ".join(cleaned.split())
 
 
+def _sanitize_outline(raw, max_sections):
+    """Structural validation (S9, odd/tasks/executor-quality-wave-2.md): the
+    outline must be a list of strings. Malformed entries (numbers, objects,
+    null) are dropped instead of coerced through str(), and titles that sanitize
+    to empty are dropped too. Returns [] when nothing usable remains so the
+    caller falls back to the deterministic brief-derived outline."""
+    if not isinstance(raw, list):
+        return []
+    titles = [_sanitize_title(item) for item in raw if isinstance(item, str)]
+    return [title for title in titles if title][:max_sections]
+
+
 def _propose_outline(brief, purpose):
     """Ask the model for an outline and the format elements for the product's purpose.
 
     The LLM has discretion to add/remove elements per product within this same call
     (no extra LLM call). Degrades honestly: brief-derived outline plus the fixed
     purpose guide when the model is unavailable or the payload is unusable (S1).
+    S9 (odd/tasks/executor-quality-wave-2.md): the payload is validated
+    structurally — a non-object JSON response is a schema violation that falls
+    back to the derived outline, and non-string outline entries are dropped.
     """
     max_sections = max(1, get_settings().EXECUTOR_MAX_OUTLINE_SECTIONS)
     guide_types = PURPOSE_ELEMENTS.get(purpose, [])
@@ -220,7 +235,7 @@ def _propose_outline(brief, purpose):
         "Puedes agregar o quitar elementos segun el producto; cada elemento indica su "
         "tipo y un topic breve. "
         'Responde SOLO con JSON: {"outline": ["titulo", ...], ' 
-        '"format_elements": [{"type": "...", "topic": "..."}]}. '
+        '"format_elements": [{"type": "...", "topic": "..."}]}. ' 
         f"Basic: {json.dumps(brief, ensure_ascii=False)}"
     )
     try:
@@ -229,12 +244,13 @@ def _propose_outline(brief, purpose):
             response_format={"type": "json_object"},
         )
         data = json.loads(raw)
-        outline = data.get("outline")
-        if isinstance(outline, list) and outline:
-            elements = _sanitize_format_elements(data.get("format_elements"))
-            if not elements:
-                elements = _guide_elements(purpose)
-            return [_sanitize_title(item) for item in outline][:max_sections], "llm", elements
+        if isinstance(data, dict):
+            outline = _sanitize_outline(data.get("outline"), max_sections)
+            if outline:
+                elements = _sanitize_format_elements(data.get("format_elements"))
+                if not elements:
+                    elements = _guide_elements(purpose)
+                return outline, "llm", elements
     except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
         pass
     return (
@@ -347,12 +363,28 @@ def _sanitize_image_query(query):
     return " ".join(words[:_LLM_QUERY_MAX_WORDS])
 
 
+def _sanitize_queries(raw):
+    """Structural validation (S9, odd/tasks/executor-quality-wave-2.md): the
+    queries payload must be an object whose values are non-empty strings.
+    Malformed values are dropped so the section falls back to the deterministic
+    query builder instead of coercing junk (e.g. 42 -> "42") into a query."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        title: query
+        for title, query in raw.items()
+        if isinstance(title, str) and isinstance(query, str) and query.strip()
+    }
+
+
 def _propose_image_queries(spec, outline):
     """Ask the model for one relevant stock-image search query per section.
 
     Returns {section_title: query}; None when the model is unavailable or the
     payload is unusable, so the caller falls back to the deterministic query
-    builder (T10/S1/S6 — replaces title-word concatenation).
+    builder (T10/S1/S6 — replaces title-word concatenation). S9: the payload is
+    validated structurally; a non-object response or malformed values drop to
+    the deterministic builder.
     """
     context = {
         "title": spec.get("title"),
@@ -364,7 +396,7 @@ def _propose_image_queries(spec, outline):
         "(2 a 6 palabras) para una foto de stock relevante a ESA seccion "
         "(bancos Pexels/Pixabay). La query debe describir que se ve en la foto, "
         "no el titulo del capitulo. "
-        'Responde SOLO con JSON: {"queries": {"<titulo exacto de la seccion>": "<query>"}}. '
+        'Responde SOLO con JSON: {"queries": {"<titulo exacto de la seccion>": "<query>"}}. ' 
         f"Producto: {json.dumps(context, ensure_ascii=False)}. "
         f"Secciones: {json.dumps(outline, ensure_ascii=False)}"
     )
@@ -374,8 +406,8 @@ def _propose_image_queries(spec, outline):
             response_format={"type": "json_object"},
         )
         data = json.loads(raw)
-        queries = data.get("queries")
-        if isinstance(queries, dict) and queries:
+        queries = _sanitize_queries(data.get("queries")) if isinstance(data, dict) else {}
+        if queries:
             return queries
     except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
         pass
