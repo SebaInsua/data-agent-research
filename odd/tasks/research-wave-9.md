@@ -63,7 +63,7 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 | T0 | — | Promoción a spec + mirror Engram + todo | parent | (docs) |
 | T1 | S1 | Probes precio hotmart: checkout/purchase API por refcode, campañas, oferta opaca | parent | `b1be0ac` (docs/evidence) |
 | T2 | S1 | Precio por **descripción** en `hotmart_categories`: extracción con regex monetaria (R$/US$/MX$/€), guardas de salario/cuotas, `commercial.price`+`facts.price`, tests RED→GREEN | parent | `60e52dd` |
-| T3 | S1 | Regresión + run live: criterio de cierre S1 (band real sample ≥ 3) | parent | — |
+| T3 | S1 | Regresión + run live: criterio de cierre S1 (band real sample ≥ 3) | parent | **cerrada**: regresión 796/35; r1–r4 live; **S1 ✓** (L8) |
 | T4 | S2 | Reddit sin OAuth: probe endpoints públicos → modo anónimo o descartar | parent | `a859ab4` (veredicto: descartar, L6) |
 | T5 | S2 | Run live corto con evidencia `reddit` en el dump (si T4 da modo anónimo) | parent | dropped (T4 no dio modo anónimo) |
 | T6 | S3 | Entrega: rama completa como **V3** tras mejora significativa verificada (L3) | parent + usuario | — |
@@ -164,6 +164,19 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
   - **r4** (cierre S1): mercado «cursos de marketing digital y ventas» / segmento
     «agentes de ventas y consultores independientes» → categorías marketing-e-vendas /
     finanzas-e-negocios, donde los productos con precio son los relevantes.
+  - **r4 resultado (23 min, 148KB, completed, errors=0)**: 12 candidatos, **8 hotmart**,
+    **1 con precio observado**: «Academia Digital de Ventas»
+    (`la-universidad-del-closer/Q88875664N`) **3000 USD**; su evidencia trae
+    `commercial: {price: 3000.0, currency: USD, rating: 4.5, reviews: 16}` — precio
+    observado vía descripción (T2), no inferido. Band **`real USD sample=4`**
+    (20/60/100/3000). 7 evidencias con `commercial.price` (2 de producto hotmart real,
+    5 de páginas/landing con precio en texto).
+  - **Veredicto S1: CERRADA** — (1) ≥1 run live con candidato hotmart con `price`
+    observado (r4: 3000 USD desde descripción) ✓; (2) band `provenance: real` con
+    sample ≥ 3 (r4 sample=4; r2 sample=3) ✓. Residual menor: la etiqueta
+    `provenance.price` a nivel candidato dice `derived` aunque el precio proviene del
+    bloque `commercial` observado de la evidencia (artefacto de la agregación,
+    no del origen del dato) — pin para ola futura.
 
 ---
 
