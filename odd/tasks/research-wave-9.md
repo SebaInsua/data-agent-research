@@ -222,7 +222,7 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 
 ## Higiene pendiente
 
-- **Slice boundary (registrado 2026-12-27)**: ~30.502 líneas authored / 124 commits sobre
+- **Slice boundary (registrado 2026-12-27)**: ~30.690 líneas authored / 129 commits sobre
   origin/main (lock files excluidos). Forma de entrega: V3 completa (L3, T6).
 - Scratch de probes en `/tmp` (`probe_hotmart*.py`, `probe_wave6*.py`, `/tmp/research_suite.log`).
 - Jobs de background terminados (job-3/4/12..38) — limpiar si molestan.
