@@ -60,6 +60,11 @@ def _sanitize_body(text):
     return "\n".join(normalized)
 
 
+def _error_detail(exc):
+    """Human-readable error detail with its type, for honest section error records."""
+    return f"{type(exc).__name__}: {exc}"
+
+
 def _draft_section_prompt(spec, chapter_title, element=None):
     """Build the drafting prompt with coherence (S2) and language (S4) guardrails.
 
@@ -108,6 +113,13 @@ def _draft_with_retry(spec, chapter_title, settings, element=None):
 
     S1/T1 (odd/tasks/executor-quality-hardening.md): a single Strata timeout must not
     drop an outline section; only after all attempts fail is the section reported.
+
+    T1 (odd/tasks/executor-high-impact.md, S1): no exception may escape this function.
+    ServiceUnavailableError is the transient class (the LLM client wraps timeouts,
+    connection errors and malformed responses into it) and keeps the existing backoff
+    policy. Any other exception is deterministic (JSON/parse errors, client bugs):
+    retrying cannot help, so it is recorded immediately as THIS section's error with
+    its type and detail; sibling sections stay intact.
     """
     attempts = max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS)
     backoff_base = settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS
@@ -119,6 +131,8 @@ def _draft_with_retry(spec, chapter_title, settings, element=None):
             last_error = str(exc)
             if attempt < attempts:
                 time.sleep(backoff_base * (2 ** (attempt - 1)))
+        except Exception as exc:
+            return (False, chapter_title, _error_detail(exc))
     return (False, chapter_title, last_error)
 
 
@@ -152,6 +166,14 @@ def _proofread_body(chapter_title, body, settings):
     Honest degradation: if the model is unavailable, returns empty text, or perturbs the
     recipe-id tokens, the original drafted body is kept unchanged. This reduces typos
     without ever risking the artifact's structural validation.
+
+    T1 (odd/tasks/executor-high-impact.md, S1): a proofread failure must never kill the
+    graph. ServiceUnavailableError keeps the existing retry/backoff and silently keeps
+    the draft (previous behavior). Any other exception keeps the draft and returns a
+    warning recording the proofread failure with its type and detail, so the section
+    survives with its drafted body.
+
+    Returns (body, warning) with ``warning`` None when no proofread error occurred.
     """
     attempts = max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS)
     backoff_base = settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS
@@ -164,13 +186,19 @@ def _proofread_body(chapter_title, body, settings):
             if attempt < attempts:
                 time.sleep(backoff_base * (2 ** (attempt - 1)))
             continue
+        except Exception as exc:
+            warning = (
+                f"el proofreading de la seccion '{chapter_title}' fallo "
+                f"({_error_detail(exc)}); se conservo el borrador"
+            )
+            return body, warning
         corrected = str(corrected or "")
         if not corrected.strip():
-            return body
+            return body, None
         if _recipe_token_signature(corrected) != _recipe_token_signature(body):
-            return body
-        return corrected
-    return body
+            return body, None
+        return corrected, None
+    return body, None
 
 
 def _draft_and_proofread(spec, chapter_title, settings, element=None):
@@ -178,14 +206,18 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None):
 
     When EXECUTOR_PROOFREAD_ENABLED is false the correction pass is skipped entirely and the
     sanitized draft is returned as-is (A/B switch: halves the generator's LLM calls).
+
+    Returns (ok, chapter, payload, warning): ``warning`` is None except when the
+    proofread failed with a non-transient error and the draft was kept (T1/S1).
     """
     ok, chapter, payload = _draft_with_retry(spec, chapter_title, settings, element)
     if not ok:
-        return (False, chapter, payload)
+        return (False, chapter, payload, None)
     cleaned = _sanitize_body(payload)
     if not settings.EXECUTOR_PROOFREAD_ENABLED:
-        return (True, chapter, cleaned)
-    return (True, chapter, _proofread_body(chapter_title, cleaned, settings))
+        return (True, chapter, cleaned, None)
+    body, warning = _proofread_body(chapter_title, cleaned, settings)
+    return (True, chapter, body, warning)
 
 
 def _element_block_title(element):
@@ -201,6 +233,12 @@ def content_generator(state: ExecutorState) -> dict:
     Planned format elements (purpose-aware formatting, S1/S2) are drafted the same way
     and rendered as content blocks appended to the sections pipeline; malformed entries
     are skipped and failed elements degrade honestly (no fabrication).
+
+    T1 (odd/tasks/executor-high-impact.md, S1): no section error escapes this node.
+    A failing section (draft or proofread) is recorded in ``errors`` (plain strings,
+    as assemble_product consumes) without touching its siblings; proofread failures
+    keep the drafted body and surface as ``warnings`` merged with any pre-existing
+    state warnings (the state key has no reducer, so brief warnings must be carried).
     """
     spec = state.get("spec") or {}
     outline = spec.get("outline") or []
@@ -218,9 +256,15 @@ def content_generator(state: ExecutorState) -> dict:
 
     def _run_job(job):
         kind, payload = job
-        if kind == "section":
-            return _draft_and_proofread(spec, payload, settings)
-        return _draft_and_proofread(spec, _element_block_title(payload), settings, element=payload)
+        try:
+            if kind == "section":
+                return _draft_and_proofread(spec, payload, settings)
+            return _draft_and_proofread(spec, _element_block_title(payload), settings, element=payload)
+        except Exception as exc:
+            # Last-resort guard (T1/S1): nothing may escape executor.map; the job is
+            # recorded as this section's/element's error instead of killing the graph.
+            title = payload if kind == "section" else _element_block_title(payload)
+            return (False, title, _error_detail(exc), None)
 
     results = []
     if jobs:
@@ -229,11 +273,16 @@ def content_generator(state: ExecutorState) -> dict:
 
     sections = []
     errors = []
-    for (kind, _payload), (ok, chapter, payload) in zip(jobs, results):
+    # 'warnings' has no state reducer: return the pre-existing warnings (brief
+    # inheritance) plus this node's new proofread warnings, never overwrite them.
+    warnings = list(state.get("warnings") or [])
+    for (kind, _payload), (ok, chapter, payload, warning) in zip(jobs, results):
         if ok:
             sections.append({"title": chapter, "body": _sanitize_body(payload)})
+            if warning:
+                warnings.append(warning)
         else:
             what = "la seccion" if kind == "section" else "el bloque de formato"
             errors.append(f"no se pudo redactar {what} '{chapter}': {payload}")
 
-    return {"sections": sections, "errors": errors}
+    return {"sections": sections, "errors": errors, "warnings": warnings}

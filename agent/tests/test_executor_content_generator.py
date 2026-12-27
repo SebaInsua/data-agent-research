@@ -356,6 +356,113 @@ def test_malformed_format_elements_are_skipped(monkeypatch):
     assert result["errors"] == []
 
 
+# --- T1 (odd/tasks/executor-high-impact.md, S1): catch-all de error por seccion ---
+
+def test_non_service_unavailable_draft_error_fails_only_that_section(monkeypatch):
+    """S1: cualquier excepcion no-ServiceUnavailable del draft queda registrada como
+    error de ESA seccion (con tipo y detalle); las secciones hermanas completan y
+    nada se propaga por executor.map."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    draft_calls = []
+
+    def broken_call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta") and "Semana 2" in prompt:
+            draft_calls.append(prompt)
+            raise ValueError("respuesta ilegible del modelo")
+        return "texto de la seccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", broken_call)
+
+    result = cg.content_generator({
+        "spec": {"outline": ["Semana 1", "Semana 2"], "title": "t", "audience": "a"}
+    })
+
+    assert [s["title"] for s in result["sections"]] == ["Semana 1"]
+    assert len(result["errors"]) == 1
+    assert "Semana 2" in result["errors"][0]
+    assert "ValueError" in result["errors"][0]
+    assert "respuesta ilegible del modelo" in result["errors"][0]
+    # El ValueError es un error determinista (no transitorio): no se reintenta;
+    # solo ServiceUnavailableError entra en el backoff existente.
+    assert len(draft_calls) == 1
+
+
+def test_non_service_unavailable_proofread_error_keeps_draft_and_warns(monkeypatch):
+    """S1: un proofread que explota no mata el grafo: se conserva el borrador y se
+    registra un warning de proofreading (degradacion honesta, sin fabricar nada)."""
+    monkeypatch.setattr(
+        cg, "get_settings", lambda: _resilience_settings(EXECUTOR_CONTENT_MAX_ATTEMPTS=1)
+    )
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta"):
+            return "texto del borrador"
+        raise KeyError("choices")
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto del borrador"}]
+    assert result["errors"] == []
+    assert any("proofreading" in w and "Semana 1" in w for w in result.get("warnings", []))
+
+
+def test_proofread_warning_preserves_preexisting_state_warnings(monkeypatch):
+    """PRESERVE: los warnings previos del estado (herencia del brief) sobreviven al
+    warning nuevo de proofreading; el nodo los devuelve combinados."""
+    monkeypatch.setattr(
+        cg, "get_settings", lambda: _resilience_settings(EXECUTOR_CONTENT_MAX_ATTEMPTS=1)
+    )
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta"):
+            return "texto del borrador"
+        raise ValueError("boom")
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator({
+        "spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"},
+        "warnings": ["warning del brief"],
+    })
+
+    assert "warning del brief" in result["warnings"]
+    assert any("proofreading" in w for w in result["warnings"])
+
+
+def test_failed_section_artifact_keeps_successful_sections_and_lists_errors(monkeypatch):
+    """S1 ponta a ponta (nodo + ensamblador): con una seccion rota el artefacto se
+    arma igual, conserva las secciones exitosas, lista la fallida en errors y no
+    fabrica contenido para la ausente."""
+    from app.nodes.executor.assemble_product import assemble_product
+
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+
+    def broken_call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta") and "Semana 2" in prompt:
+            raise ValueError("respuesta ilegible del modelo")
+        return "texto de la seccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", broken_call)
+
+    spec = {"outline": ["Semana 1", "Semana 2"], "title": "t", "audience": "a"}
+    generated = cg.content_generator({"spec": spec})
+    result = assemble_product({"spec": spec, "executor_id": "ex-t1", **generated})
+
+    assert result["status"] == "succeeded"
+    assert [s["title"] for s in result["product"]["content"]] == ["Semana 1"]
+    assert len(result["product"]["errors"]) == 1
+    assert "Semana 2" in result["product"]["errors"][0]
+    assert result["product"]["metadata"]["generated_sections"] == 1
+
+
 def test_spec_without_format_elements_keeps_section_pipeline(monkeypatch):
     """PRESERVE: sin format_elements el pipeline de secciones no cambia."""
     monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
