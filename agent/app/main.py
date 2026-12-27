@@ -668,6 +668,19 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
 
         heartbeat_stop_event = asyncio.Event()
 
+        # S3 (odd/tasks/executor-high-impact.md): best-effort progress reporting.
+        # The executor graph runs via ainvoke (no stream events to watch, unlike the
+        # research astream loop), so progress is node-callable through the same
+        # config.configurable injection channel as T2's lifecycle_check: each graph
+        # node reports its own name at start; the nodes swallow any failure (the
+        # report_node_progress helper), so a failed write never interrupts the run.
+        def progress_reporter(current_node):
+            store.update_progress(
+                execution_id=execution_id,
+                lease_fencing_token=fencing_token,
+                current_node=current_node,
+            )
+
         async def heartbeat_loop():
             while not heartbeat_stop_event.is_set():
                 await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
@@ -692,6 +705,7 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
                     "thread_id": execution_id,
                     "checkpoint_ns": "executor",
                     "lifecycle_check": lifecycle_check,
+                    "progress_reporter": progress_reporter,
                 }}
             )
 

@@ -285,6 +285,45 @@ def test_executor_delete_terminal_execution_returns_200_unchanged(client):
     assert "cancellation_requested_at" not in store.executions[execution_id]
 
 
+def test_executor_route_get_exposes_progress_fields_when_present(client):
+    """S3 (odd/tasks/executor-high-impact.md): the GET exposes current_node and
+    node_updated_at alongside the existing fields when the row carries them."""
+    store = client.app.state.executor_execution_store
+    _seed_execution(
+        store, "exec-prog", "running",
+        current_node="content_generator",
+        node_updated_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+    response = client.get("/v1/executor-executions/exec-prog", headers=_auth())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["current_node"] == "content_generator"
+    assert body["node_updated_at"]
+
+
+def test_executor_route_get_omits_progress_fields_when_absent(client):
+    """S3: fields are exposed only when present in the row — a row without them
+    (migration not yet applied, or nothing reported) omits both keys entirely."""
+    store = client.app.state.executor_execution_store
+    execution_id = str(uuid.uuid4())
+    _seed_execution(store, execution_id, "queued")
+
+    response = client.get(f"/v1/executor-executions/{execution_id}", headers=_auth())
+    assert response.status_code == 200
+    body = response.json()
+    assert "current_node" not in body
+    assert "node_updated_at" not in body
+
+    # Migration applied but no node has reported yet: values are None -> omitted.
+    _seed_execution(store, execution_id, "queued", current_node=None, node_updated_at=None)
+    response = client.get(f"/v1/executor-executions/{execution_id}", headers=_auth())
+    assert response.status_code == 200
+    body = response.json()
+    assert "current_node" not in body
+    assert "node_updated_at" not in body
+
+
 def test_executor_route_get_not_found(client):
     response = client.get("/v1/executor-executions/unknown-id", headers=_auth())
     assert response.status_code == 404

@@ -303,6 +303,13 @@ async def get_executor_execution(request: Request, execution_id: str):
     if execution.get("ended_at"):
         response_data["ended_at"] = execution["ended_at"]
 
+    # S3 (odd/tasks/executor-high-impact.md): real-time progress, exposed only when
+    # the row carries it (migration 007 applied and a node has reported).
+    if execution.get("current_node"):
+        response_data["current_node"] = execution["current_node"]
+    if execution.get("node_updated_at"):
+        response_data["node_updated_at"] = execution["node_updated_at"]
+
     if execution["state"] == "succeeded" and execution.get("result_body"):
         response_data["result"] = execution["result_body"]
 

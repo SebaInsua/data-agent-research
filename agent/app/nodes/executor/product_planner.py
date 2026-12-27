@@ -1,9 +1,11 @@
 import json
 import re
 
+from langchain_core.runnables import RunnableConfig
+
 from app.core.config import get_settings
 from app.core.exceptions import ServiceUnavailableError
-from app.graph.executor.state import ExecutorState
+from app.graph.executor.state import ExecutorState, report_node_progress
 from app.nodes.executor.assemble_product import promised_recipe_count
 from app.services.executor_llm_service import call_executor_model
 
@@ -413,8 +415,13 @@ def _derive_bonus_plan(spec):
     return ["checklist"]
 
 
-def product_planner(state: ExecutorState) -> dict:
-    """Build the product spec from the brief, enriching the outline with the model."""
+def product_planner(state: ExecutorState, config: RunnableConfig | None = None) -> dict:
+    """Build the product spec from the brief, enriching the outline with the model.
+
+    S3 (odd/tasks/executor-high-impact.md): records itself as current_node at start
+    via the injected progress_reporter (best-effort; never interrupts the run).
+    """
+    report_node_progress(config, "product_planner")
     brief = state.get("brief") or {}
     spec = _derive_spec(brief)
     outline, source, format_elements = _propose_outline(brief, spec["purpose"])

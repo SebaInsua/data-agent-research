@@ -45,6 +45,45 @@ CONFIG = {"configurable": {"thread_id": "t-test"}}
 
 @patch("app.nodes.executor.content_generator.call_executor_model", return_value="contenido de la seccion")
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
+def test_executor_graph_nodes_report_progress_via_config(_planner, _generator):
+    """S3 (odd/tasks/executor-high-impact.md): each node records itself as current_node
+    through the progress_reporter injected via config.configurable (T2's channel),
+    in graph order."""
+    reported = []
+    config = {"configurable": {
+        "thread_id": "t-progress",
+        "progress_reporter": reported.append,
+    }}
+    graph = build_executor_graph()
+    result = graph.invoke({"executor_id": "ex-prog", "brief": BRIEF}, config=config)
+
+    assert result["status"] == "succeeded"
+    assert reported == [
+        "brief_loader", "product_planner", "content_generator", "assemble_product",
+    ]
+
+
+@patch("app.nodes.executor.content_generator.call_executor_model", return_value="contenido de la seccion")
+@patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
+def test_executor_graph_progress_failure_does_not_break_execution(_planner, _generator):
+    """S3 best-effort contract: a failing progress write (e.g. fencing mismatch surfacing
+    as an error) must never interrupt the graph execution."""
+    def broken_reporter(node_name):
+        raise RuntimeError("progress store down")
+
+    config = {"configurable": {
+        "thread_id": "t-prog-fail",
+        "progress_reporter": broken_reporter,
+    }}
+    graph = build_executor_graph()
+    result = graph.invoke({"executor_id": "ex-prog-fail", "brief": BRIEF}, config=config)
+
+    assert result["status"] == "succeeded"
+    assert len(result["product"]["content"]) == 3
+
+
+@patch("app.nodes.executor.content_generator.call_executor_model", return_value="contenido de la seccion")
+@patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_executor_graph_happy_path(_planner, _generator):
     graph = build_executor_graph()
     result = graph.invoke({"executor_id": "ex-1", "brief": BRIEF}, config=CONFIG)

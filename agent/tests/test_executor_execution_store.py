@@ -27,6 +27,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import psycopg
@@ -41,6 +42,9 @@ from app.services.research_execution_store import (
 
 MIGRATION_005 = (
     Path(__file__).resolve().parent.parent / "migrations" / "005_create_executor_executions_table.sql"
+)
+MIGRATION_007 = (
+    Path(__file__).resolve().parent.parent / "migrations" / "007_add_executor_progress_columns.sql"
 )
 
 
@@ -67,6 +71,15 @@ def _apply_migration_005(conn) -> None:
             cur.execute(stmt)
 
 
+def _apply_migration_007(conn) -> None:
+    """Apply migration 007 idempotently (ADD COLUMN IF NOT EXISTS throughout)."""
+    text = MIGRATION_007.read_text(encoding="utf-8")
+    lines = [re.sub(r"--.*$", "", ln) for ln in text.splitlines()]
+    with conn.cursor() as cur:
+        for stmt in [s.strip() for s in "\n".join(lines).split(";") if s.strip()]:
+            cur.execute(stmt)
+
+
 @pytest.fixture
 def store(monkeypatch):
     """ExecutorExecutionStore over a real test-database connection (rollback-safe)."""
@@ -83,6 +96,7 @@ def store(monkeypatch):
 
     try:
         _apply_migration_005(conn)
+        _apply_migration_007(conn)
         conn.commit()
         yield ExecutorExecutionStore(ConnectionAdapter(conn))
     finally:
@@ -169,6 +183,83 @@ def test_request_cancellation_on_terminal_state_returns_false_unchanged(store):
     assert success is False
     assert row["state"] == "succeeded"
     assert not row.get("cancellation_requested_at")
+
+
+class TestUpdateProgress:
+    """S3 (odd/tasks/executor-high-impact.md): ExecutorExecutionStore.update_progress
+    persists the active graph node with fencing, mirroring research_execution_store."""
+
+    def _run_update(self, rowcount):
+        return self._run_update_with_ids(str(uuid4()), str(uuid4()), rowcount)
+
+    def _run_update_with_ids(self, execution_id, fencing_token, rowcount):
+        class FakeCursor:
+            def __init__(self):
+                self.rowcount = rowcount
+                self.sql = None
+                self.params = None
+
+            def execute(self, sql, params):
+                self.sql = sql
+                self.params = params
+
+        fake_cursor = FakeCursor()
+        mock_txn = MagicMock()
+        mock_txn.__enter__ = lambda s: fake_cursor
+        mock_txn.__exit__ = lambda s, *a: None
+
+        unit_store = ExecutorExecutionStore(MagicMock())
+        with patch(
+            "app.services.executor_execution_store.transaction_context",
+            return_value=mock_txn,
+        ):
+            result = unit_store.update_progress(execution_id, fencing_token, "content_generator")
+        return result, fake_cursor
+
+    def test_update_progress_sets_current_node_with_fencing(self):
+        """Fencing match (rowcount > 0) -> True; the UPDATE sets both progress columns
+        and fences on lease_token."""
+        result, cursor = self._run_update(rowcount=1)
+
+        assert result is True, "update_progress should report a row updated"
+        assert cursor.sql is not None, "update_progress must execute an UPDATE"
+        assert "current_node" in cursor.sql, "must set current_node"
+        assert "node_updated_at" in cursor.sql, "must set node_updated_at"
+        assert "lease_token" in cursor.sql, "must fence on lease_token"
+
+    def test_update_progress_returns_false_on_fencing_mismatch(self):
+        """Fencing mismatch (rowcount == 0) -> False; callers treat it as non-fatal."""
+        result, _cursor = self._run_update(rowcount=0)
+        assert result is False
+
+    def test_update_progress_raises_on_malformed_fencing_token(self):
+        """S3 boundary: a malformed UUID raises (never silently succeeds);
+        report_node_progress's swallow-all is what keeps the graph safe."""
+        with pytest.raises(ValueError):
+            self._run_update_with_ids("not-a-uuid", "also-bad", rowcount=1)
+
+
+@pytest.mark.integration
+def test_update_progress_fences_on_lease_token_and_get_execution_reads_it(store):
+    """S3: against the real test DB, update_progress writes current_node/node_updated_at
+    only when the fencing token matches; get_execution reads them back."""
+    ids = _create_sample_execution(store)
+    claimed = store.claim_work(datetime.now(timezone.utc))
+    assert claimed is not None
+    execution_id, fencing_token, prior_state = claimed
+    assert execution_id == ids["execution_id"]
+
+    # Fencing mismatch: another worker's token must not write.
+    assert store.update_progress(execution_id, str(uuid4()), "content_generator") is False
+    row = store.get_execution(execution_id)
+    assert row.get("current_node") is None
+    assert row.get("node_updated_at") is None
+
+    # Matching token: progress is written and readable through get_execution.
+    assert store.update_progress(execution_id, fencing_token, "content_generator") is True
+    row = store.get_execution(execution_id)
+    assert row["current_node"] == "content_generator"
+    assert row.get("node_updated_at") is not None
 
 
 @pytest.mark.integration

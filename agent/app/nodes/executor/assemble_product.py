@@ -1,6 +1,8 @@
 import re
 
-from app.graph.executor.state import ExecutorState
+from langchain_core.runnables import RunnableConfig
+
+from app.graph.executor.state import ExecutorState, report_node_progress
 
 _RECIPE_ID_RE = re.compile(r"\bR-(\d{1,4})\b")
 _RECIPE_HEADER_ID_RE = re.compile(r"##\s*R-(\d{1,3})")
@@ -104,8 +106,13 @@ def _validate_content(spec, sections, declared_recipes=0):
     return warnings
 
 
-def assemble_product(state: ExecutorState) -> dict:
-    """Combine spec + generated content into the immutable product artifact."""
+def assemble_product(state: ExecutorState, config: RunnableConfig | None = None) -> dict:
+    """Combine spec + generated content into the immutable product artifact.
+
+    S3 (odd/tasks/executor-high-impact.md): records itself as current_node at start
+    via the injected progress_reporter (best-effort; never interrupts the run).
+    """
+    report_node_progress(config, "assemble_product")
     spec = state.get("spec") or {}
     sections = state.get("sections") or []
     errors = state.get("errors") or []

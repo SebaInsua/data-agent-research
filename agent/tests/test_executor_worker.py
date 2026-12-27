@@ -69,6 +69,7 @@ class FakeWorkerStore:
     def __init__(self, row):
         self.row = dict(row)
         self.finalize_calls = []
+        self.progress_calls = []
         self.reads = 0
 
     def get_execution(self, execution_id):
@@ -76,6 +77,12 @@ class FakeWorkerStore:
         return self.row
 
     def heartbeat(self, execution_id, lease_fencing_token, heartbeat_interval_seconds=None):
+        return True
+
+    def update_progress(self, execution_id, lease_fencing_token, current_node):
+        """Mirror of ExecutorExecutionStore.update_progress's observable effects."""
+        self.progress_calls.append({"current_node": current_node, "fencing_token": lease_fencing_token})
+        self.row["current_node"] = current_node
         return True
 
     def finalize_execution(
@@ -154,6 +161,45 @@ def test_worker_finalizes_cancelled_without_running_when_cancelled_at_claim():
     assert len(store.finalize_calls) == 1
     assert store.finalize_calls[0]["state"] == "cancelled"
     assert store.finalize_calls[0]["error_code"] is None
+
+
+@patch("app.nodes.executor.content_generator.call_executor_model", return_value="contenido de la seccion")
+@patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
+def test_worker_persists_progress_across_graph_nodes(_planner, _generator):
+    """S3 (odd/tasks/executor-high-impact.md): the worker injects a progress_reporter
+    bound to the execution's fencing token; each graph node records itself, so the row's
+    current_node advances across the graph."""
+    store = FakeWorkerStore(_row())
+    graph = build_executor_graph()
+
+    ok, state, result = _run_worker(store, graph)
+
+    assert ok is True
+    assert state == "succeeded"
+    assert [call["current_node"] for call in store.progress_calls] == [
+        "brief_loader", "product_planner", "content_generator", "assemble_product",
+    ]
+    assert all(call["fencing_token"] == "fence-token" for call in store.progress_calls)
+
+
+@patch("app.nodes.executor.content_generator.call_executor_model", return_value="contenido de la seccion")
+@patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
+def test_worker_progress_failure_does_not_break_execution(_planner, _generator):
+    """S3 best-effort contract: a progress write that raises must never break the run."""
+    store = FakeWorkerStore(_row())
+
+    def broken_update_progress(execution_id, lease_fencing_token, current_node):
+        raise RuntimeError("progress store down")
+
+    store.update_progress = broken_update_progress
+    graph = build_executor_graph()
+
+    ok, state, result = _run_worker(store, graph)
+
+    assert ok is True
+    assert state == "succeeded"
+    assert len(store.finalize_calls) == 1
+    assert store.finalize_calls[0]["state"] == "succeeded"
 
 
 @patch("app.nodes.executor.content_generator.call_executor_model", return_value="contenido de la seccion")

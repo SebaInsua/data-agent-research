@@ -6,7 +6,7 @@ from langchain_core.runnables import RunnableConfig
 
 from app.core.config import get_settings
 from app.core.exceptions import ServiceUnavailableError
-from app.graph.executor.state import ExecutorState
+from app.graph.executor.state import ExecutorState, report_node_progress
 from app.nodes.executor.assemble_product import promised_recipe_count
 from app.services.executor_llm_service import call_executor_model
 
@@ -252,7 +252,11 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
     is not a section failure). Sections already in flight complete, because jobs are
     pre-submitted to the ThreadPoolExecutor and an in-flight LLM call cannot be
     interrupted. The stop reason itself is recorded by the worker's closure, not here.
+
+    S3 (odd/tasks/executor-high-impact.md): records itself as current_node at start
+    via the injected progress_reporter (best-effort; never interrupts the run).
     """
+    report_node_progress(config, "content_generator")
     lifecycle_check = None
     if config:
         lifecycle_check = (config.get("configurable") or {}).get("lifecycle_check")
