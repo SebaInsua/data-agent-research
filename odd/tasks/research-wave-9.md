@@ -64,10 +64,10 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 | T1 | S1 | Probes precio hotmart: checkout/purchase API por refcode, campañas, oferta opaca | parent | `b1be0ac` (docs/evidence) |
 | T2 | S1 | Precio por **descripción** en `hotmart_categories`: extracción con regex monetaria (R$/US$/MX$/€), guardas de salario/cuotas, `commercial.price`+`facts.price`, tests RED→GREEN | parent | `60e52dd` |
 | T3 | S1 | Regresión + run live: criterio de cierre S1 (band real sample ≥ 3) | parent | — |
-| T4 | S2 | Reddit sin OAuth: probe endpoints públicos → modo anónimo o descartar | parent | — (veredicto: descartar, L6) |
+| T4 | S2 | Reddit sin OAuth: probe endpoints públicos → modo anónimo o descartar | parent | `a859ab4` (veredicto: descartar, L6) |
 | T5 | S2 | Run live corto con evidencia `reddit` en el dump (si T4 da modo anónimo) | parent | dropped (T4 no dio modo anónimo) |
 | T6 | S3 | Entrega: rama completa como **V3** tras mejora significativa verificada (L3) | parent + usuario | — |
-| T7 | S4 | 2–3 gaps de auditoría §4 (opcional) | parent | — |
+| T7 | S4 | 2–3 gaps de auditoría §4 (opcional) | parent | — (elegidos #4/#6/#2; L7) |
 
 ## Log
 
@@ -120,6 +120,25 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
     0 reddit.
   - Decisión: **descartar por ahora** (L4: «buscar otra forma o descartarlo»); T5 dropped;
     residual reactivable iff creds de app desde otra red/IP o mirror público viable.
+- **L7** (evidence, 2026-12-27, T7 gaps §4): selección de gaps y hallazgos.
+  - Gaps elegidos (3): **#4** `geographic_ratio` nunca confirmado > 0 en run live (se
+    verifica del dump de job-4 al cerrar T3) · **#6** los 4 archivos raíz nunca analizados ·
+    **#2** error cases timeout/empty sin testear. Descartados: #1/#8 (requieren runs live
+    adicionales), #3/#5/#7 (medianos, dependen de executor/medición).
+  - **Gap #6 resuelto**: `audit_metrics_real_results.txt`, `eval_output.txt`,
+    `real_research_after_fixes.txt`, `real_research_diagnosis.txt` no existen en el repo ni
+    en `git log --all` (nunca fueron trackeados; scratch de la sesión de auditoría,
+    borrados en limpieza) → gap «lost/moot»; el doc de auditoría queda como artefacto
+    vivo. Backend/frontend siguen sin auditar (fuera de alcance de los 3 elegidos).
+  - **Gap #2 acotado**: `llm_planner` (25+ tests wave-5) y `fact_extraction` (24 tests
+    wave-6) ya cubren timeout/500/404/connection/malformed/empty/schema. Huecos reales
+    fijados en `tests/research/test_wave9_error_cases.py` (8 tests): `_fetch_category` a
+    nivel `requests` (200 passthrough, 500 → HTTPError vía raise_for_status, timeout →
+    degraded con reason `fetch_error`; wave-8 mockeaba el seam, no el contrato HTTP)
+    + `extract_commercial_info` empty/None/garbage/url desconocida.
+  - Hallazgos menores: `urlparse(None)` no crashea en `_extract_marketplace` ✓; el parámetro
+    `detail` de `degraded()` **no aterriza en `source_metadata`** (solo `reason`) —
+    pin del test ajustado a lo observable; residual para una ola futura.
 
 ---
 
