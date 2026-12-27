@@ -188,7 +188,8 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
     `iniciar-docker.sh`).
   - Merge `main ← feat/product-visual-media` --no-ff (76 commits, 0 behind) +
     tag local `V3`. Push a origin = decisión del usuario (pendiente de su ok).
-  - Verificación de entrega: regresión completa desde `main` (post-merge).
+  - Verificación de entrega: regresión completa desde `main` (post-merge):
+    **804 passed / 35 skipped, exit 0 en 5:42** (796 baseline + 8 T7c) ✓.
 
 ---
 
