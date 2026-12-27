@@ -54,6 +54,29 @@ The project is currently in an experimental development stage.
 
 Current work focuses on improving research quality, evidence relevance, workflow orchestration, and the integration between the agent and backend.
 
+### Recent Improvements (2026-12-04)
+
+**Worker Filtering Fix:**
+- Reduced body length threshold from 100 to 75 characters to capture valid short snippets
+- No missing_data cases detected in testing
+- Documentation: `docs/ai-context/research/WORKER_FILTER_FIX.md`
+
+**Planner Queries Improvement:**
+- Removed `site:` restrictions from Twitter/Instagram queries in problems area
+- Added pain point phrase queries for better relevance
+- Reddit remains the most effective source for problems
+
+**Evaluator Rationale Enhancement:**
+- Added `has_sales_data` field with conditional logic
+- Rationale now distinguishes between commercial and non-commercial evidence
+- More precise and useful information for users
+
+### Known Limitations
+
+1. **Twitter/Instagram:** Do not return results with current queries (API limitations)
+2. **Problems Area:** Fewer results compared to demand/competitors areas
+3. **Pain Point Phrases:** Do not work well with current search providers
+
 ## Goals
 
 - Improve research accuracy and source relevance.

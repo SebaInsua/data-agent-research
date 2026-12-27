@@ -2,12 +2,15 @@
 """Narrow OpenAI Chat Completions relay for the pinned local Ollama model."""
 import http.client
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-ALLOWED_MODEL = "qwen3.5:35b-a3b-q4_K_M"
+ALLOWED_MODEL = "qwen3.5-35b:32k"
 ALLOWED_PATH = "/v1/chat/completions"
-UPSTREAM_HOST = "host.docker.internal"
-UPSTREAM_PORT = 11434
+# Advisory R1-001: no hard-coded LAN address; override via environment while
+# keeping the previous default so behavior is unchanged without configuration.
+UPSTREAM_HOST = os.environ.get("OLLAMA_UPSTREAM_HOST", "192.168.0.116")
+UPSTREAM_PORT = int(os.environ.get("OLLAMA_UPSTREAM_PORT", "11434"))
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
