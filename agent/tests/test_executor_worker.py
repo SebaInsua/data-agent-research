@@ -70,6 +70,8 @@ class FakeWorkerStore:
         self.row = dict(row)
         self.finalize_calls = []
         self.progress_calls = []
+        self.started_calls = []
+        self.call_log = []
         self.reads = 0
 
     def get_execution(self, execution_id):
@@ -77,6 +79,13 @@ class FakeWorkerStore:
         return self.row
 
     def heartbeat(self, execution_id, lease_fencing_token, heartbeat_interval_seconds=None):
+        return True
+
+    def mark_started(self, execution_id, lease_fencing_token):
+        """Mirror of ExecutorExecutionStore.mark_started's observable effects (S11)."""
+        self.started_calls.append({"execution_id": execution_id, "fencing_token": lease_fencing_token})
+        self.call_log.append("mark_started")
+        self.row["started_at"] = datetime.now(timezone.utc).isoformat()
         return True
 
     def update_progress(self, execution_id, lease_fencing_token, current_node):
@@ -91,6 +100,7 @@ class FakeWorkerStore:
         state,
         result_body=None,
         error_code=None,
+        error_detail=None,
         deadline_exceeded=False,
         fencing_token=None,
     ):
@@ -99,7 +109,12 @@ class FakeWorkerStore:
             error_code = "DEADLINE_EXCEEDED"
             result_body = None
         self.finalize_calls.append(
-            {"state": state, "error_code": error_code, "deadline_exceeded": deadline_exceeded}
+            {
+                "state": state,
+                "error_code": error_code,
+                "error_detail": error_detail,
+                "deadline_exceeded": deadline_exceeded,
+            }
         )
         self.row["state"] = state
         self.row["ended_at"] = datetime.now(timezone.utc).isoformat()
@@ -109,12 +124,25 @@ class FakeWorkerStore:
 class SpyGraph:
     """Graph stand-in that records whether the worker actually ran it."""
 
-    def __init__(self):
+    def __init__(self, call_log=None, status="succeeded"):
         self.invoked = False
+        self.call_log = call_log
+        self.status = status
 
     async def ainvoke(self, graph_input, config=None):
         self.invoked = True
+        if self.call_log is not None:
+            self.call_log.append("graph_invoke")
+        if self.status == "failed":
+            return {"status": "failed", "errors": ["sección 2: timeout del LLM"]}
         return {"status": "succeeded", "product": {"ok": True}}
+
+
+class ExplodingGraph:
+    """Graph stand-in whose execution raises mid-run."""
+
+    async def ainvoke(self, graph_input, config=None):
+        raise RuntimeError("graph exploded")
 
 
 def _row(**overrides):
@@ -295,3 +323,98 @@ def _run_worker(store, graph):
     return asyncio.run(
         _bounded_executor_worker_task(store, graph, store.row["execution_id"], "fence-token")
     )
+
+
+# ---------------------------------------------------------------------------
+# S11 (odd/tasks/executor-quality-wave-2.md): started_at is set when the worker
+# actually starts executing; the claim-time no-run paths do not stamp it.
+# ---------------------------------------------------------------------------
+
+
+def test_worker_marks_started_when_execution_actually_runs():
+    """S11: the worker stamps started_at (fenced) before the graph runs."""
+    store = FakeWorkerStore(_row())
+    graph = SpyGraph(call_log=store.call_log)
+
+    ok, state, result = _run_worker(store, graph)
+
+    assert ok is True
+    assert len(store.started_calls) == 1
+    assert store.started_calls[0]["fencing_token"] == "fence-token"
+    assert store.call_log.index("mark_started") < store.call_log.index("graph_invoke")
+
+
+def test_worker_does_not_mark_started_when_finalized_without_running():
+    """S11 honest placement: rows finalized at dispatch time (cancelled /
+    deadline exceeded before start) never begin execution, so they are not
+    stamped as started."""
+    cancelled_store = FakeWorkerStore(_row(state="cancellation_requested"))
+    _run_worker(cancelled_store, SpyGraph(call_log=cancelled_store.call_log))
+    assert cancelled_store.started_calls == []
+
+    past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    deadline_store = FakeWorkerStore(_row(deadline_at=past))
+    _run_worker(deadline_store, SpyGraph(call_log=deadline_store.call_log))
+    assert deadline_store.started_calls == []
+
+
+def test_worker_marks_started_failure_does_not_break_execution():
+    """S11 best-effort contract: a failing started_at write never breaks the run."""
+    store = FakeWorkerStore(_row())
+
+    def broken_mark_started(execution_id, lease_fencing_token):
+        raise RuntimeError("started_at store down")
+
+    store.mark_started = broken_mark_started
+
+    ok, state, result = _run_worker(store, SpyGraph())
+
+    assert ok is True
+    assert state == "succeeded"
+
+
+# ---------------------------------------------------------------------------
+# S10 (odd/tasks/executor-quality-wave-2.md): failed finalizations persist the
+# error detail (code + message) instead of losing the root cause.
+# ---------------------------------------------------------------------------
+
+
+def test_worker_persists_error_detail_when_graph_fails():
+    """S10: a graph that ends non-succeeded finalizes failed with an honest
+    error_detail carrying the graph's own error text."""
+    store = FakeWorkerStore(_row())
+
+    ok, state, result = _run_worker(store, SpyGraph(status="failed"))
+
+    assert ok is False
+    assert state == "failed"
+    call = store.finalize_calls[0]
+    assert call["error_code"] == "EXECUTION_FAILED"
+    assert call["error_detail"] and "timeout del LLM" in call["error_detail"]
+
+
+def test_worker_persists_error_detail_when_graph_raises():
+    """S10: an exception during execution finalizes failed with the exception
+    text as the persisted detail (truncated, no secrets)."""
+    store = FakeWorkerStore(_row())
+
+    ok, state, result = _run_worker(store, ExplodingGraph())
+
+    assert ok is False
+    assert state == "failed"
+    call = store.finalize_calls[0]
+    assert call["error_code"] == "EXECUTION_FAILED"
+    assert call["error_detail"] and "graph exploded" in call["error_detail"]
+
+
+def test_worker_persists_error_detail_for_invalid_brief():
+    """S10: the pre-dispatch invalid-brief failure also carries its detail."""
+    store = FakeWorkerStore(_row(request_body={}))
+
+    ok, state, result = _run_worker(store, SpyGraph())
+
+    assert ok is False
+    assert state == "failed"
+    call = store.finalize_calls[0]
+    assert call["error_code"] == "INVALID_REQUEST_BODY"
+    assert call["error_detail"] and "brief" in call["error_detail"]

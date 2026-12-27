@@ -1,9 +1,12 @@
+import logging
+import threading
 from contextlib import asynccontextmanager, ExitStack
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import health, chat, conversations, auth, files, folders, jobs, research_jobs, executor_jobs
+from app.services.executor_job_service import recover_unresolved_executor_jobs
 from app.core.config import get_settings
 from app.services.data_agent_client import DataAgentClient
 from app.core.database import (
@@ -23,6 +26,32 @@ from app.repositories.file_repository import create_files_table
 from app.repositories.folder_repository import create_folders_table
 from app.repositories.job_repository import create_jobs_table
 from app.repositories.user_repository import create_users_table
+
+logger = logging.getLogger(__name__)
+
+
+def _start_executor_startup_recovery(db_pool, data_agent_client) -> threading.Thread:
+    """Spawn the daemon thread that re-sweeps unresolved executor attempts (S12).
+
+    Pollers are daemon threads, so a backend restart leaves in-flight jobs without
+    a poller and lazy sync on GET was the only recovery path. The sweep re-syncs
+    every unresolved attempt's job against the Agent once at startup. It runs in a
+    background thread so startup never waits on the Agent; a failing sweep is
+    logged and never blocks or crashes startup.
+    """
+
+    def _run():
+        try:
+            recovered = recover_unresolved_executor_jobs(db_pool, data_agent_client)
+            if recovered:
+                logger.info("Executor startup recovery re-synced %d job(s)", recovered)
+        except Exception:
+            logger.exception("Executor startup recovery sweep failed")
+
+    thread = threading.Thread(target=_run, name="executor-startup-recovery", daemon=True)
+    thread.start()
+    return thread
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -60,6 +89,11 @@ async def lifespan(app: FastAPI):
             service_token=service_token,
         )
         stack.callback(data_agent_client.close)
+
+        # S12 (odd/tasks/executor-quality-wave-2.md): re-sweep unresolved executor
+        # attempts lost to a restart (daemon pollers die with the process; recovery
+        # was lazy-on-GET only). Background thread: startup never waits on the Agent.
+        _start_executor_startup_recovery(db_pool, data_agent_client)
 
         # Construcción del grafo
         graph = build_graph(

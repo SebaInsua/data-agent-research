@@ -34,6 +34,7 @@ from app.repositories.executor_job_repository import (
     create_executor_job_attempt,
     get_executor_job_by_id,
     get_latest_executor_job_attempt,
+    get_unresolved_attempts,
     record_initial_agent_dispatch,
     transition_attempt_to_reconciliation,
     update_executor_job_attempt_status,
@@ -310,10 +311,15 @@ def sync_executor_job_with_agent(db_pool: ConnectionPool, data_agent_client: Dat
         error = body.get("error")
         error = error if isinstance(error, dict) else {}
         code = error.get("code") or str(state).upper()
-        _mark_attempt_and_job_failed(
-            db_pool, job, attempt,
-            f"Agent execution {state}: {code}",
-        )
+        # S10 (odd/tasks/executor-quality-wave-2.md): surface the Agent's error
+        # message alongside the code when present, so the persisted failure detail
+        # (not just the code) reaches the attempt's error_message.
+        message = error.get("message")
+        if isinstance(message, str) and message.strip():
+            detail = f"Agent execution {state} [{code}]: {message.strip()}"
+        else:
+            detail = f"Agent execution {state}: {code}"
+        _mark_attempt_and_job_failed(db_pool, job, attempt, detail)
         return get_executor_job_by_id(pool=db_pool, job_id=job_id)
 
     # queued / running / cancellation_requested: nothing durable to persist yet.
@@ -342,6 +348,35 @@ def poll_executor_execution_until_terminal(
             return job
         sleep(interval_seconds)
     return job
+
+
+def recover_unresolved_executor_jobs(db_pool: ConnectionPool, data_agent_client: DataAgentClient) -> int:
+    """Startup re-sweep of unresolved executor attempts (S12).
+
+    Odd/tasks/executor-quality-wave-2.md S12: the per-job poller is a daemon thread,
+    so a backend restart leaves every in-flight job without a poller; lazy sync on
+    GET was the only recovery path, and a job nobody queries stayed 'executing'
+    forever. This re-syncs each unresolved attempt's job (running / outcome_unknown)
+    against the Agent once. A per-job failure is logged and skipped; it never breaks
+    the sweep. Returns the number of jobs synced.
+    """
+    attempts = get_unresolved_attempts(pool=db_pool)
+    synced = 0
+    seen_job_ids = set()
+    for attempt in attempts:
+        job_id = attempt["job_id"]
+        key = str(job_id)
+        if key in seen_job_ids:
+            # One sync per job: sync_executor_job_with_agent resolves the job's
+            # latest attempt, so sibling attempts of the same job need no second pass.
+            continue
+        seen_job_ids.add(key)
+        try:
+            sync_executor_job_with_agent(db_pool, data_agent_client, job_id)
+            synced += 1
+        except Exception:
+            logger.exception("Startup recovery sync failed for job %s", job_id)
+    return synced
 
 
 def start_executor_polling(db_pool: ConnectionPool, data_agent_client: DataAgentClient, job_id: UUID) -> threading.Thread:

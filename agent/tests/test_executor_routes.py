@@ -324,6 +324,66 @@ def test_executor_route_get_omits_progress_fields_when_absent(client):
     assert "node_updated_at" not in body
 
 
+def test_executor_route_get_surfaces_persisted_error_message(client):
+    """S10 (odd/tasks/executor-quality-wave-2.md): the GET error block sources the
+    message from the persisted error_body (canonical JSON {code, message}, as the
+    store writes it into the TEXT column), not just the synthesized string."""
+    store = client.app.state.executor_execution_store
+    _seed_execution(
+        store, "exec-err",
+        "failed",
+        error_code="EXECUTION_FAILED",
+        error_body=json.dumps(
+            {"code": "EXECUTION_FAILED", "message": "sección 2: timeout del LLM"},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ),
+        ended_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+    response = client.get("/v1/executor-executions/exec-err", headers=_auth())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["state"] == "failed"
+    assert body["error"]["code"] == "EXECUTION_FAILED"
+    assert body["error"]["message"] == "sección 2: timeout del LLM"
+
+
+def test_executor_route_get_error_message_falls_back_without_error_body(client):
+    """S10 preserve: a failed row without a persisted error_body (pre-change rows,
+    or detail-less finalizations) keeps the previous synthesized message."""
+    store = client.app.state.executor_execution_store
+    _seed_execution(
+        store, "exec-err-legacy", "failed",
+        error_code="EXECUTION_FAILED",
+        error_body=None,
+        ended_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+    response = client.get("/v1/executor-executions/exec-err-legacy", headers=_auth())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["error"]["code"] == "EXECUTION_FAILED"
+    assert body["error"]["message"] == "Execution failed: EXECUTION_FAILED"
+
+
+def test_executor_route_get_error_message_falls_back_on_unparsable_error_body(client):
+    """S10 boundary: a non-JSON error_body never breaks the GET; the synthesized
+    message is served instead."""
+    store = client.app.state.executor_execution_store
+    _seed_execution(
+        store, "exec-err-junk", "failed",
+        error_code="EXECUTION_FAILED",
+        error_body="not-json",
+        ended_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+    response = client.get("/v1/executor-executions/exec-err-junk", headers=_auth())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["error"]["code"] == "EXECUTION_FAILED"
+    assert body["error"]["message"] == "Execution failed: EXECUTION_FAILED"
+
+
 def test_executor_route_get_not_found(client):
     response = client.get("/v1/executor-executions/unknown-id", headers=_auth())
     assert response.status_code == 404

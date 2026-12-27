@@ -314,9 +314,29 @@ async def get_executor_execution(request: Request, execution_id: str):
         response_data["result"] = execution["result_body"]
 
     if execution["state"] in ("failed", "cancelled") and execution.get("error_code"):
+        # S10 (odd/tasks/executor-quality-wave-2.md): source the message from the
+        # persisted error_body (canonical JSON {"code", "message"}, TEXT column) so
+        # the failure detail crosses the wire to the backend; fall back to the
+        # previous synthesized string for pre-change rows, NULL bodies, or
+        # unparsable content (the GET never breaks on a malformed body).
+        persisted_message = None
+        error_body = execution.get("error_body")
+        if isinstance(error_body, dict):
+            persisted_message = error_body.get("message")
+        elif isinstance(error_body, str) and error_body.strip():
+            try:
+                parsed = json.loads(error_body)
+                if isinstance(parsed, dict):
+                    persisted_message = parsed.get("message")
+            except ValueError:
+                persisted_message = None
+        if isinstance(persisted_message, str) and persisted_message.strip():
+            message = persisted_message
+        else:
+            message = f"Execution {execution['state']}: {execution['error_code']}"
         response_data["error"] = {
             "code": execution["error_code"],
-            "message": f"Execution {execution['state']}: {execution['error_code']}",
+            "message": message,
             "retryable": False,
         }
 

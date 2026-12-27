@@ -427,6 +427,48 @@ class TestExecutorSync:
         assert recorded["job"] == "failed"
         assert "LLM_TIMEOUT" in recorded["attempt"][1]
 
+    def test_sync_failed_surfaces_agent_error_message(self, monkeypatch):
+        """S10 (odd/tasks/executor-quality-wave-2.md): when the Agent's error
+        payload carries a message, the persisted attempt error_message surfaces
+        it alongside the code (not just the code)."""
+        execution_id = str(uuid4())
+        job, attempt = _patch_sync(monkeypatch, "executing", "running", execution_id)
+        recorded = {}
+        monkeypatch.setattr(
+            executor_job_service, "update_executor_job_attempt_status",
+            lambda pool, attempt_id, status, current_status=None, **kwargs: (
+                recorded.update(attempt=(status, kwargs.get("error_message"))), True
+            )[1],
+        )
+        monkeypatch.setattr(
+            executor_job_service, "update_executor_job_status",
+            lambda pool, job_id, status, current_status=None, **kwargs: (
+                recorded.update(job=status), True
+            )[1],
+        )
+        client = MagicMock()
+        client.get_executor_execution = lambda eid: httpx.Response(
+            200,
+            json={
+                "contract_version": "1.0",
+                "execution_id": execution_id,
+                "state": "failed",
+                "error": {
+                    "code": "EXECUTION_FAILED",
+                    "message": "sección 2: timeout del LLM",
+                    "retryable": False,
+                },
+            },
+        )
+
+        executor_job_service.sync_executor_job_with_agent(object(), client, job["id"])
+
+        assert recorded["attempt"][0] == "failed"
+        assert recorded["job"] == "failed"
+        message = recorded["attempt"][1]
+        assert "EXECUTION_FAILED" in message
+        assert "timeout del LLM" in message
+
     def test_sync_contract_mismatch_does_not_mutate(self, monkeypatch):
         execution_id = str(uuid4())
         job, attempt = _patch_sync(monkeypatch, "executing", "running", execution_id)

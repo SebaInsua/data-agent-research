@@ -59,11 +59,12 @@ Regla: integration tests real-DB para claim_work (incl. lease expirado y cancell
 ## Tasks
 
 - T1 — S1-S5 — worker A — content_generator bundle: budget proofread, rangos de idioma, sanity-check, contexto de outline, helper de backoff compartido. commit: (pendiente) Risk: none
-- T2 — S6-S9 — worker B — assemble_product + product_planner: regex renumeración, count anclado, provenance, schema validation. commit: (pendiente) Risk: none
+- T2 — S6-S9 — worker B — assemble_product + product_planner: regex renumeración, count anclado, provenance, schema validation. commit: `dfdf2e0` (worker `my5xydtj-8-384k`; RED 10→GREEN 56; regresión 817/41/1 trafilatura known-environmental) Risk: none ✅
 - T3 — S10-S13 — worker C — store/main/backend: error_body, started_at, poller re-sweep, integration tests store. commit: (pendiente) Risk: none
 
 ## Log
 
 L1 (user, verbatim): «Aplica vos la migracion 007 y podes continuar con las mejoras med low»
 L2: Migración 007 APLICADA a DB real (localhost:5432/data_agent) vía get_settings() + psycopg (agent/.env policy-blocked; resuelto por la propia app): columnas current_node/node_updated_at verificadas en information_schema. Test DB 5433 caído (sin contenedor docker) — los 6 integration tests del store siguen skipeados; el fixture aplica 007 idempotente cuando el DB esté arriba.
-L3: Ola 2 autorizada. Feature doc creado (S1-S13 = filas 3,5,6,7,8,9,10,11,12,13,14,15,16 del inventario; S13 rescoped por T2/T3 de ola 1). Tres writers disjointes lanzados.
+L3: Ola 2 autorizada. Feature doc creado (S1-S13 = filas 3,5,6,7,8,9,10,11,12,13,14,15,16 del inventario; S13 rescoped por T2/T3 de ola 1). Tres writers disjointes lanzados: A `my5xydtc-7-yftx` (frenó con interaction_required: S1/S3 necesitan Settings fields → parent aprobó opción A, config.py entra con 2 fields aditivos EXECUTOR_PROOFREAD_MIN_REMAINING_SECONDS=120.0/EXECUTOR_CONTENT_MIN_SECTION_CHARS=200; reanudado `my5y1y5g-a-l70d`), B `my5xydtj-8-384k`, C `my5xydtq-9-2uec`.
+L4: T2 COMPLETA — worker B: S6 bold headers + digit range unificado; S7 count anclado a unidad; S8 provenance (llm_model/generated_at/counters); S9 validación estructural (fix latente AttributeError con JSON-array). RED 10→GREEN 56; regresión 817/41/1 (trafilatura = known-environmental, clasificado por parent). Revisión parent del diff: OK (heuristicas documentadas, S8 aditivo). Commit `dfdf2e0` (aditivo por paths con A/C en vuelo). **Slice boundary ola 2**: slice T2 = 302 líneas autoradas; acumulado rama 1707 líneas/4 commits desde origin/main.

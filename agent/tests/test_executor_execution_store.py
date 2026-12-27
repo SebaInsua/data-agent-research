@@ -262,6 +262,113 @@ def test_update_progress_fences_on_lease_token_and_get_execution_reads_it(store)
     assert row.get("node_updated_at") is not None
 
 
+class TestFinalizeErrorBody:
+    """S10 (odd/tasks/executor-quality-wave-2.md): a failed finalize persists the
+    error detail (code + message, canonical JSON) in error_body; success and
+    detail-less failures keep error_body NULL (previous behavior preserved)."""
+
+    def _run_finalize(self, **kwargs):
+        class FakeCursor:
+            def __init__(self):
+                self.rowcount = 1
+                self.sql = None
+                self.params = None
+
+            def execute(self, sql, params):
+                self.sql = sql
+                self.params = params
+
+        fake_cursor = FakeCursor()
+        mock_txn = MagicMock()
+        mock_txn.__enter__ = lambda s: fake_cursor
+        mock_txn.__exit__ = lambda s, *a: None
+
+        # get_execution runs first inside finalize: feed it a real row through the
+        # mock cursor chain (an empty dict would be falsy -> not-found RuntimeError).
+        source = MagicMock()
+        source.connection.return_value.__enter__.return_value \
+            .cursor.return_value.fetchone.return_value = {"execution_id": str(uuid4()), "state": "running"}
+        unit_store = ExecutorExecutionStore(source)
+        with patch(
+            "app.services.executor_execution_store.transaction_context",
+            return_value=mock_txn,
+        ):
+            result = unit_store.finalize_execution(str(uuid4()), **kwargs)
+        return result, fake_cursor
+
+    def test_failed_finalize_persists_error_body_code_and_message(self):
+        """Failed finalize with error_detail writes canonical JSON {code, message}."""
+        result, cursor = self._run_finalize(
+            state="failed",
+            error_code="EXECUTION_FAILED",
+            error_detail="sección 2: timeout del LLM",
+            fencing_token=str(uuid4()),
+        )
+        assert "error_body=%s" in cursor.sql, "finalize must write error_body, not NULL"
+        # Param order: state, ended_at, expiry_at, result_body, error_code,
+        # error_body, then the WHERE-clause params (execution_id, fencing).
+        expected = '{"code":"EXECUTION_FAILED","message":"sección 2: timeout del LLM"}'
+        assert cursor.params[5] == expected
+        assert result is not None
+
+    def test_success_finalize_keeps_error_body_null(self):
+        """Success finalization never writes error_body (preserved behavior)."""
+        _result, cursor = self._run_finalize(
+            state="succeeded",
+            result_body={"ok": True},
+            fencing_token=str(uuid4()),
+        )
+        assert cursor.params[5] is None
+
+    def test_failed_without_detail_keeps_error_body_null(self):
+        """A failed finalize without error_detail keeps the previous NULL shape."""
+        _result, cursor = self._run_finalize(
+            state="failed",
+            error_code="EXECUTION_FAILED",
+            fencing_token=str(uuid4()),
+        )
+        assert cursor.params[5] is None
+
+
+class TestMarkStarted:
+    """S11 (odd/tasks/executor-quality-wave-2.md): mark_started stamps started_at
+    fenced on the lease token, mirroring heartbeat/update_progress."""
+
+    def _run_mark_started(self, rowcount):
+        class FakeCursor:
+            def __init__(self):
+                self.rowcount = rowcount
+                self.sql = None
+                self.params = None
+
+            def execute(self, sql, params):
+                self.sql = sql
+                self.params = params
+
+        fake_cursor = FakeCursor()
+        mock_txn = MagicMock()
+        mock_txn.__enter__ = lambda s: fake_cursor
+        mock_txn.__exit__ = lambda s, *a: None
+
+        unit_store = ExecutorExecutionStore(MagicMock())
+        with patch(
+            "app.services.executor_execution_store.transaction_context",
+            return_value=mock_txn,
+        ):
+            result = unit_store.mark_started(str(uuid4()), str(uuid4()))
+        return result, fake_cursor
+
+    def test_mark_started_sets_started_at_with_fencing(self):
+        result, cursor = self._run_mark_started(rowcount=1)
+        assert result is True
+        assert "started_at" in cursor.sql
+        assert "lease_token" in cursor.sql
+
+    def test_mark_started_returns_false_on_fencing_mismatch(self):
+        result, _cursor = self._run_mark_started(rowcount=0)
+        assert result is False
+
+
 @pytest.mark.integration
 def test_check_execution_id_and_job_attempt_collision_use_dict_row(store):
     """check_execution_id_exists and check_job_attempt_collision (dict_row paths) work."""

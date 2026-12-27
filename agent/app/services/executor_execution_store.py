@@ -333,15 +333,49 @@ class ExecutorExecutionStore:
 
         return updated
 
+    def mark_started(self, execution_id: str, lease_fencing_token: str) -> bool:
+        """Stamp ``started_at`` for the execution the worker is about to run (S11).
+
+        Odd/tasks/executor-quality-wave-2.md S11: nobody set ``started_at`` although
+        the GET exposes it. This is fenced on the lease token like heartbeat /
+        update_progress — only the worker that currently owns the lease can stamp it.
+        Best-effort observability: callers treat False or a raise as non-fatal.
+        """
+        now = datetime.now(timezone.utc)
+
+        updated = False
+        with transaction_context(self._source) as cursor:
+            update_sql = f"""
+                UPDATE {TABLE}
+                SET started_at=%s
+                WHERE execution_id = %s::uuid AND lease_token = %s::uuid;
+            """
+            cursor.execute(update_sql, (
+                now,
+                self._uuid_str_to_bytes(execution_id),
+                self._uuid_str_to_bytes(lease_fencing_token),
+            ))
+            updated = cursor.rowcount > 0
+        return updated
+
     def finalize_execution(
         self,
         execution_id: str,
         state: str,
         result_body: Optional[dict[str, Any]] = None,
         error_code: Optional[str] = None,
+        error_detail: Optional[str] = None,
         deadline_exceeded: bool = False,
         fencing_token: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
+        """Finalize an execution into a terminal state.
+
+        S10 (odd/tasks/executor-quality-wave-2.md): a failed finalization with an
+        ``error_detail`` persists the error detail as canonical JSON
+        ``{"code": ..., "message": ...}`` in ``error_body`` (TEXT column) so root
+        causes survive post-mortem; the detail carries no secrets or credentials.
+        Success and detail-less failures keep ``error_body`` NULL (previous shape).
+        """
         existing = self.get_execution(execution_id)
         if not existing:
             raise RuntimeError(f"Executor execution not found: {execution_id}")
@@ -349,6 +383,16 @@ class ExecutorExecutionStore:
         if deadline_exceeded:
             error_code = "DEADLINE_EXCEEDED"
             result_body = None
+
+        error_body = None
+        if state == "failed" and error_detail is not None:
+            import json
+            # ensure_ascii=False keeps the message human-readable UTF-8 in the TEXT
+            # column; both forms parse identically with json.loads.
+            error_body = json.dumps(
+                {"code": error_code or "EXECUTION_FAILED", "message": error_detail},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            )
 
         now = datetime.now(timezone.utc)
         expiry_at = now + timedelta(days=RETENTION_DAYS)
@@ -363,13 +407,14 @@ class ExecutorExecutionStore:
             finalize_sql = f"""
                 UPDATE {TABLE}
                 SET state=%s, ended_at=%s, expiry_at=%s,
-                    result_body=%s, error_code=%s, error_body=NULL
+                    result_body=%s, error_code=%s, error_body=%s
                 WHERE {' AND '.join(where_clauses)};
             """
             final_params = (
                 state, now, expiry_at,
                 self._serialize_json(result_body) if result_body else None,
                 error_code,
+                error_body,
             ) + tuple(params)
             cursor.execute(finalize_sql, final_params)
             if cursor.rowcount == 0:

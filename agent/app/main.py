@@ -606,6 +606,7 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
                 execution_id=execution_id,
                 state='failed',
                 error_code='INVALID_REQUEST_BODY',
+                error_detail='Executor request_body is missing a valid brief object',
                 fencing_token=fencing_token
             )
             return False, 'failed', None
@@ -634,10 +635,21 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
                 store.finalize_execution,
                 execution_id=execution_id,
                 state='failed',
+                error_detail='Deadline exceeded before execution start',
                 deadline_exceeded=True,
                 fencing_token=fencing_token
             )
             return False, 'failed', None
+
+        # S11 (odd/tasks/executor-quality-wave-2.md): started_at marks when the worker
+        # actually starts executing. The claim is not the honest place: a claimed row can
+        # be finalized without ever running (cancellation/deadline at dispatch above),
+        # and an expired-lease reclaim would otherwise restamp a run that never began.
+        # Best-effort: an observability write must never break the execution.
+        try:
+            store.mark_started(execution_id=execution_id, lease_fencing_token=fencing_token)
+        except Exception as e:
+            logger.warning(f"Executor {execution_id}: mark_started failed (non-fatal): {e}")
 
         # S2(b)/(c): section-boundary lifecycle probe for the content generation loop.
         # Reached from content_generator's worker threads (sync store read per boundary,
@@ -758,6 +770,7 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
                         execution_id=execution_id,
                         state='failed',
                         error_code='RESULT_TOO_LARGE',
+                        error_detail=f"Result size {size_bytes} bytes exceeds {MAX_RESULT_SIZE_MIB} MiB limit",
                         fencing_token=fencing_token
                     )
                     return False, 'failed', {'error': 'RESULT_TOO_LARGE'}
@@ -773,12 +786,16 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
 
             # Graph ended non-succeeded (invalid brief or no content generated): honest failure.
             error_code = 'INVALID_REQUEST_BODY' if any('brief' in str(e).lower() for e in errors) else 'EXECUTION_FAILED'
+            # S10: persist the graph's own error text (truncated) so the root cause
+            # survives post-mortem instead of being lost behind the code alone.
+            error_detail = "; ".join(str(e) for e in errors)[:500] or f"Graph ended with status {graph_status!r}"
             print(f"[INFO] Executor {execution_id} ended as {graph_status}; finalizing failed ({error_code})")
             await _run_sync_call_to_completion(
                 store.finalize_execution,
                 execution_id=execution_id,
                 state='failed',
                 error_code=error_code,
+                error_detail=error_detail,
                 fencing_token=fencing_token
             )
             return False, 'failed', None
@@ -795,6 +812,7 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
                 execution_id=execution_id,
                 state='failed',
                 error_code='EXECUTION_FAILED',
+                error_detail=str(e)[:500],
                 fencing_token=fencing_token
             )
             return False, 'failed', None
@@ -815,6 +833,7 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
                 execution_id=execution_id,
                 state='failed',
                 error_code='EXECUTION_RECOVERY_FAILED',
+                error_detail=f"Executor worker task failed: {e}"[:500],
                 fencing_token=fencing_token
             )
         except Exception as e2:
