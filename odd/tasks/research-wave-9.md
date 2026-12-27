@@ -145,6 +145,25 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
   - Hallazgos menores: `urlparse(None)` no crashea en `_extract_marketplace` ✓; el parámetro
     `detail` de `degraded()` **no aterriza en `source_metadata`** (solo `reason`) —
     pin del test ajustado a lo observable; residual para una ola futura.
+- **L8** (evidence, 2026-12-27, T3 live r1–r4): cadena v2 con agente reiniciado +
+  `RESEARCH_FACT_LLM_TIMEOUT=45` (corta ~7 min/run de timeouts de facts; antes el
+  backlog zombi de 3 runs >2.5 h sin un solo POST 200). Dumps:
+  r1 27.5 min/164KB · r2 26 min/140KB · r3 24 min/138KB, todos `completed`, errors=0.
+  - r1 (Notion): 10 candidatos, **0 hotmart** (variación del mercado; wave-8 tenía 4),
+    band `real usd sample=30`, provenance real 7/derived 3, sin geography (diseño).
+  - r2 (oficios MX): 4 candidatos, 3 hotmart **priced 0**, band **`real USD sample=3`**
+    (97/149/1000) ✓, cobertura 1/64 (T7a reconfirma > 0).
+  - r3 (meal prep ES): 1 candidato («libro de las donas», sin precio), band `real USD
+    sample=2` (100/1000), cobertura 0/71.
+  - **Diagnóstico hotmart priced 0** (reproducción live del conector): los 3 productos
+    de r2 tienen descripciones de 989–1422 chars con **cero anclas de precio** →
+    realidad del mercado, no bug de T2. Las categorías de r3 tienen **4/144 productos
+    con precio en descripción** (100/1000/3000/1000 USD) y 2 de ellos **ya entran a la
+    band** → el mecanismo T2 está probado end-to-end live; lo único faltante es que la
+    selección de candidatos no haya surfaceado los productos con precio.
+  - **r4** (cierre S1): mercado «cursos de marketing digital y ventas» / segmento
+    «agentes de ventas y consultores independientes» → categorías marketing-e-vendas /
+    finanzas-e-negocios, donde los productos con precio son los relevantes.
 
 ---
 
