@@ -2,6 +2,8 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from langchain_core.runnables import RunnableConfig
+
 from app.core.config import get_settings
 from app.core.exceptions import ServiceUnavailableError
 from app.graph.executor.state import ExecutorState
@@ -10,6 +12,9 @@ from app.services.executor_llm_service import call_executor_model
 
 # Characters from scripts that never legitimately appear in Spanish product text
 # (CJK ideographs, hiragana, katakana, hangul). Observed contamination: "1包 pan rallado".
+# Sentinel for a section that a lifecycle stop (T2/S2) prevented from starting.
+_SKIPPED = "skipped"
+
 _FOREIGN_SCRIPT_RE = re.compile(
     "[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]"
 )
@@ -227,7 +232,7 @@ def _element_block_title(element):
     return f"{element_type}: {topic}" if topic else element_type
 
 
-def content_generator(state: ExecutorState) -> dict:
+def content_generator(state: ExecutorState, config: RunnableConfig | None = None) -> dict:
     """Draft each outline chapter with the model, concurrently. Never fabricate a failed section.
 
     Planned format elements (purpose-aware formatting, S1/S2) are drafted the same way
@@ -239,7 +244,19 @@ def content_generator(state: ExecutorState) -> dict:
     as assemble_product consumes) without touching its siblings; proofread failures
     keep the drafted body and surface as ``warnings`` merged with any pre-existing
     state warnings (the state key has no reducer, so brief warnings must be carried).
+
+    T2 (odd/tasks/executor-high-impact.md, S2): the worker may pass a ``lifecycle_check``
+    callable through the graph config. At each section boundary (job start inside the
+    map loop) it is consulted; a stop reason ('cancelled' / 'deadline_exceeded') means
+    this section is NOT started — no LLM call, no section, no error (a lifecycle stop
+    is not a section failure). Sections already in flight complete, because jobs are
+    pre-submitted to the ThreadPoolExecutor and an in-flight LLM call cannot be
+    interrupted. The stop reason itself is recorded by the worker's closure, not here.
     """
+    lifecycle_check = None
+    if config:
+        lifecycle_check = (config.get("configurable") or {}).get("lifecycle_check")
+
     spec = state.get("spec") or {}
     outline = spec.get("outline") or []
     format_elements = [
@@ -256,6 +273,10 @@ def content_generator(state: ExecutorState) -> dict:
 
     def _run_job(job):
         kind, payload = job
+        title = payload if kind == "section" else _element_block_title(payload)
+        # Section boundary (T2/S2): a lifecycle stop means this section is never started.
+        if lifecycle_check is not None and lifecycle_check():
+            return (_SKIPPED, title, None, None)
         try:
             if kind == "section":
                 return _draft_and_proofread(spec, payload, settings)
@@ -263,7 +284,6 @@ def content_generator(state: ExecutorState) -> dict:
         except Exception as exc:
             # Last-resort guard (T1/S1): nothing may escape executor.map; the job is
             # recorded as this section's/element's error instead of killing the graph.
-            title = payload if kind == "section" else _element_block_title(payload)
             return (False, title, _error_detail(exc), None)
 
     results = []
@@ -277,6 +297,9 @@ def content_generator(state: ExecutorState) -> dict:
     # inheritance) plus this node's new proofread warnings, never overwrite them.
     warnings = list(state.get("warnings") or [])
     for (kind, _payload), (ok, chapter, payload, warning) in zip(jobs, results):
+        if ok == _SKIPPED:
+            # T2/S2: lifecycle stopped before this section started; not a section error.
+            continue
         if ok:
             sections.append({"title": chapter, "body": _sanitize_body(payload)})
             if warning:

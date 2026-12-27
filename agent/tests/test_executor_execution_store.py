@@ -136,6 +136,42 @@ def test_check_idempotency_key_exists_finds_created_execution(store):
 
 
 @pytest.mark.integration
+def test_request_cancellation_marks_row_and_claim_returns_it_for_finalization(store):
+    """S2 (odd/tasks/executor-high-impact.md): request_cancellation moves a queued row to
+    'cancellation_requested'; claim_work must still return it (unclaimed) so the worker
+    can finalize it as cancelled instead of orphaning it, and claim reports the
+    cancellation as prior_state. Terminal rows are not cancellable."""
+    ids = _create_sample_execution(store)
+
+    success, row = store.request_cancellation(ids["execution_id"])
+    assert success is True
+    assert row["state"] == "cancellation_requested"
+    assert row.get("cancellation_requested_at")
+
+    claimed = store.claim_work(datetime.now(timezone.utc))
+    assert claimed is not None
+    execution_id, fencing_token, prior_state = claimed
+    assert execution_id == ids["execution_id"]
+    assert prior_state == "cancellation_requested"
+
+    finalized = store.finalize_execution(execution_id, "cancelled", fencing_token=fencing_token)
+    assert finalized is not None
+    assert finalized["state"] == "cancelled"
+
+
+@pytest.mark.integration
+def test_request_cancellation_on_terminal_state_returns_false_unchanged(store):
+    """S2: a terminal execution cannot be cancelled; the store reports (False, existing)"""
+    ids = _create_sample_execution(store)
+    store.finalize_execution(ids["execution_id"], "succeeded", result_body={"ok": True})
+
+    success, row = store.request_cancellation(ids["execution_id"])
+    assert success is False
+    assert row["state"] == "succeeded"
+    assert not row.get("cancellation_requested_at")
+
+
+@pytest.mark.integration
 def test_check_execution_id_and_job_attempt_collision_use_dict_row(store):
     """check_execution_id_exists and check_job_attempt_collision (dict_row paths) work."""
     ids = _create_sample_execution(store)

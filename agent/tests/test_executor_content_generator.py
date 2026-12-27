@@ -463,6 +463,79 @@ def test_failed_section_artifact_keeps_successful_sections_and_lists_errors(monk
     assert result["product"]["metadata"]["generated_sections"] == 1
 
 
+# --- T2 (odd/tasks/executor-high-impact.md, S2): section-boundary lifecycle checks ---
+
+def test_lifecycle_check_stops_new_sections_without_starting_them(monkeypatch):
+    """S2: when the lifecycle check returns a stop reason, sections whose boundary has
+    not run yet are NOT started: no LLM call, no section, and no error (cancellation or
+    deadline is not a section failure). Sections already in flight complete."""
+    monkeypatch.setattr(
+        cg, "get_settings", lambda: _resilience_settings(EXECUTOR_PROOFREAD_ENABLED=False)
+    )
+    calls = {"count": 0}
+    checks = {"count": 0}
+
+    def fake_call(messages, response_format=None):
+        calls["count"] += 1
+        return "texto de la seccion"
+
+    def lifecycle_check():
+        # The first two section boundaries proceed; every later boundary sees the stop.
+        checks["count"] += 1
+        return "cancelled" if checks["count"] > 2 else None
+
+    monkeypatch.setattr(cg, "call_executor_model", fake_call)
+
+    result = cg.content_generator(
+        {
+            "spec": {
+                "outline": ["Semana 1", "Semana 2", "Semana 3", "Semana 4"],
+                "title": "t",
+                "audience": "a",
+            }
+        },
+        config={"configurable": {"lifecycle_check": lifecycle_check}},
+    )
+
+    # Exactly the two sections whose boundary ran before the stop were drafted; the
+    # other two were never started (no calls, no sections, no errors).
+    assert calls["count"] == 2
+    assert len(result["sections"]) == 2
+    assert result["errors"] == []
+
+
+def test_lifecycle_stop_lets_the_inflight_section_finish(monkeypatch):
+    """S2 honest semantics: with one worker, the section already in flight completes and
+    lands in `sections`; every later section is skipped without an LLM call."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_CONTENT_CONCURRENCY=1, EXECUTOR_PROOFREAD_ENABLED=False
+        ),
+    )
+    stopped = threading.Event()
+    calls = {"count": 0}
+
+    def fake_call(messages, response_format=None):
+        calls["count"] += 1
+        stopped.set()  # the first section is now in flight -> lifecycle is stopped
+        return "texto de la seccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", fake_call)
+
+    def lifecycle_check():
+        return "cancelled" if stopped.is_set() else None
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1", "Semana 2"], "title": "t", "audience": "a"}},
+        config={"configurable": {"lifecycle_check": lifecycle_check}},
+    )
+
+    assert calls["count"] == 1
+    assert [s["title"] for s in result["sections"]] == ["Semana 1"]
+    assert result["errors"] == []
+
+
 def test_spec_without_format_elements_keeps_section_pipeline(monkeypatch):
     """PRESERVE: sin format_elements el pipeline de secciones no cambia."""
     monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())

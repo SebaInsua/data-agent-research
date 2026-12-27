@@ -237,6 +237,12 @@ class ExecutorExecutionStore:
 
         Returns (execution_id, fencing_token, prior_state) or None when no work.
         prior_state='queued' for a fresh claim, 'running' for an expired reclaim.
+
+        S2 (odd/tasks/executor-high-impact.md): 'cancellation_requested' rows are also
+        claimable (unclaimed, or lease-expired), so a cancellation request recorded
+        before dispatch is picked up and finalized as cancelled instead of being
+        orphaned. The row keeps its 'cancellation_requested' state on claim; the worker
+        sees prior_state='cancellation_requested' and finalizes without running the graph.
         """
         lease_expires_at = current_time + timedelta(seconds=lease_duration_seconds)
         fencing_token = self._generate_uuid()
@@ -248,8 +254,9 @@ class ExecutorExecutionStore:
                 FROM (
                     SELECT execution_id, state as prior_state
                     FROM {TABLE}
-                    WHERE state='{INITIAL_STATE}' AND lease_token IS NULL
-                       OR (state='running' AND lease_expires_at <= %s)
+                    WHERE (state='{INITIAL_STATE}' AND lease_token IS NULL)
+                       OR (state='cancellation_requested' AND lease_token IS NULL)
+                       OR (state IN ('running', 'cancellation_requested') AND lease_expires_at <= %s)
                     LIMIT 1
                     FOR UPDATE SKIP LOCKED
                 ) t

@@ -4,6 +4,7 @@ import logging
 import json
 import hashlib
 import sys
+import threading
 from datetime import datetime, timezone, timedelta
 from typing import Any
 from fastapi import FastAPI, HTTPException
@@ -561,12 +562,32 @@ async def _supervisor_loop(app: FastAPI):
             await asyncio.sleep(5)
 
 
+def _parse_deadline_at(value):
+    """Parse an execution deadline_at (ISO string or datetime) to an aware datetime."""
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        deadline = value
+    else:
+        deadline = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    return deadline
+
+
 async def _bounded_executor_worker_task(store, executor_graph, execution_id: str, fencing_token: str):
     """Bounded worker task for a claimed executor execution.
 
     Mirror of _bounded_worker_task adapted to the executor graph. The executor graph
     runs fresh from the persisted brief (no checkpoint resume in F1); a concurrent
     heartbeat runs during execution; the product artifact is the result body.
+
+    S2 (odd/tasks/executor-high-impact.md): the worker honors deadline_at and
+    cooperative cancellation. Post-claim checks finalize expired/cancelled work
+    without running the graph (the supervisor fork resolves toward post-claim
+    finalization so no row is orphaned); during execution, a lifecycle check runs
+    at every section boundary inside the content generation loop and the stop
+    reason outranks the graph result at finalize time.
     """
     logger = logging.getLogger('agent')
 
@@ -591,6 +612,60 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
 
         graph_input = {"executor_id": str(execution_id), "brief": brief}
 
+        # S2(b): cancellation requested at dispatch time -> finalize cancelled
+        # without running the graph. Checked before the deadline: an explicit user
+        # request outranks the contract time limit.
+        if exec_row.get('state') == 'cancellation_requested':
+            print(f"[INFO] Executor {execution_id} cancellation requested before start; finalizing cancelled")
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='cancelled',
+                fencing_token=fencing_token
+            )
+            return True, 'cancelled', None
+
+        # S2(c): deadline passed at claim -> do not run; finalize failed with the
+        # store's existing deadline_exceeded mechanism (error_code DEADLINE_EXCEEDED).
+        deadline_at = _parse_deadline_at(exec_row.get('deadline_at'))
+        if deadline_at is not None and datetime.now(timezone.utc) > deadline_at:
+            print(f"[INFO] Executor {execution_id} deadline passed before start; finalizing failed/deadline_exceeded")
+            await _run_sync_call_to_completion(
+                store.finalize_execution,
+                execution_id=execution_id,
+                state='failed',
+                deadline_exceeded=True,
+                fencing_token=fencing_token
+            )
+            return False, 'failed', None
+
+        # S2(b)/(c): section-boundary lifecycle probe for the content generation loop.
+        # Reached from content_generator's worker threads (sync store read per boundary,
+        # cheap SELECT): state check for cancellation, then deadline_at comparison.
+        # The first stop reason is latched; later boundaries return it without a read.
+        lifecycle_stop = {"reason": None}
+        lifecycle_lock = threading.Lock()
+
+        def lifecycle_check():
+            with lifecycle_lock:
+                if lifecycle_stop["reason"]:
+                    return lifecycle_stop["reason"]
+            row = store.get_execution(execution_id)
+            reason = None
+            if row is not None:
+                if row.get('state') == 'cancellation_requested':
+                    reason = 'cancelled'
+                else:
+                    row_deadline = _parse_deadline_at(row.get('deadline_at'))
+                    if row_deadline is not None and datetime.now(timezone.utc) > row_deadline:
+                        reason = 'deadline_exceeded'
+            if reason is not None:
+                with lifecycle_lock:
+                    if lifecycle_stop["reason"] is None:
+                        lifecycle_stop["reason"] = reason
+                    return lifecycle_stop["reason"]
+            return None
+
         heartbeat_stop_event = asyncio.Event()
 
         async def heartbeat_loop():
@@ -613,7 +688,11 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
         try:
             final_state = await executor_graph.ainvoke(
                 graph_input,
-                config={"configurable": {"thread_id": execution_id, "checkpoint_ns": "executor"}}
+                config={"configurable": {
+                    "thread_id": execution_id,
+                    "checkpoint_ns": "executor",
+                    "lifecycle_check": lifecycle_check,
+                }}
             )
 
             heartbeat_stop_event.set()
@@ -625,6 +704,31 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
                     await heartbeat_task
                 except asyncio.CancelledError:
                     pass
+
+            # S2: a section-boundary stop outranks the graph result. Cancellation
+            # finalizes as 'cancelled' (research convention: the state carries the
+            # reason; ERROR_CODES has no cancellation code). Deadline finalizes
+            # failed via the store's deadline_exceeded mechanism.
+            stop_reason = lifecycle_stop["reason"]
+            if stop_reason == 'cancelled':
+                print(f"[INFO] Executor {execution_id} cancelled at section boundary; finalizing cancelled")
+                await _run_sync_call_to_completion(
+                    store.finalize_execution,
+                    execution_id=execution_id,
+                    state='cancelled',
+                    fencing_token=fencing_token
+                )
+                return True, 'cancelled', None
+            if stop_reason == 'deadline_exceeded':
+                print(f"[INFO] Executor {execution_id} deadline exceeded at section boundary; finalizing failed/deadline_exceeded")
+                await _run_sync_call_to_completion(
+                    store.finalize_execution,
+                    execution_id=execution_id,
+                    state='failed',
+                    deadline_exceeded=True,
+                    fencing_token=fencing_token
+                )
+                return False, 'failed', None
 
             graph_status = final_state.get('status')
             product = final_state.get('product')

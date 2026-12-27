@@ -1,8 +1,10 @@
-"""Contract executor-execution endpoints (POST/GET /v1/executor-executions).
+"""Contract executor-execution endpoints (POST/GET/DELETE /v1/executor-executions).
 
 Mirror of the research execution routes, adapted to the executor stage. Service-to-service
 bearer auth reuses the research token loader (DATA_AGENT_SERVICE_BEARER_TOKEN). See
-odd/tasks/executor-agent.md S4. F1 exposes POST + GET only; cancellation is a follow-up.
+odd/tasks/executor-agent.md S4. DELETE cooperative cancellation per
+odd/tasks/executor-high-impact.md S2 (the worker honors cancellation_requested at
+section boundaries).
 """
 
 from datetime import datetime, timezone
@@ -312,3 +314,75 @@ async def get_executor_execution(request: Request, execution_id: str):
         }
 
     return JSONResponse(status_code=200, content=response_data)
+
+
+@executor_execution_router.delete("/v1/executor-executions/{execution_id}")
+async def cancel_executor_execution(request: Request, execution_id: str):
+    """Request cooperative cancellation of an executor execution.
+
+    Mirrors the research DELETE convention: bearer auth, 404 for unknown executions,
+    200 unchanged for terminal states, 202 once the cancellation request is recorded.
+    Strict UUID validation maps to 400 INVALID_REQUEST (the executor POST convention),
+    so a malformed id never reaches the store. See odd/tasks/executor-high-impact.md S2.
+    """
+    instance = f"{EXECUTOR_INSTANCE}/{execution_id}"
+    _require_bearer(request, instance)
+
+    try:
+        uuid.UUID(hex=str(execution_id))
+    except (ValueError, TypeError):
+        _http_error(
+            status.HTTP_400_BAD_REQUEST, "INVALID_REQUEST", "Invalid Request",
+            "Field execution_id must be a valid UUID", instance,
+        )
+
+    store = _get_store(request, instance)
+
+    try:
+        execution = store.get_execution(execution_id)
+    except ValueError:
+        _http_error(
+            status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Not Found",
+            f"Execution {execution_id} not found (invalid format)", instance,
+        )
+
+    if not execution:
+        _http_error(
+            status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Not Found",
+            f"Execution {execution_id} not found", instance,
+        )
+
+    # Terminal executions cannot be cancelled: report the current state unchanged (200).
+    # request_cancellation itself never raises a conflict, so no 409 path exists here.
+    if execution["state"] in ("succeeded", "failed", "cancelled"):
+        response_data = {
+            "contract_version": "1.0",
+            "execution_id": execution["execution_id"],
+            "job_id": execution["job_id"],
+            "attempt_id": execution["attempt_id"],
+            "state": execution["state"],
+            "created_at": execution["created_at"],
+            "deadline_at": execution["deadline_at"],
+        }
+        if execution.get("started_at"):
+            response_data["started_at"] = execution["started_at"]
+        return JSONResponse(status_code=200, content=response_data)
+
+    success, updated = store.request_cancellation(execution_id)
+
+    response_data = {
+        "contract_version": "1.0",
+        "execution_id": updated["execution_id"],
+        "job_id": updated["job_id"],
+        "attempt_id": updated["attempt_id"],
+        "state": updated["state"],
+        "created_at": updated["created_at"],
+        "deadline_at": updated["deadline_at"],
+    }
+    if updated.get("started_at"):
+        response_data["started_at"] = updated["started_at"]
+
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content=response_data,
+    )

@@ -1,7 +1,7 @@
-"""Route contract tests for /v1/executor-executions (bearer auth, idempotency, 202/Location, GET).
+"""Route contract tests for /v1/executor-executions (bearer auth, idempotency, 202/Location, GET, DELETE cancellation).
 
 Uses a lightweight fake store so the HTTP contract is verified without a database. See
-odd/tasks/executor-agent.md S4.
+odd/tasks/executor-agent.md S4. DELETE cancellation contract: odd/tasks/executor-high-impact.md S2.
 """
 
 import hashlib
@@ -62,6 +62,21 @@ class FakeExecutorStore:
 
     def get_execution(self, execution_id):
         return self.executions.get(execution_id)
+
+    def request_cancellation(self, execution_id):
+        """Mirror of ExecutorExecutionStore.request_cancellation semantics.
+
+        Returns (False, existing) for terminal states, (True, refreshed) when the
+        cancellation is recorded, and raises RuntimeError for unknown executions.
+        """
+        existing = self.executions.get(execution_id)
+        if existing is None:
+            raise RuntimeError(f"Executor execution not found: {execution_id}")
+        if existing["state"] in ("succeeded", "failed", "cancelled"):
+            return False, existing
+        existing["state"] = "cancellation_requested"
+        existing["cancellation_requested_at"] = datetime.now(timezone.utc).isoformat()
+        return True, existing
 
     def enforce_expiry_and_create_tombstone(self, execution_id, now):
         return self.executions.get(execution_id), False
@@ -193,6 +208,81 @@ def test_executor_route_execution_id_conflict(client):
         headers=_auth() | {"Idempotency-Key": "key-2"},
     )
     assert response.status_code == 409
+
+
+def _seed_execution(store, execution_id, state, **extra):
+    row = {
+        "execution_id": execution_id,
+        "job_id": "job-001",
+        "attempt_id": "att-001",
+        "state": state,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "deadline_at": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+        "started_at": None,
+        "ended_at": None,
+        "result_body": None,
+        "error_code": None,
+    }
+    row.update(extra)
+    store.executions[execution_id] = row
+    return row
+
+
+def test_executor_delete_requires_bearer(client):
+    response = client.delete("/v1/executor-executions/" + str(uuid.uuid4()))
+    assert response.status_code == 401
+    assert response.json()["detail"]["code"] == "UNAUTHORIZED"
+
+
+def test_executor_delete_rejects_invalid_uuid(client):
+    response = client.delete("/v1/executor-executions/not-a-uuid", headers=_auth())
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "INVALID_REQUEST"
+
+
+def test_executor_delete_unknown_execution_returns_404(client):
+    response = client.delete("/v1/executor-executions/" + str(uuid.uuid4()), headers=_auth())
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "NOT_FOUND"
+
+
+def test_executor_delete_queued_execution_requests_cancellation(client):
+    store = client.app.state.executor_execution_store
+    execution_id = str(uuid.uuid4())
+    _seed_execution(store, execution_id, "queued")
+
+    response = client.delete(f"/v1/executor-executions/{execution_id}", headers=_auth())
+    assert response.status_code == 202
+    body = response.json()
+    assert body["state"] == "cancellation_requested"
+    assert body["execution_id"] == execution_id
+    # The store row actually carries the cancellation request.
+    assert store.executions[execution_id]["state"] == "cancellation_requested"
+    assert store.executions[execution_id].get("cancellation_requested_at")
+
+
+def test_executor_delete_idempotent_re_request_stays_202(client):
+    store = client.app.state.executor_execution_store
+    execution_id = str(uuid.uuid4())
+    _seed_execution(store, execution_id, "cancellation_requested")
+
+    response = client.delete(f"/v1/executor-executions/{execution_id}", headers=_auth())
+    assert response.status_code == 202
+    assert response.json()["state"] == "cancellation_requested"
+
+
+def test_executor_delete_terminal_execution_returns_200_unchanged(client):
+    store = client.app.state.executor_execution_store
+    execution_id = str(uuid.uuid4())
+    _seed_execution(store, execution_id, "succeeded", ended_at=datetime.now(timezone.utc).isoformat())
+
+    response = client.delete(f"/v1/executor-executions/{execution_id}", headers=_auth())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["state"] == "succeeded"
+    # No cancellation side effect on terminal rows.
+    assert store.executions[execution_id]["state"] == "succeeded"
+    assert "cancellation_requested_at" not in store.executions[execution_id]
 
 
 def test_executor_route_get_not_found(client):
