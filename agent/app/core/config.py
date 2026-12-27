@@ -32,10 +32,20 @@ class Settings(BaseSettings):
     EXECUTOR_CONTENT_MAX_ATTEMPTS: int = 3
     # Base del backoff (segundos); el delay del intento n es base * 2**(n-1).
     EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS: float = 2.0
+    # Pasada de proofreading (correccion de erratas) despues de redactar cada seccion.
+    # Best-effort: degrada al borrador si el modelo falla o perturba tokens R-NN. Se puede
+    # apagar para ahorrar ~la mitad de las llamadas LLM del generador (A/B calidad vs velocidad).
+    EXECUTOR_PROOFREAD_ENABLED: bool = True
     # Maximo de secciones del outline. Cada seccion cuesta ~85s en Strata (hasta ~250s
     # bajo carga); sin tope, un outline de 18-23 secciones no entra en el deadline de 15 min.
     EXECUTOR_MAX_OUTLINE_SECTIONS: int = 10
-
+    # Plan de medios del producto (imagenes stock + bonuses imprimibles) que el planner
+    # adjunta al spec: media_plan (necesidad + query por seccion) y bonus_plan (tipos de
+    # bonus). Las queries de imagen las emite el LLM del ejecutor por seccion (T10), con
+    # fallback determinista si el modelo falla; bonus_plan sigue siendo determinista.
+    # El backend trata los campos ausentes como "sin imagenes, sin bonuses"; apagado emite
+    # listas vacias (odd/tasks/product-visual-media.md T1/T10).
+    EXECUTOR_MEDIA_PLAN_ENABLED: bool = True
     DATABASE_URL: str | None = None
     TAVILY_API_KEY: str | None = None
 

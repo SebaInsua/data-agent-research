@@ -3,8 +3,10 @@ import unicodedata
 
 from app.graph.research.state import ResearchState
 from app.nodes.research.candidate_scoring import (
+    candidate_is_relevant,
     demand_signals,
     rank_candidates,
+    relevance_terms,
     saturation,
 )
 
@@ -97,6 +99,26 @@ def _matches_rejection(candidate, token):
         return True
     marketplace = _normalize_match_token(candidate.get("marketplace"))
     return bool(marketplace) and marketplace == token
+
+
+def _observed_sales_count(item):
+    """Wave 6 T5 (research-wave-6 S1): observed sales count of an evidence
+    item — from attached LLM facts first, then the commercial metadata
+    bucket. None when nothing is observed (bool excluded, negative rejected).
+    """
+    facts = item.get("facts")
+    if isinstance(facts, dict):
+        value = facts.get("sales_count")
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    metadata = item.get("source_metadata")
+    if isinstance(metadata, dict):
+        nested = metadata.get("commercial")
+        bucket = nested if isinstance(nested, dict) else metadata
+        value = bucket.get("sales_count")
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    return None
 
 
 def _apply_prior_decision_penalties(candidates, prior_decisions):
@@ -288,9 +310,13 @@ def evaluate_opportunity(state: ResearchState) -> dict:
 
         # Construir rationale con mención a ausencia de datos comerciales de ventas
         if count > 0:
-            # Verificar si hay datos de ventas en la evidencia del área
+            # Verificar si hay ventas OBSERVADAS en la evidencia comercial del
+            # área: sales_count de facts extraídos de páginas de producto o
+            # del bucket comercial (wave 6 T5: evidencia-hechos, no basta con
+            # que exista evidencia comercial).
             has_sales_data = any(
                 item.get("evidence_type") == "commercial"
+                and _observed_sales_count(item) is not None
                 for item in items
             )
             
@@ -359,6 +385,19 @@ def evaluate_opportunity(state: ResearchState) -> dict:
     # Sellability scoring (B3) and saturation metric (B4): additive wiring.
     # The three area scores above are untouched.
     candidates = rank_candidates(evidence)
+    # Wave 6 T3 (research-wave-6 S2): relevance gate on the market_validation
+    # path — the niche path already filters in report.py and executor_brief.py
+    # already filters its pick; without this, unrelated marketplace titles
+    # ("VFX Blueprint" in a Notion-templates market) rank unfiltered. Empty
+    # terms keep every candidate (candidate_is_relevant), so runs without
+    # market/segment/objective text stay backward compatible.
+    _gate_terms = relevance_terms(
+        state.get("market"), state.get("target_segment"), state.get("objective")
+    )
+    candidates = [
+        candidate for candidate in candidates
+        if candidate_is_relevant(candidate, _gate_terms)
+    ]
     # B6b (additive): re-weight from prior review decisions; absent decisions
     # leave candidates exactly as ranked (backward compatible).
     candidates, penalized_markets = _apply_prior_decision_penalties(

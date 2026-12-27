@@ -1,18 +1,38 @@
-"""Hacker News (Algolia API) social-listening connector (T4 / S4).
+"""Hacker News (Algolia API) social-listening connector (T4 / S4; wave-3 T2).
 
 HN Algolia is free and needs no API key. It indexes Hacker News stories, a real
 demand signal for developer/digital-product topics. Caveat: HN is an
 English-language, tech-oriented community, so Spanish niche queries often
 return zero stories; an empty result is reported as "no signal" (an empty list),
 not a degraded failure.
+
+Wave-3 T2 (S1/D7): the hit limit is raised from 5 to ``MAX_HITS`` (10) per
+query, and every search carries the free Algolia recency filter
+``numericFilters=created_at_i>{epoch}`` with the epoch computed at call time
+(~1 year back via ``RECENCY_WINDOW_DAYS``), so results stay current. Queries
+remain deterministic (target segment first, then market).
 """
+import time
+
 from app.services.research.connectors.base import EvidenceProvider, make_evidence
 
 HN_ALGOLIA_SEARCH_URL = "https://hn.algolia.com/api/v1/search"
 HN_DISCUSSION_BASE = "https://news.ycombinator.com/item?id="
 MAX_QUERIES = 2
-MAX_HITS = 5
+MAX_HITS = 10  # raised from 5 (wave-3 T2): moderate increase, still cheap
+RECENCY_WINDOW_DAYS = 365
 MAX_TITLE = 200
+
+
+def _recency_cutoff(now=None) -> int:
+    """Unix epoch ~``RECENCY_WINDOW_DAYS`` before ``now`` (call time by default).
+
+    Deterministic given the clock; used as Algolia's free
+    ``numericFilters=created_at_i>{cutoff}`` recency filter (wave-3 T2).
+    """
+    if now is None:
+        now = time.time()
+    return int(now) - RECENCY_WINDOW_DAYS * 24 * 60 * 60
 
 
 class HnAlgoliaProvider(EvidenceProvider):
@@ -60,7 +80,14 @@ class HnAlgoliaProvider(EvidenceProvider):
         try:
             response = client.get(
                 HN_ALGOLIA_SEARCH_URL,
-                params={"query": query, "tags": "story", "hitsPerPage": MAX_HITS},
+                params={
+                    "query": query,
+                    "tags": "story",
+                    "hitsPerPage": MAX_HITS,
+                    # Free Algolia recency filter: only stories created within
+                    # the last ~year (wave-3 T2, computed at call time).
+                    "numericFilters": f"created_at_i>{_recency_cutoff()}",
+                },
             )
             if response.status_code != 200:
                 return []

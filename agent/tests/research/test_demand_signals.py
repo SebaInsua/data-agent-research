@@ -109,9 +109,13 @@ def _run_worker(items, monkeypatch):
 
 
 def test_worker_tags_trends_urls_as_demand_signal(monkeypatch):
+    # The two URLs differ by PATH (explore vs research), not only by query:
+    # S4 query-stripped dedup collapses query-param variants of the same path,
+    # so a path difference is what keeps both as distinct evidence while the
+    # tagging intent (trends.google.com host -> demand_signal) stays covered.
     urls = [
         "https://trends.google.com/trends/explore?q=notion",
-        "https://www.trends.google.com/trends/explore?q=canva",
+        "https://www.trends.google.com/trends/research?topic=canva",
     ]
     evidence = _run_worker([_result(u) for u in urls], monkeypatch)
     assert {e["url"]: e["source_type"] for e in evidence} == {

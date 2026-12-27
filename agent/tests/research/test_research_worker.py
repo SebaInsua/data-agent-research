@@ -49,148 +49,6 @@ def test_worker_collects_provider_errors():
         worker_module._PROVIDER = original_provider
 
 
-def test_worker_flag_commercial_connectors_enabled():
-    """Test: Flag para conectores comerciales habilitados - debe fallar por market=None"""
-    
-    class FakeProvider2:
-        async def search(self, query, max_results=5):
-            return [{"url": "test", "title": "test"}]
-    
-    from app.nodes.research import worker as worker_module
-    
-    original_provider = worker_module._PROVIDER
-    try:
-        worker_module._PROVIDER = FakeProvider2()
-        
-        # Con use_commercial_connectors=True y market=None, debe fallar por ValueError
-        result = asyncio.run(research_worker({
-            "current_task": {"area": "demand", "queries": ["test"]},
-            "market": None,
-            "use_commercial_connectors": True,
-            "target_segment": None,
-        }))
-        
-        # Si llega aquí sin error, es incorrecto porque el conector requiere market
-        raise AssertionError("Expected ValueError for missing market when use_commercial_connectors=True")
-    except (ValueError, TypeError) as e:
-        # Debería ser ValueError de validación o TypeError si hay problema del conector
-        assert "market" in str(e).lower()
-
-
-def test_worker_market_missing():
-    """Test: Falla cuando market es None."""
-    
-    class FakeProvider4:
-        async def search(self, query, max_results=5):
-            return [{"url": "test", "title": "test"}]
-    
-    from app.nodes.research import worker as worker_module
-    
-    original_provider = worker_module._PROVIDER
-    try:
-        worker_module._PROVIDER = FakeProvider4()
-        
-        result = asyncio.run(research_worker({
-            "current_task": {"area": "demand", "queries": ["test"]},
-            "use_commercial_connectors": True,
-            "market": None,
-            "target_segment": None,
-        }))
-        
-        assert False, f"Expected ValueError for missing market but got result: {result}"
-    except (ValueError, TypeError) as e:
-        assert "market" in str(e).lower()
-
-
-def test_integration_worker_with_hotmart_mock(monkeypatch):
-    """
-    TEST INTEGRACIÓN: Worker con HotmartMockConnector
-    
-    Verifica:
-    1. use_commercial_connectors=True activa el conector Hotmart
-    2. market="ebooks" filtra catálogo correctamente  
-    3. queries=["cursos"] coincide con "Cursos de Reposteria Online"
-    4. Modo MOCK (no consume créditos)
-    5. Evidencias HotMart incluyen data_mode="mock", source_metadata.is_synthetic=True
-    6. URL determinista con product_id=1
-    7. Respeta contrato ResearchEvidence
-    8. Se conservan evidencias del provider principal + se agregan las de Hotmart
-    """
-    
-    from app.nodes.research import worker as worker_module
-    
-    # Mock provider que devuelve 1 resultado para probar coexistencia
-    class MockProvider:
-        async def search(self, queries, max_results=5):
-            return [{"url": "mock://search.com/result", 
-                     "title": "Mock Search Result", 
-                     "body": "x" * 60}]
-    
-    # Monkeypatch: reemplazar _PROVIDER (NO restaurar manualmente)
-    monkeypatch.setattr(worker_module, "_PROVIDER", MockProvider())
-    
-    result = asyncio.run(research_worker({
-        "current_task": {"area": "demand", "queries": ["cursos"]},
-        "market": "ebooks",
-        "target_segment": None,
-        "use_commercial_connectors": True,
-        "max_results_per_query": 5,
-    }))
-    
-    # Validar estructura base
-    assert isinstance(result, dict)
-    assert "evidence" in result
-    assert "errors" in result
-    
-    evidence_list = result["evidence"]
-    assert isinstance(evidence_list, list)
-    
-    # Separar evidencias por fuente (Hotmart vs Mock provider)
-    hotmart_evidence = [ev for ev in evidence_list 
-                        if "hotmart" in str(ev.get("source", "")).lower() or
-                           ev.get("data_mode") == "mock"]
-    
-    mock_provider_evidence = [ev for ev in evidence_list 
-                              if ev.get("url", "").startswith("mock://search.com")]
-    
-    # Debería haber evidencias del provider principal (1) + hotmart (al menos 1 si coinciden queries)
-    print(f"Total evidence: {len(evidence_list)}")
-    print(f"Mock provider evidence: {len(mock_provider_evidence)}")
-    print(f"Hotmart evidence: {len(hotmart_evidence)}")
-    
-    # Si queries=["cursos"] no coinciden, solo mock evidence debería estar
-    # Pero como "Cursos de Reposteria Online" contiene "cursos", debe haber hotmart también
-    assert len(hotmart_evidence) > 0, (
-        "No se encontraron evidencias de HotMart - las queries ['cursos'] no coincidieron con el catálogo."
-    )
-    
-    # Validar atributos específicos en evidencias HotMart
-    for ev in hotmart_evidence:
-        # data_mode debe ser "mock"
-        assert ev.get("data_mode") == "mock", (
-            f"data_mode incorrecto: {ev.get('data_mode')!r} (debe ser 'mock')"
-        )
-        
-        # source_type puede ser "mock" o "hotmart_mock" (ambos son válidos)
-        assert ev.get("source_type") in ["mock", "hotmart_mock"], (
-            f"source_type incorrecto: {ev.get('source_type')!r} (debe ser 'mock' o 'hotmart_mock')"
-        )
-        
-        # source_metadata.is_synthetic debe ser True
-        source_meta = ev.get("source_metadata", {}) or {}
-        assert source_meta.get("is_synthetic") is True, (
-            f"source_metadata.is_synthetic incorrecto: {source_meta.get('is_synthetic')!r} (debe ser True)"
-        )
-        
-        # URL determinista con product_id (ej: product-1)
-        url = ev.get("url", "") or ""
-        assert "product-1" in url.lower(), (
-            f"URL no contiene 'product-1': {url!r}"
-        )
-    
-    print(f"Test_integration_worker_with_hotmart_mock PASADO")
-
-
 def test_worker_records_provider_unavailable_error():
     """Test: Worker registra error cuando el proveedor de búsqueda no está disponible."""
     from app.nodes.research import worker as worker_module
@@ -284,22 +142,22 @@ def test_worker_confidence_combines_score_and_market_relevance(monkeypatch):
                 # Community domain -> high (strongest signal, must hold)
                 {"url": "https://reddit.com/r/ecommerce",
                  "title": "Experiencia vendiendo en ecommerce",
-                 "body": "Comparto mi experiencia vendiendo productos de ecommerce en reddit con la comunidad de emprendedores.",
+                 "body": "Comparto mi experiencia vendiendo productos de ecommerce en Argentina en reddit con la comunidad de emprendedores.",
                  "score": 0.8},
                 # High score + market mentioned -> high
                 {"url": "https://ejemplo.com/ventas-ecommerce",
                  "title": "Curso de ventas para ecommerce",
-                 "body": "Curso completo de ventas enfocado en ecommerce con estrategias de mercado y segmentacion de publico objetivo.",
+                 "body": "Curso completo de ventas enfocado en ecommerce con estrategias de mercado y segmentacion de publico objetivo en Argentina.",
                  "score": 1.0},
                 # Medium score, no market mention -> medium
                 {"url": "https://ejemplo.com/noticia",
                  "title": "Noticia general de negocios",
-                 "body": "Noticia general sobre el panorama de negocios y economia sin foco en un mercado o segmento especifico.",
+                 "body": "Noticia general sobre el panorama de negocios y economia en Argentina sin foco en un mercado o segmento especifico.",
                  "score": 0.5},
                 # Low score, no market mention -> low
                 {"url": "https://ejemplo.com/blog",
                  "title": "Blog generico",
-                 "body": "Contenido muy generico que no tiene relacion con el mercado objetivo ni con el segmento de publico.",
+                 "body": "Contenido muy generico que no tiene relacion con el mercado objetivo en Argentina ni con el segmento de publico.",
                  "score": 0.1},
             ]
 

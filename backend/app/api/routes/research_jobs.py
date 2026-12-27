@@ -9,6 +9,8 @@ GET /research-jobs/{job_id}/candidates and GET /research-jobs/candidates/recent
 return the read-only scored candidate history (B8), per job and across jobs.
 POST/GET /research-jobs/{job_id}/validation-outcomes record and read real
 post-publish sales observations for the R7 validation loop (T2/S4).
+POST /research-jobs/{job_id}/complement resumes a needs_clarification job with
+user-pasted text material and dispatches a complement execution (S1).
 """
 from uuid import UUID, uuid4
 
@@ -31,6 +33,7 @@ from app.repositories.research_job_repository import (
 )
 from app.schemas.research_job import (
     ResearchCandidateResponse,
+    ResearchJobComplementRequest,
     ResearchJobInitialCreateRequest,
     ResearchJobResponse,
     ResearchJobStatusResponse,
@@ -179,6 +182,82 @@ def cancel_research_job(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail={"error": "agent_unavailable", "message": str(e)},
+        )
+
+    return {
+        "job_id": updated["id"],
+        "conversation_id": updated["conversation_id"],
+        "request_json": updated["request_json"],
+        "status": updated["status"],
+        "current_version": updated["current_version"],
+        "created_at": updated["created_at"],
+        "updated_at": updated["updated_at"],
+    }
+
+
+@router.post("/{job_id}/complement", response_model=ResearchJobResponse)
+def complement_research_job(
+    job_id: UUID,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    payload: ResearchJobComplementRequest = Body(...),
+) -> dict[str, Any]:
+    """Resume a ``needs_clarification`` job with user-pasted text material (S1).
+
+    The agent emitted a structured resource_request while researching; the user
+    pastes the requested material here. The backend creates a complement attempt
+    (continuation model), carries the material in the dispatch payload, advances
+    the job ``needs_clarification`` -> ``researching`` via CAS on ``current_status``,
+    and the poller persists the regenerated report.
+
+    Raises:
+        HTTPException: 404 when the job is missing or its conversation is not
+            owned; 409 when the job is not awaiting clarification or the CAS
+            loses the race; 503 when the Agent client is unconfigured.
+    """
+    db_pool = request.app.state.db_pool
+
+    job = get_research_job_by_id(db_pool, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró el ResearchJob solicitado."},
+        )
+
+    conversation = get_conversation(
+        pool=db_pool,
+        conversation_id=job["conversation_id"],
+        user_id=current_user["id"],
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": "No se encontró la conversación o no pertenece al usuario."},
+        )
+
+    try:
+        updated = research_job_service.dispatch_complement_research(
+            db_pool=db_pool,
+            data_agent_client=getattr(request.app.state, "data_agent_client", None),
+            job_id=job_id,
+            user_id=current_user["id"],
+            material=payload.material,
+            current_status=payload.current_status,
+        )
+    except ResourceNotFoundError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "resource_not_found", "message": str(e)},
+        )
+    except BusinessRuleError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "business_rule_violation", "message": str(e)},
+        )
+    except DataAgentConfigurationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "data_agent_unconfigured", "message": str(e)},
         )
 
     return {

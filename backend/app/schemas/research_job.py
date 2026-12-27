@@ -210,6 +210,35 @@ class ResearchJobUpdateRequest(BaseModel):
         return value
 
 
+class ResearchJobComplementRequest(BaseModel):
+    """Request body to resume a ``needs_clarification`` job with user-pasted text (S1).
+
+    Mirrors the CAS convention of ResearchJobUpdateRequest: ``current_status`` is
+    the expected live job status; a stale value is a 409 conflict. The material is
+    plain pasted text (zip flow deferred, no OCR in the pipeline).
+    """
+
+    material: str = Field(
+        ..., min_length=1, max_length=5000,
+        description="Texto pegado por el usuario para integrar en la investigación.",
+    )
+    current_status: str = Field(..., description="Required for CAS transition validation")
+
+    @field_validator("material")
+    @classmethod
+    def validate_material(cls, value):
+        if not value or not value.strip():
+            raise ValueError("material cannot be empty")
+        return value.strip()
+
+    @field_validator("current_status")
+    @classmethod
+    def validate_current_status(cls, value):
+        if value not in RESEARCH_JOB_STATUSES:
+            raise ValueError(f"Invalid current_status: {value}")
+        return value
+
+
 class ResearchJobAttemptCreateRequest(BaseModel):
     """Defect 5: Validates digest before SQL."""
     

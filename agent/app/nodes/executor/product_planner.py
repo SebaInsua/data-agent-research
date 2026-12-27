@@ -1,4 +1,5 @@
 import json
+import re
 
 from app.core.config import get_settings
 from app.core.exceptions import ServiceUnavailableError
@@ -86,6 +87,71 @@ def _derive_success_criteria(brief, concept, mvp):
     return criteria
 
 
+# --- Purpose-aware formatting (odd/tasks/purpose-aware-product-formatting.md, S1/S2) ---
+# purpose: explicit brief field wins, else inferred from brief/research text. The fixed
+# guide maps purpose -> candidate format elements; the planner LLM may add/remove them
+# per product within its existing outline call (no extra LLM call).
+PURPOSES = ("teach", "consult", "practice", "inspire", "other")
+
+PURPOSE_ELEMENTS = {
+    "teach": ["ejercicios", "ejemplos practicos", "pasos guiados"],
+    "consult": ["tablas de referencia", "checklists", "glosario"],
+    "practice": ["ejercicios de practica", "checklists"],
+    "inspire": ["ejemplos", "secciones de inspiracion"],
+    "other": [],
+}
+
+# Keyword hints for deterministic inference (accent-free lowercase matching).
+PURPOSE_HINTS = {
+    "teach": ("ensenar", "curso", "aprender", "tutorial", "leccion", "lecciones"),
+    "consult": ("consultar", "consulta", "referencia"),
+    "practice": ("practicar", "practica", "ejercicio", "rutina", "entrenamiento"),
+    "inspire": ("inspirar", "inspiracion", "motivacion", "motivar"),
+}
+
+
+def _derive_purpose(brief):
+    """purpose: explicit brief value (enum) wins, else inferred from brief text (S1)."""
+    explicit = _normalize_for_matching(brief.get("purpose") or "").strip()
+    if explicit in PURPOSES:
+        return explicit
+    concept = brief.get("concept") or {}
+    mvp = brief.get("mvp_scope") or {}
+    haystack = _normalize_for_matching(" ".join(str(field or "") for field in (
+        brief.get("objective"),
+        brief.get("audience"),
+        concept.get("title_stem"),
+        concept.get("niche"),
+        concept.get("product_type"),
+        mvp.get("first_version"),
+    )))
+    for purpose in ("teach", "consult", "practice", "inspire"):
+        if any(hint in haystack for hint in PURPOSE_HINTS[purpose]):
+            return purpose
+    return "other"
+
+
+def _guide_elements(purpose):
+    """Deterministic fallback: the fixed purpose -> format-elements guide (S1)."""
+    return [{"type": element_type, "topic": ""} for element_type in PURPOSE_ELEMENTS.get(purpose, [])]
+
+
+def _sanitize_format_elements(raw):
+    """Keep only usable {type, topic} entries from the model payload; drop junk."""
+    if not isinstance(raw, list):
+        return []
+    elements = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        element_type = " ".join(str(item.get("type") or "").split())
+        if not element_type:
+            continue
+        topic = " ".join(str(item.get("topic") or "").split())
+        elements.append({"type": element_type, "topic": topic})
+    return elements
+
+
 def _derive_spec(brief):
     """Deterministic spec base derived from the brief (no model needed)."""
     concept = brief.get("concept") or {}
@@ -93,6 +159,7 @@ def _derive_spec(brief):
     return {
         "title": concept.get("title_stem") or "",
         "product_type": _derive_product_type(concept, mvp),
+        "purpose": _derive_purpose(brief),
         "marketplace": concept.get("marketplace"),
         "niche": concept.get("niche"),
         "audience": brief.get("audience"),
@@ -134,12 +201,24 @@ def _sanitize_title(title):
     return " ".join(cleaned.split())
 
 
-def _propose_outline(brief):
-    """Ask the model for an outline; degrade to a brief-derived outline honestly."""
+def _propose_outline(brief, purpose):
+    """Ask the model for an outline and the format elements for the product's purpose.
+
+    The LLM has discretion to add/remove elements per product within this same call
+    (no extra LLM call). Degrades honestly: brief-derived outline plus the fixed
+    purpose guide when the model is unavailable or the payload is unusable (S1).
+    """
     max_sections = max(1, get_settings().EXECUTOR_MAX_OUTLINE_SECTIONS)
+    guide_types = PURPOSE_ELEMENTS.get(purpose, [])
     prompt = (
         f"Propone un outline de como maximo {max_sections} capitulos para este producto digital. "
-        'Responde SOLO con JSON: {"outline": ["titulo", ...]}. '
+        f"La finalidad del producto es '{purpose}'. "
+        f"Guia de elementos de formato candidatos para esa finalidad: "
+        f"{json.dumps(guide_types, ensure_ascii=False)}. "
+        "Puedes agregar o quitar elementos segun el producto; cada elemento indica su "
+        "tipo y un topic breve. "
+        'Responde SOLO con JSON: {"outline": ["titulo", ...], ' 
+        '"format_elements": [{"type": "...", "topic": "..."}]}. '
         f"Basic: {json.dumps(brief, ensure_ascii=False)}"
     )
     try:
@@ -150,17 +229,202 @@ def _propose_outline(brief):
         data = json.loads(raw)
         outline = data.get("outline")
         if isinstance(outline, list) and outline:
-            return [_sanitize_title(item) for item in outline][:max_sections], "llm"
+            elements = _sanitize_format_elements(data.get("format_elements"))
+            if not elements:
+                elements = _guide_elements(purpose)
+            return [_sanitize_title(item) for item in outline][:max_sections], "llm", elements
     except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
         pass
-    return [_sanitize_title(item) for item in _fallback_outline(brief)][:max_sections], "derived"
+    return (
+        [_sanitize_title(item) for item in _fallback_outline(brief)][:max_sections],
+        "derived",
+        _guide_elements(purpose),
+    )
+
+
+# --- Media plan + bonus plan (S1/T1, odd/tasks/product-visual-media.md) ---
+# Bonus derivation stays deterministic. Image queries are LLM-generated per section
+# (T10/S1/S6) with a deterministic fallback when the model is unavailable, so a valid
+# plan is always produced (even for the derived outline fallback); the backend treats
+# absent fields as "no images, no bonuses".
+
+_ACCENT_FREE = str.maketrans({"á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "ü": "u", "ñ": "n"})
+
+_MEDIA_QUERY_MIN_WORDS = 3
+_MEDIA_QUERY_MAX_WORDS = 6
+# Cap para las queries que entrega el modelo: evita queries kilomtricas que
+# degradan los resultados de Pexels/Pixabay (T10).
+_LLM_QUERY_MAX_WORDS = 8
+_QUERY_STOPWORDS = frozenset({
+    "de", "del", "la", "los", "las", "el", "y", "o", "en", "con", "para", "por", "al",
+    "un", "una", "the", "of", "and", "for", "to", "in", "with", "on", "your", "my",
+})
+
+# T10: la decision de "necesita imagen" se relajo — TODA seccion recibe imagen
+# salvo las obviamente no visuales (guard: _MEDIA_SKIP_HINTS). Los hints de
+# necesidad explicita (receta/ejercicio/...) ya no filtran: antes marcaban
+# apenas ~1 de 10 capitulos (job d3630258) -> un solo imagen en todo el PDF.
+_MEDIA_SKIP_HINTS = (
+    "introduccion", "intro", "bienvenida", "welcome", "presentacion",
+    "conclusion", "despedida", "closing", "final",
+    "legal", "aviso", "privacidad", "terminos", "descargo", "disclaimer",
+    "indice", "precio", "lanzamiento",
+)
+
+# Bonus types v1: weekly_planner + checklist (recipe_card deferred); only those
+# keys may appear in bonus_plan. Mapping is deterministic by product_type/title.
+_COOKING_HINTS = ("cooking", "cook", "recipes", "recipe", "cocina", "cocinar", "recetario", "receta")
+# Spanish/running terms matter: titles like «Nutrición para corredores» normalize to
+# accent-free lowercase, so hints must be written that way (L8, post-QA fix).
+_FITNESS_HINTS = (
+    "fitness", "workout", "ejercicio", "entrenamiento", "gym", "gimnasio",
+    "correr", "corredor", "running", "maraton", "nutricion", "deporte", "atleta",
+)
+
+# "Capitulo 3: X", "Paso 1 - X", "3. X", "Seccion 2) X": leading numbering/markers.
+_SECTION_NUMBER_RE = re.compile(
+    r"^(?:cap(?:itulos|itulo)?|chapter|seccion|section|parte|part|paso|step|modulo|"
+    r"module|unidad|unit|leccion|lesson)?\s*\d+\s*[.):\-]?\s*",
+    re.IGNORECASE,
+)
+
+
+def _normalize_for_matching(text):
+    """Lowercase + accent-free form used for keyword matching."""
+    return str(text or "").lower().translate(_ACCENT_FREE)
+
+
+def _strip_numbering(title):
+    """Drop markdown markers and leading section numbering ("Capitulo 3:", "3.", ...)."""
+    cleaned = str(title or "").strip().lstrip("#*-•· ")
+    return _SECTION_NUMBER_RE.sub("", cleaned, count=1).strip().rstrip(":")
+
+
+def _query_words(text):
+    """Deterministic search-query tokens: lowercase, accent-free, alphanumeric only."""
+    cleaned = re.sub(r"[^a-z0-9]+", " ", _normalize_for_matching(text))
+    return [word for word in cleaned.split() if word not in _QUERY_STOPWORDS]
+
+
+def _section_needs_image(title):
+    """Whether a stock image adds value for this section title.
+
+    Relaxed (T10/S6): every section gets an image unless the title matches an
+    obviously non-visual skip hint (intro/conclusion/legal/pricing).
+    """
+    normalized = _normalize_for_matching(_strip_numbering(title))
+    return not any(hint in normalized for hint in _MEDIA_SKIP_HINTS)
+
+
+def _build_image_query(title, spec):
+    """Deterministic 3-6 word fallback search query: title words + niche + product-type
+    keywords. Used when the model does not provide a query for the section (T10).
+    Derived without any LLM call; padded deterministically so even a near-empty brief
+    yields a usable query, and capped at 6 words.
+    """
+    words = []
+    for source in (_strip_numbering(title), spec.get("niche"), spec.get("product_type")):
+        for word in _query_words(source):
+            if word not in words:
+                words.append(word)
+    for filler in ("digital", "product", "image"):
+        if len(words) >= _MEDIA_QUERY_MIN_WORDS:
+            break
+        if filler not in words:
+            words.append(filler)
+    return " ".join(words[:_MEDIA_QUERY_MAX_WORDS])
+
+
+def _sanitize_image_query(query):
+    """Cap whitespace-collapsed model-provided search query at the word limit.
+
+    Returns "" when nothing usable remains, so the caller falls back to the
+    deterministic builder.
+    """
+    words = " ".join(str(query or "").split()).split()
+    return " ".join(words[:_LLM_QUERY_MAX_WORDS])
+
+
+def _propose_image_queries(spec, outline):
+    """Ask the model for one relevant stock-image search query per section.
+
+    Returns {section_title: query}; None when the model is unavailable or the
+    payload is unusable, so the caller falls back to the deterministic query
+    builder (T10/S1/S6 — replaces title-word concatenation).
+    """
+    context = {
+        "title": spec.get("title"),
+        "niche": spec.get("niche"),
+        "product_type": spec.get("product_type"),
+    }
+    prompt = (
+        "Para cada seccion del outline, propose una query de busqueda breve "
+        "(2 a 6 palabras) para una foto de stock relevante a ESA seccion "
+        "(bancos Pexels/Pixabay). La query debe describir que se ve en la foto, "
+        "no el titulo del capitulo. "
+        'Responde SOLO con JSON: {"queries": {"<titulo exacto de la seccion>": "<query>"}}. '
+        f"Producto: {json.dumps(context, ensure_ascii=False)}. "
+        f"Secciones: {json.dumps(outline, ensure_ascii=False)}"
+    )
+    try:
+        raw = call_executor_model(
+            [{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+        )
+        data = json.loads(raw)
+        queries = data.get("queries")
+        if isinstance(queries, dict) and queries:
+            return queries
+    except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _build_media_plan(spec, outline):
+    """One entry per outline section: {section, image_query, needed}.
+
+    image_query: the LLM-generated query for the section when available,
+    otherwise the deterministic title/niche derivation (T10 fallback).
+    """
+    llm_queries = _propose_image_queries(spec, outline) or {}
+    plan = []
+    for title in outline:
+        query = _sanitize_image_query(llm_queries.get(title))
+        if not query:
+            query = _build_image_query(title, spec)
+        plan.append({
+            "section": title,
+            "image_query": query,
+            "needed": _section_needs_image(title),
+        })
+    return plan
+
+
+def _derive_bonus_plan(spec):
+    """Deterministic bonus types from product_type/title keywords (S1/T1)."""
+    haystack = _normalize_for_matching(" ".join([
+        str(spec.get("product_type") or ""),
+        str(spec.get("title") or ""),
+    ]))
+    if any(hint in haystack for hint in _COOKING_HINTS):
+        return ["weekly_planner", "checklist"]
+    if any(hint in haystack for hint in _FITNESS_HINTS):
+        return ["weekly_planner", "checklist"]
+    return ["checklist"]
 
 
 def product_planner(state: ExecutorState) -> dict:
     """Build the product spec from the brief, enriching the outline with the model."""
     brief = state.get("brief") or {}
     spec = _derive_spec(brief)
-    outline, source = _propose_outline(brief)
+    outline, source, format_elements = _propose_outline(brief, spec["purpose"])
     spec["outline"] = outline
     spec["outline_source"] = source
+    spec["format_elements"] = format_elements
+    if get_settings().EXECUTOR_MEDIA_PLAN_ENABLED:
+        spec["media_plan"] = _build_media_plan(spec, outline)
+        spec["bonus_plan"] = _derive_bonus_plan(spec)
+    else:
+        spec["media_plan"] = []
+        spec["bonus_plan"] = []
     return {"spec": spec}

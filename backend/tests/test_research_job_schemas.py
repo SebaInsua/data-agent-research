@@ -342,3 +342,39 @@ def test_initial_create_request_rejects_invalid_research_type():
             objective="Analyze trends here and now",
             research_type="crypto",
         )
+
+
+# ===== T2 (research-human-in-the-loop): complement request schema =====
+
+
+def test_complement_request_accepts_valid_payload():
+    """S1: material + CAS current_status accepted for a needs_clarification job."""
+    from app.schemas.research_job import ResearchJobComplementRequest
+
+    request = ResearchJobComplementRequest(
+        material="Notas pegadas por el usuario.",
+        current_status="needs_clarification",
+    )
+    assert request.material == "Notas pegadas por el usuario."
+    assert request.current_status == "needs_clarification"
+
+
+def test_complement_request_rejects_empty_material():
+    from app.schemas.research_job import ResearchJobComplementRequest
+
+    with pytest.raises(ValidationError):
+        ResearchJobComplementRequest(material="", current_status="needs_clarification")
+
+
+def test_complement_request_rejects_whitespace_only_material():
+    from app.schemas.research_job import ResearchJobComplementRequest
+
+    with pytest.raises(ValidationError):
+        ResearchJobComplementRequest(material="   ", current_status="needs_clarification")
+
+
+def test_complement_request_rejects_unknown_current_status():
+    from app.schemas.research_job import ResearchJobComplementRequest
+
+    with pytest.raises(ValidationError):
+        ResearchJobComplementRequest(material="texto", current_status="estado_inventado")

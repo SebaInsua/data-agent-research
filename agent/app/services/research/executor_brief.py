@@ -6,25 +6,62 @@ implements the digital product. Two kinds of fields, kept strictly apart:
 - **Measured** (``price_band``, ``competition``, ``demand_signals``): derived
   only from real collected evidence (e.g. the Gumroad connector). Each carries
   a ``provenance`` marker (``real`` / ``derived`` / ``unavailable``) and never
-  invents numbers.
+  invents numbers. Wave 2 T2 (S2): ``demand_signals`` provenance is honest per
+  signal kind — snippet-based observations without measured numbers are
+  ``derived``; only signals carrying measured numbers (Gumroad ratings) are
+  ``real``, following the candidate_scoring honesty rule.
 - **Advisory** (``differentiation``, ``mvp_scope``, ``success_criteria``):
   recommendations derived from the measured data, explicitly marked as such so
   they are never mistaken for measured data.
 """
 from statistics import median
 
-from app.nodes.research.candidate_scoring import audience_channels
+from app.nodes.research.candidate_scoring import (
+    audience_channels,
+    candidate_is_relevant,
+    relevance_terms,
+)
 
 __all__ = ["build_executor_brief", "render_brief_markdown"]
+
+# Wave 1 T4 (S1): escape-hatch warning (lesson R3-001) — when no candidate
+# matches the relevance terms, the brief falls back to the unfiltered top and
+# says so in its warnings.
+RELEVANCE_FALLBACK_WARNING = (
+    "ningún candidate coincidió con los términos de relevancia; "
+    "fallback al top sin filtrar"
+)
 
 
 # ---------------------------------------------------------------------------
 # Measured-field builders (real evidence only; provenance-marked)
 # ---------------------------------------------------------------------------
 
-def _top_candidate(report):
+def _pick_brief_candidate(report):
+    """Top candidate for the brief, relevance-filtered (wave 1 T4 / S1).
+
+    Filters the report's candidates with relevance_terms(market, target
+    segment, objective) + candidate_is_relevant and returns the top among the
+    relevant ones. The report's candidates list is never modified — the filter
+    is brief-side only (ranking already filters internally). Returns
+    (candidate, fell_back): when the filter empties the list, falls back to
+    the unfiltered top with fell_back=True (R3-001: the filter always has an
+    escape hatch). Empty terms keep every candidate; no candidates -> (None,
+    False) with no warning.
+    """
     candidates = report.get("candidates") or []
-    return candidates[0] if candidates else None
+    if not candidates:
+        return None, False
+    terms = relevance_terms(
+        report.get("market"), report.get("target_segment"), report.get("objective")
+    )
+    relevant = [
+        candidate for candidate in candidates
+        if candidate_is_relevant(candidate, terms)
+    ]
+    if relevant:
+        return relevant[0], False
+    return candidates[0], True
 
 
 def _collect_gumroad_prices(evidence):
@@ -44,6 +81,16 @@ def _collect_gumroad_prices(evidence):
 
 def _build_price_band(evidence, candidates):
     prices, currencies = _collect_gumroad_prices(evidence)
+    # Wave 6 T5 (research-wave-6 S1): prices extracted from product pages by
+    # the local LLM are observed facts too — they join the measured pool.
+    for item in evidence:
+        facts = item.get("facts")
+        if isinstance(facts, dict):
+            price = facts.get("price")
+            if isinstance(price, (int, float)) and not isinstance(price, bool):
+                prices.append(float(price))
+                if facts.get("currency"):
+                    currencies.append(str(facts["currency"]))
     if prices:
         currency = max(set(currencies), key=currencies.count) if currencies else None
         return {
@@ -71,6 +118,35 @@ def _build_price_band(evidence, candidates):
     return {
         "min": None, "median": None, "max": None,
         "currency": None, "sample_count": 0, "provenance": "unavailable",
+    }
+
+
+def _observed_facts(evidence):
+    """Aggregate the numeric facts attached to evidence by the wave 6 crawl.
+
+    Returns rating_average / reviews_count / sales_count (max observed, when
+    several items carry facts) plus a provenance marker: "extracted" when at
+    least one numeric fact exists, "unavailable" otherwise. Facts come from
+    the local LLM reading product pages, so they are observed but not
+    marketplace-native numbers.
+    """
+    ratings, reviews, sales = [], [], []
+    for item in evidence:
+        facts = item.get("facts")
+        if not isinstance(facts, dict):
+            continue
+        for bucket, key in ((ratings, "rating"), (reviews, "reviews_count"),
+                            (sales, "sales_count")):
+            value = facts.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                bucket.append(float(value))
+    return {
+        "rating_average": round(max(ratings), 2) if ratings else None,
+        "reviews_count": int(max(reviews)) if reviews else None,
+        "sales_count": int(max(sales)) if sales else None,
+        "provenance": (
+            "extracted" if (ratings or reviews or sales) else "unavailable"
+        ),
     }
 
 
@@ -102,22 +178,34 @@ def _build_competition(evidence, candidates):
 
 
 def _build_demand_signals(evidence):
+    """Demand signals from evidence, with measured-number awareness.
+
+    Wave 2 T2 (S2): snippet-based `demand_signal` observations carry no
+    measured numbers and are derived, never "real". Gumroad rating signals
+    carry measured numbers (rating_average / rating_count). Returns
+    (signals, has_measured_numbers) so the brief's provenance marker stays
+    honest (candidate_scoring honesty rule, S5).
+    """
     signals = []
+    has_measured_numbers = False
     for item in evidence:
         source_type = item.get("source_type")
         if source_type == "demand_signal":
             observation = (item.get("observation") or "").strip()
             if observation:
+                # Snippet-based signal: no measured numbers -> derived.
                 signals.append(observation)
         elif source_type == "gumroad":
             product = (item.get("source_metadata") or {}).get("product") or {}
             average = product.get("rating_average")
             if average is not None:
+                # Measured number observed -> genuine "real" signal.
+                has_measured_numbers = True
                 signals.append(
                     f"Gumroad '{product.get('name')}': "
                     f"rating {average}/5 ({product.get('rating_count')} reviews)"
                 )
-    return signals
+    return signals, has_measured_numbers
 
 
 # ---------------------------------------------------------------------------
@@ -198,35 +286,96 @@ def _build_audience_channel(evidence):
 # Public API
 # ---------------------------------------------------------------------------
 
-def build_executor_brief(report) -> dict:
-    """Derive a build-ready executor brief from a research report."""
+def build_executor_brief(report, niche_ranking=None) -> dict:
+    """Derive a build-ready executor brief from a research report.
+
+    The concept candidate is relevance-filtered (wave 1 T4 / S1): the top
+    RELEVANT candidate wins; when none matches, the unfiltered top is used
+    with a warning (R3-001 escape hatch). The report's candidates list is
+    never modified.
+
+    niche_ranking (wave 1 T4 / S1, optional): when non-empty (niche_discovery
+    with ranked niches), the brief's concept/audience are seeded from the
+    rank-1 entry (niche name, suggested product, price band from its
+    attributed evidence) instead of the raw top candidate. Other brief fields
+    keep their current sources.
+    """
     report = report or {}
     candidates = report.get("candidates") or []
     evidence = report.get("evidence") or []
     target_segment = report.get("target_segment") or ""
     objective = report.get("objective") or ""
-    top = _top_candidate(report)
+    top, relevance_fallback = _pick_brief_candidate(report)
 
     price_band = _build_price_band(evidence, candidates)
     competition = _build_competition(evidence, candidates)
-    demand_signals = _build_demand_signals(evidence)
+    demand_signals, demand_signals_measured = _build_demand_signals(evidence)
     audience_channel = _build_audience_channel(evidence)
+    observed_facts = _observed_facts(evidence)
 
-    concept = {
-        "title_stem": (top or {}).get("title_stem") or "",
-        "marketplace": (top or {}).get("marketplace") or "",
-        "niche": target_segment,
-        "product_type": _derive_product_type(target_segment, objective),
-    }
+    # Wave 2 T2 (S2): honest provenance for the demand signals — "real" only
+    # when measured numbers exist (candidate_scoring.demand_signals() same
+    # convention: observed numbers drive "real"); snippet-based lists are
+    # "derived"; empty stays "unavailable".
+    if demand_signals_measured:
+        demand_signals_provenance = "real"
+    elif demand_signals:
+        demand_signals_provenance = "derived"
+    else:
+        demand_signals_provenance = "unavailable"
+
+    rank1 = None
+    if niche_ranking:
+        first = niche_ranking[0]
+        rank1 = first if isinstance(first, dict) else None
+
+    if rank1 is not None:
+        concept = {
+            "title_stem": (
+                rank1.get("suggested_product")
+                or (top or {}).get("title_stem")
+                or ""
+            ),
+            "marketplace": (top or {}).get("marketplace") or "",
+            "niche": rank1.get("niche") or "",
+            "product_type": _derive_product_type(target_segment, objective),
+        }
+        audience = rank1.get("niche") or ""
+        # Price band from the rank-1 entry's attributed-evidence price (its
+        # best relevant candidate); provenance "derived" — no direct Gumroad
+        # measurement here, nothing fabricated. Without a price the measured
+        # band stands.
+        if rank1.get("price") is not None:
+            price_band = {
+                "min": rank1["price"],
+                "median": rank1["price"],
+                "max": rank1["price"],
+                "currency": rank1.get("currency"),
+                "sample_count": 1,
+                "provenance": "derived",
+            }
+    else:
+        concept = {
+            "title_stem": (top or {}).get("title_stem") or "",
+            "marketplace": (top or {}).get("marketplace") or "",
+            "niche": target_segment,
+            "product_type": _derive_product_type(target_segment, objective),
+        }
+        audience = target_segment
+
+    warnings = list(report.get("limitations") or [])
+    if relevance_fallback:
+        warnings.append(RELEVANCE_FALLBACK_WARNING)
 
     return {
         "concept": concept,
-        "audience": target_segment,
+        "audience": audience,
         "objective": objective,
         "sellability": (top or {}).get("sellability"),
         "price_band": price_band,
         "competition": competition,
         "demand_signals": demand_signals,
+        "observed_facts": observed_facts,
         "audience_channel": audience_channel,
         "differentiation": _advisory_differentiation(price_band, competition),
         "mvp_scope": _advisory_mvp_scope(concept),
@@ -235,7 +384,8 @@ def build_executor_brief(report) -> dict:
             "measured": {
                 "price_band": price_band["provenance"],
                 "competition": competition["provenance"],
-                "demand_signals": "real" if demand_signals else "unavailable",
+                "demand_signals": demand_signals_provenance,
+                "observed_facts": observed_facts["provenance"],
             },
             "advisory_note": (
                 "Los campos 'differentiation', 'mvp_scope', 'success_criteria' y "
@@ -243,7 +393,7 @@ def build_executor_brief(report) -> dict:
                 "datos medidos; no son datos medidos."
             ),
         },
-        "warnings": list(report.get("limitations") or []),
+        "warnings": warnings,
     }
 
 
@@ -282,7 +432,10 @@ def render_brief_markdown(brief) -> str:
         lines.append("**Competencia:** no medida.")
 
     if brief.get("demand_signals"):
-        lines.append("**Señales de demanda:**")
+        signals_provenance = (
+            (brief.get("provenance") or {}).get("measured", {})
+        ).get("demand_signals")
+        lines.append(f"**Señales de demanda ({signals_provenance}):**")
         for signal in brief["demand_signals"]:
             lines.append(f"- {signal}")
 

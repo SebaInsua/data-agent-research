@@ -1,4 +1,6 @@
 import type { FormEvent } from 'react'
+import type { ResearchJobPollResult } from '../research-job'
+import { MATERIAL_MAX_LENGTH, extractResourceRequestItems } from '../research-job'
 
 export type ResearchType = 'market_validation' | 'niche_discovery'
 
@@ -18,14 +20,80 @@ export interface ResearchDrawerProps {
   onChangeObjective(value: string): void
   onChangeGeography(value: string): void
   onSubmit(event?: FormEvent): void
+  /**
+   * Live status of the active research job. When it is `needs_clarification`
+   * the drawer shows the resource_request and the material-paste form instead
+   * of the new-research form (research-human-in-the-loop S1).
+   */
+  jobStatus?: ResearchJobPollResult | null
+  complementMaterial?: string
+  complementSubmitting?: boolean
+  complementError?: string | null
+  onChangeComplementMaterial(value: string): void
+  onSubmitComplement(event?: FormEvent): void
 }
 
 /**
  * Slide-in panel with the research form, moved out of the chat footer
  * (S1: research form lives in a drawer opened by a button).
+ *
+ * When the active job settles into `needs_clarification` the drawer becomes the
+ * human-in-the-loop view: it lists the resource_request items (what / why /
+ * suggested format) and collects the user-pasted material that resumes the
+ * investigation via the complement route.
  */
 export function ResearchDrawer(props: ResearchDrawerProps) {
   if (!props.open) return null
+
+  if (props.jobStatus?.status === 'needs_clarification') {
+    const items = extractResourceRequestItems(props.jobStatus.result ?? null)
+    const material = props.complementMaterial ?? ''
+    return (
+      <>
+        <div className="drawer-backdrop" onClick={props.onClose} />
+        <aside className="research-drawer" role="dialog" aria-label="Material para la investigación">
+          <div className="drawer-header">
+            <h3>La investigación necesita tu material</h3>
+            <button type="button" className="icon-button" aria-label="Cerrar formulario" onClick={props.onClose}>✕</button>
+          </div>
+
+          {items.length > 0 ? (
+            <ul className="resource-request-list">
+              {items.map((item, index) => (
+                <li key={index}>
+                  {item.what && <strong>{item.what}</strong>}
+                  {item.why && <p>{item.why}</p>}
+                  {item.suggested_format && <small>Formato sugerido: {item.suggested_format}</small>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="deepen-hint">El agente pausó la investigación porque faltan datos y pide material adicional.</p>
+          )}
+
+          <form className="research-form" onSubmit={props.onSubmitComplement}>
+            <label>
+              Material (pegá el texto, 1–{MATERIAL_MAX_LENGTH} caracteres)
+              <textarea
+                value={material}
+                onChange={event => props.onChangeComplementMaterial(event.target.value)}
+                placeholder="Pegá acá el material que reunís: notas, datos, documentos de texto…"
+                rows={6}
+                disabled={props.complementSubmitting}
+              />
+              <small className="material-counter">{material.length} / {MATERIAL_MAX_LENGTH}</small>
+            </label>
+            {props.complementError && <p className="complement-error">{props.complementError}</p>}
+            <button type="submit" disabled={props.complementSubmitting}>
+              {props.complementSubmitting ? 'Enviando…' : 'Enviar material y continuar'}
+            </button>
+          </form>
+
+          <p className="deepen-hint">Al enviar, la investigación continúa con tu material y regenera el informe.</p>
+        </aside>
+      </>
+    )
+  }
 
   return (
     <>

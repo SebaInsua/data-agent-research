@@ -343,6 +343,9 @@ def sync_research_job_with_agent(
 
     Maps contract-v1 execution states onto the approved ResearchFlow states:
     - succeeded -> atomic_finalize_attempt_result (attempt succeeded + immutable artifact + job review_required)
+    - succeeded with a non-empty resource_request -> the same atomic finalization but the job
+      settles as needs_clarification (research-human-in-the-loop S1: the agent asked the user
+      for material; an empty/absent request keeps the normal flow unchanged)
     - failed/cancelled -> attempt and job failed
     - HTTP 404 -> reconciliation_required (execution not known to the Agent)
     - HTTP 410 -> failed (result retention expired before retrieval)
@@ -413,6 +416,20 @@ def sync_research_job_with_agent(
             report_status = result.get("report_status")
             if report_status not in RESEARCH_ARTIFACT_REPORT_STATUSES:
                 report_status = "completed"
+            # research-human-in-the-loop S1: a non-empty resource_request diverts the
+            # settled job to needs_clarification; absent/empty/malformed requests keep
+            # the normal review_required flow byte-for-byte.
+            resource_request = result.get("resource_request")
+            items = (
+                resource_request.get("items")
+                if isinstance(resource_request, dict)
+                else None
+            )
+            final_job_status = (
+                "needs_clarification"
+                if isinstance(items, list) and items
+                else "review_required"
+            )
             finalized = atomic_finalize_attempt_result(
                 db_pool,
                 attempt_id=attempt["id"],
@@ -423,6 +440,7 @@ def sync_research_job_with_agent(
                 new_version=(job["current_version"] or 0) + 1,
                 schema_version=_REPORT_SCHEMA_VERSION,
                 report_status=report_status,
+                final_job_status=final_job_status,
             )
             if finalized:
                 _persist_candidates_best_effort(db_pool, job["id"], attempt, result)
@@ -452,6 +470,153 @@ def sync_research_job_with_agent(
 
 # Job statuses from which a user-initiated cancel is a valid transition to ``cancelled``.
 _CANCELLABLE_JOB_STATUSES = frozenset({"submitted", "researching", "needs_clarification"})
+
+
+def dispatch_complement_research(
+    db_pool: ConnectionPool,
+    data_agent_client: DataAgentClient,
+    job_id: UUID,
+    user_id: UUID,
+    material: str,
+    current_status: str,
+) -> dict:
+    """Resume a ``needs_clarification`` job with user-pasted text material (S1).
+
+    Creates a complement attempt on the same job (continuation model on the
+    previous result artifact) carrying the material inside ``prior_research``,
+    advances the job ``needs_clarification`` -> ``researching`` via CAS, and
+    dispatches one Agent execution. An accepted dispatch starts the bounded
+    poller that persists the regenerated report via sync_research_job_with_agent.
+
+    Raises ``ResourceNotFoundError`` when the job/conversation is unknown,
+    ``BusinessRuleError`` when the job is not awaiting clarification, has no
+    finalized prior result, or the CAS loses the race, and
+    ``DataAgentConfigurationError`` when the Agent client is unavailable.
+    """
+    job = get_research_job_by_id(db_pool, job_id)
+    if job is None:
+        raise ResourceNotFoundError("No se encontró el ResearchJob solicitado.")
+
+    conversation = get_conversation(
+        pool=db_pool,
+        conversation_id=job["conversation_id"],
+        user_id=user_id,
+    )
+    if conversation is None:
+        raise ResourceNotFoundError("No se encontró la conversación o no pertenece al usuario.")
+
+    if data_agent_client is None:
+        raise DataAgentConfigurationError("Data Agent client is not initialized.")
+    data_agent_client.ensure_service_auth_configured()
+
+    if job["status"] != "needs_clarification":
+        raise BusinessRuleError(
+            "Solo se puede complementar una investigación en estado needs_clarification."
+        )
+
+    # Continuation context: the job's own finalized request report, plus the
+    # user material the agent integrates when regenerating.
+    prior_research = _build_prior_research(db_pool, job["conversation_id"], job["id"])
+    prior_research["user_material"] = material
+
+    attempts = get_research_job_attempts_for_job(db_pool, job_id)
+    attempt_id = uuid4()
+    execution_id = uuid4()
+    deadline_at = datetime.now(timezone.utc) + timedelta(minutes=15)
+    payload = {
+        "contract_version": "1.0",
+        "job_id": str(job["id"]),
+        "attempt_id": str(attempt_id),
+        "execution_id": str(execution_id),
+        "deadline_at": deadline_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        **job["request_json"],
+        "prior_research": prior_research,
+    }
+    canonical_payload = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    request_digest = sha256(canonical_payload.encode("utf-8")).hexdigest()
+    create_research_job_attempt(
+        pool=db_pool,
+        attempt_id=attempt_id,
+        job_id=job["id"],
+        attempt_no=len(attempts) + 1,
+        agent_research_id=str(execution_id),
+        request_digest=request_digest,
+    )
+
+    # CAS advance BEFORE dispatch: a stale current_status never reaches the Agent.
+    try:
+        updated = update_research_job_status(
+            db_pool,
+            job["id"],
+            status="researching",
+            current_status=current_status,
+        )
+    except ValueError as exc:
+        raise BusinessRuleError(str(exc))
+    if not updated:
+        raise BusinessRuleError(
+            "El estado actual del job no coincide con current_status; reintentá con el estado vigente."
+        )
+
+    outcome = "accepted"
+    error_message = None
+    try:
+        response = data_agent_client.submit_research_execution(
+            payload,
+            idempotency_key=str(execution_id),
+        )
+        if not _valid_accepted_response(response, payload):
+            outcome = "unknown"
+            error_message = "Agent response did not confirm the submitted execution identity."
+    except httpx.HTTPStatusError as error:
+        status_code = error.response.status_code
+        # A conflict or server failure may follow durable acceptance; keep the stable ID for reconciliation.
+        if status_code == 409 or status_code >= 500:
+            outcome = "unknown"
+            error_message = f"Agent dispatch outcome is uncertain (HTTP {status_code})."
+        else:
+            outcome = "rejected"
+            error_message = f"Agent rejected the execution request (HTTP {status_code})."
+    except httpx.HTTPError:
+        outcome = "unknown"
+        error_message = "Agent dispatch outcome is uncertain after a transport error."
+
+    if outcome == "accepted":
+        update_research_job_attempt_status(
+            db_pool,
+            attempt_id,
+            status="running",
+            current_status="prepared",
+            started_at=datetime.now(timezone.utc),
+        )
+        # Persist the regenerated report even if no client ever queries the job again.
+        start_research_polling(
+            db_pool=db_pool,
+            data_agent_client=data_agent_client,
+            job_id=job["id"],
+        )
+    else:
+        attempt_status = "failed" if outcome == "rejected" else "outcome_unknown"
+        update_research_job_attempt_status(
+            db_pool,
+            attempt_id,
+            status=attempt_status,
+            current_status="prepared",
+            ended_at=datetime.now(timezone.utc) if attempt_status == "failed" else None,
+            error_message=error_message,
+        )
+        job_status = "failed" if outcome == "rejected" else "reconciliation_required"
+        if not update_research_job_status(
+            db_pool,
+            job["id"],
+            status=job_status,
+            current_status="researching",
+        ):
+            logger.warning(
+                "Complement job status CAS miss for job %s; live state changed concurrently", job_id
+            )
+
+    return get_research_job_by_id(db_pool, job_id) or job
 
 
 class ResearchCancellationError(RuntimeError):

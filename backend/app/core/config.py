@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     # 30 days for a single-user local app; avoids mid-session logouts (was 60 minutes).
     # Note: if .env defines ACCESS_TOKEN_EXPIRE_MINUTES it overrides this default.
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 43200
+    # Stock image API keys for the product media feature (product-visual-media).
+    # Resolved process-env first, .env via this model as fallback; never committed.
+    PEXELS_API_KEY: str | None = None
+    PIXABAY_API_KEY: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",

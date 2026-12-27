@@ -7,6 +7,7 @@ import httpx
 
 from app.nodes.research.candidate_scoring import relevance_terms
 from app.services.research.commercial_extraction import extract_commercial_info
+from app.services.research.url_dedup import normalized_url_key
 
 # Retry/backoff for SearXNG failures. Any failure of the search request (HTTP
 # errors, timeouts, transport errors, or infrastructure errors such as a closed
@@ -69,7 +70,8 @@ class TrailSearchAdapter:
         # adapter behaviour is unchanged unless the flags are enabled.
         self.web_providers = list(web_providers or [])
 
-    async def search(self, query, max_results: int = 5):
+    async def search(self, query, max_results: int = 5, language=None,
+                     time_range=None, categories=None, engines=None):
         """Search one query string or a list of queries.
 
         The research worker passes the task's full query list. Previously the
@@ -83,15 +85,31 @@ class TrailSearchAdapter:
         issued, so long query lists cannot waste SearXNG requests and trigger
         rate-limit/suspension. Queries still run while the total stays below
         the threshold, dedup and the response shape are unchanged.
+
+        SearXNG query options (S2, research-wave-1 T1): ``language``,
+        ``time_range``, ``categories`` and ``engines`` are sent when provided;
+        absent/None values are omitted so the request stays backward
+        compatible. ``engines`` is never hardcoded here — it is driven by the
+        container's settings.yml (S3).
         """
         queries = query if isinstance(query, (list, tuple)) else [query]
+        search_options = {
+            "language": language,
+            "time_range": time_range,
+            "categories": categories,
+            "engines": engines,
+        }
         merged: list[dict] = []
         seen_urls: set[str] = set()
         for single_query in queries:
             batch = await self._provider_search(str(single_query), max_results)
-            batch.extend(await self._search_single(str(single_query), max_results))
+            batch.extend(await self._search_single(
+                str(single_query), max_results, search_options
+            ))
             for item in batch:
-                key = str(item.get("url", "")).lower().strip("/")
+                # S4 (research-wave-1 T2): shared normalized key — query-param
+                # and fragment variants of the same URL collapse here too.
+                key = normalized_url_key(item.get("url", ""))
                 if key and key not in seen_urls:
                     seen_urls.add(key)
                     merged.append(item)
@@ -121,7 +139,8 @@ class TrailSearchAdapter:
             batch = [r for r in batch if _is_result_relevant(r, subject_terms)]
         return batch
 
-    async def _search_single(self, query: str, max_results: int = 5):
+    async def _search_single(self, query: str, max_results: int = 5,
+                             search_options: dict | None = None):
         """Search one query using the SearXNG JSON API.
 
         SearXNG's ``format=json`` returns a stable ``results[]`` array with
@@ -135,7 +154,7 @@ class TrailSearchAdapter:
         before being accepted.
         """
         for attempt in range(1, _EMPTY_MAX_ATTEMPTS + 1):
-            response = await self._fetch_with_retry(query)
+            response = await self._fetch_with_retry(query, search_options)
             results = self._parse_search_response(response, query)
             if results:
                 return results[:max_results]
@@ -160,9 +179,12 @@ class TrailSearchAdapter:
                 # Only accept external links (not internal page navigation)
                 if url.startswith(("#", "javascript:", "mailto:")):
                     continue
-                if url in seen_urls:
+                # S4: normalized key so query/fragment variants within one
+                # response collapse as well.
+                url_key = normalized_url_key(url)
+                if url_key in seen_urls:
                     continue
-                seen_urls.add(url)
+                seen_urls.add(url_key)
 
                 content_full = str(item.get("content", ""))
                 results.append({
@@ -187,7 +209,7 @@ class TrailSearchAdapter:
             print(f"TrailSearch parse error for query '{query}': {error_msg[:100]}")
             return []
 
-    async def _fetch_with_retry(self, query: str):
+    async def _fetch_with_retry(self, query: str, search_options: dict | None = None):
         """GET /search with exponential backoff on failures.
 
         Any failure of the request (network, HTTP status, or infrastructure
@@ -196,12 +218,20 @@ class TrailSearchAdapter:
         apart from a query that simply returned no results. A raw exception is
         never allowed to escape and crash the research worker.
         """
+        params = {"q": query, "format": "json"}
+        # S2 (research-wave-1 T1): optional SearXNG query params. Absent/None
+        # values are omitted so the request stays backward compatible.
+        for name in ("language", "time_range", "categories", "engines"):
+            value = (search_options or {}).get(name)
+            if value is not None:
+                params[name] = value
+
         last_error: Exception | None = None
         for attempt in range(1, _SEARCH_MAX_ATTEMPTS + 1):
             try:
                 response = await self.client.get(
                     f"{self.searxng_url}/search",
-                    params={"q": query, "format": "json"},
+                    params=params,
                     timeout=30.0
                 )
 

@@ -34,6 +34,9 @@ fabricate one.
 """
 import re
 import unicodedata
+from urllib.parse import urlparse
+
+from app.services.research.commercial_extraction import MARKETPLACE_DOMAINS
 
 # Canonical marketplace names produced by commercial extraction.
 KNOWN_MARKETPLACES = frozenset({
@@ -67,8 +70,29 @@ UNKNOWN_PRICE_MARGIN = 0.5
 # lowercase marketplace name; lookup is case-insensitive. Marketplaces not
 # listed here have unknown fees: economics marks them "unavailable" and the
 # degraded margin contributes 0.0 — nothing is fabricated.
+# Wave 2 T1 (S1): multi-marketplace expansion — sellability no longer collapses
+# to 0.0 outside Gumroad. Each entry carries its public fee structure and
+# provenance; the {rate, fixed} shape and economics() semantics are unchanged
+# (net = price * (1 - rate) - fixed), and unknown-marketplace fallback
+# semantics are untouched.
 PLATFORM_FEES = {
+    # Gumroad: 10% flat fee, no per-sale fixed fee. Public rates, 2026-12.
     "gumroad": {"rate": 0.10, "fixed": 0.0},
+    # Etsy: 6.5% transaction fee + ~3% payment processing (rate 0.095) +
+    # $0.20 listing fee + $0.25 currency-conversion/collection fee
+    # (fixed 0.45). Effective ~9.5% proportional plus the fixed component
+    # (~11.75% at $20, ~9.5% at higher prices). Public rates, 2026-12.
+    "etsy": {"rate": 0.095, "fixed": 0.45},
+    # Hotmart: ~9.9% standard fee. The fixed per-sale fee varies by price/plan
+    # and is approximated by the rate alone here (no fixed component). Public
+    # rates, 2026-12.
+    "hotmart": {"rate": 0.099, "fixed": 0.0},
+    # Kiwify: ~9.99% standard-plan fee. The fixed per-sale fee varies by plan
+    # and is approximated by the rate alone here. Public rates, 2026-12.
+    "kiwify": {"rate": 0.0999, "fixed": 0.0},
+    # Payhip: 5% free-plan fee (Plus plan 2%, Pro plan 0%); the conservative
+    # free-plan rate is used. No per-sale fixed fee. Public rates, 2026-12.
+    "payhip": {"rate": 0.05, "fixed": 0.0},
 }
 
 # Feasibility (R3 / S1): deterministic buildability scoring over measurable
@@ -158,12 +182,21 @@ def relevance_terms(*texts):
 
 
 def candidate_is_relevant(candidate, terms):
-    """True when any relevance term appears as a whole word in the candidate's
-    title stem. Empty terms keep every candidate (no filter applied)."""
+    """True when any relevance term matches the candidate's title stem: whole
+    word, or a 6-char prefix (Spanish inflection — «electricistas» must match
+    «electricidad», same rule as the hotmart category connector, wave 8 T3).
+    Empty terms keep every candidate (no filter applied)."""
     if not terms:
         return True
     stem_words = (candidate.get("title_stem") or "").split()
-    return any(term in stem_words for term in terms)
+    for term in terms:
+        if term in stem_words:
+            return True
+        if len(term) > 6 and any(
+            word.startswith(term[:6]) for word in stem_words
+        ):
+            return True
+    return False
 
 
 def _origin_of(item):
@@ -253,19 +286,70 @@ def demand_signals(evidence):
     }
 
 
+def _marketplace_from_host(url):
+    """Marketplace name for a URL host via suffix match (wave 8 T1).
+
+    Subdomains match: `maiastudios.itch.io` -> itch.io. Returns None for
+    unknown hosts; nothing is inferred from path or content.
+    """
+    if not url:
+        return None
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return None
+    if not host:
+        return None
+    for domain, marketplace in MARKETPLACE_DOMAINS.items():
+        if host == domain or host.endswith("." + domain):
+            return marketplace
+    return None
+
+
+def _facts_commercial(item):
+    """Commercial dict synthesized from observed facts, or None (wave 8 T1).
+
+    Requires an observed numeric price (bool rejected) and a known marketplace
+    host. The caller only reaches this when the connector commercial bucket has
+    no marketplace. Every absent field stays None — nothing fabricated.
+    """
+    facts = item.get("facts")
+    if not isinstance(facts, dict):
+        return None
+    price = facts.get("price")
+    if not isinstance(price, (int, float)) or isinstance(price, bool):
+        return None
+    marketplace = _marketplace_from_host(item.get("url"))
+    if marketplace is None:
+        return None
+    return {
+        "marketplace": marketplace,
+        "price": price,
+        "currency": facts.get("currency"),
+        "sales_count": facts.get("sales_count"),
+        "reviews_count": facts.get("reviews_count"),
+    }
+
+
 def build_candidates(evidence):
     """Group commercial evidence into candidates by (marketplace, title stem).
 
     Each candidate keeps the max observed price/sales/reviews, the currency of
     the max-price observation, sorted unique evidence URLs, and the count of
     distinct source domains. Items without a commercial marketplace are
-    excluded.
+    excluded — except (wave 8 T1) items carrying observed numeric facts with a
+    known marketplace host: crawled product pages (itch.io price/ratings) seed
+    candidates too, and the connector bucket still wins when present.
     """
     groups = {}
     for item in evidence or []:
         commercial = _commercial_of(item)
-        if not commercial or commercial.get("marketplace") is None:
-            continue
+        marketplace = commercial.get("marketplace") if commercial else None
+        if marketplace is None:
+            commercial = _facts_commercial(item)
+            marketplace = commercial.get("marketplace") if commercial else None
+            if marketplace is None:
+                continue
         marketplace = commercial["marketplace"]
         stem = _title_stem(item.get("title"))
         key = (marketplace, stem)

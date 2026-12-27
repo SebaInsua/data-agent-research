@@ -230,11 +230,13 @@ def test_rank_candidates_sorts_by_score_desc_with_stem_tiebreak():
     ]
     ranked = rank_candidates(evidence)
     # beta (Gumroad, price 25): margin 0.9 from the documented Gumroad fee
-    # (rate 0.10) -> 9.0. alpha (Etsy) and gamma (Hotmart): marketplace fee
-    # unknown -> degraded margin contributes 0.0 (nothing fabricated,
-    # S5/S6) -> 0.0 each, tie broken by title_stem ascending.
+    # (rate 0.10) -> 9.0. gamma (Hotmart, price 50): documented fee (wave 2
+    # T1/S1, rate 0.099) -> margin 0.901 -> 9.0, tying beta; the tie is broken
+    # by title_stem ascending ("beta curso" < "gamma curso"). alpha (Etsy,
+    # price 25): documented fee (rate 0.095 + fixed 0.45) -> margin 0.8872
+    # -> 8.9.
     assert [c["title_stem"] for c in ranked] == [
-        "beta curso", "alpha curso", "gamma curso",
+        "beta curso", "gamma curso", "alpha curso",
     ]
     top = ranked[0]
     assert top["sellability"] == 9.0
@@ -296,13 +298,13 @@ def test_evaluator_vendabilidad_is_mean_of_top_three_candidates():
     evidence = [
         _item("https://hotmart.example/p/gamma", "Gamma",
               commercial=_commercial("Hotmart", price=50.0, sales=500,
-                                     reviews=2000)),  # fee unknown -> 0.0
+                                     reviews=2000)),  # documented fee 0.099 -> margin 0.901 -> 9.0
         _item("https://gumroad.example/p/alpha", "Alpha",
               commercial=_commercial("Gumroad", price=25.0, sales=500,
                                      reviews=2000)),  # margin 0.9 -> 9.0
         _item("https://kiwify.example/p/delta", "Delta",
               commercial=_commercial("Kiwify", price=10.0, sales=100,
-                                     reviews=400)),   # fee unknown -> 0.0
+                                     reviews=400)),   # documented fee 0.0999 -> demand 0.4 x margin 0.9 -> 3.6
         _item("https://etsy.example/p/omega", "Omega",
               commercial=_commercial("Etsy", sales=500, reviews=2000)),
               # no price -> UNKNOWN_PRICE_MARGIN 0.5 -> 5.0
@@ -310,8 +312,8 @@ def test_evaluator_vendabilidad_is_mean_of_top_three_candidates():
     result = evaluator.evaluate_opportunity({"evidence": evidence})
     vendabilidad = result["scores"][-1]
     assert vendabilidad["criterion"] == "vendabilidad"
-    # top-3: 9.0, 5.0, 0.0 -> mean 14.0/3 = 4.6666... -> 4.7
-    assert vendabilidad["score"] == 4.7
+    # top-3: 9.0, 9.0, 5.0 -> mean 23.0/3 = 7.6666... -> 7.7
+    assert vendabilidad["score"] == 7.7
     assert vendabilidad["evidence_count"] == 4
     # distinct marketplaces among candidates: Gumroad, Hotmart, Kiwify, Etsy
     assert vendabilidad["domains_count"] == 4

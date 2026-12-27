@@ -3,13 +3,17 @@ from datetime import datetime
 from typing import Annotated, Any, TypedDict
 import operator
 
+from app.services.research.url_dedup import normalized_url_key
+
 
 def merge_evidence(existing, incoming):
     unique = {}
 
     for item in (existing or []) + (incoming or []):
-        url = item.get("url", "")
-        key = url.split("#", 1)[0].rstrip("/").lower()
+        # S4 (research-wave-1 T2): the shared normalized key drops scheme/www,
+        # trailing slashes, the query string AND the fragment, so query-param
+        # variants of the same URL no longer survive as duplicate evidence.
+        key = normalized_url_key(item.get("url", ""))
 
         if not key:
             key = repr(sorted(item.items()))

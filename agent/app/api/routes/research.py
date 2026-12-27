@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import uuid
 
 from fastapi import APIRouter, HTTPException, Request, Header, status
 from fastapi.responses import JSONResponse
@@ -44,7 +45,17 @@ async def run_research(request: ResearchRequest, http_request: Request):
     graph = getattr(http_request.app.state, "research_graph", None)
     if graph is None:
         raise HTTPException(status_code=503, detail="Research workflow no disponible.")
-    config = {"configurable": {"thread_id": request.thread_id, "checkpoint_ns": "research"}}
+    # S1 (research-wave-7): el legacy /research/run no tiene idempotency key;
+    # un thread_id fijo en el payload hacía que PostgresSaver acumulara estado
+    # entre ejecuciones (evidencia re-mezclada y facts del checkpoint anterior
+    # reapareciendo en reportes posteriores). Hilo de checkpoint fresco por
+    # llamada; la respuesta conserva el thread_id original para correlación.
+    config = {
+        "configurable": {
+            "thread_id": uuid.uuid4().hex,
+            "checkpoint_ns": "research",
+        }
+    }
     result = await graph.ainvoke(request.model_dump(), config=config)
     return ResearchResponse(
         research_id=request.research_id,

@@ -1,5 +1,8 @@
 import json
+import re
+from types import SimpleNamespace
 
+from app.core.exceptions import ServiceUnavailableError
 from app.nodes.executor import product_planner as pp
 
 
@@ -25,6 +28,30 @@ def _outline_payload(monkeypatch):
     monkeypatch.setattr(
         pp, "call_executor_model", lambda messages, response_format=None: payload
     )
+
+
+def _stub_outline(monkeypatch, titles):
+    """Stub the model with an explicit outline so tests never touch Strata."""
+    payload = json.dumps({"outline": titles}, ensure_ascii=False)
+    monkeypatch.setattr(
+        pp, "call_executor_model", lambda messages, response_format=None: payload
+    )
+
+
+def _stub_model(monkeypatch, outline_titles, queries=None, query_error=None):
+    """Stub the model routing by prompt: outline requests answer with the outline
+    JSON; image-query requests answer with a queries JSON (or raise query_error).
+    Tests never touch Strata (port 8080)."""
+
+    def fake(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if '"queries"' in prompt:
+            if query_error is not None:
+                raise query_error
+            return json.dumps({"queries": queries or {}}, ensure_ascii=False)
+        return json.dumps({"outline": outline_titles}, ensure_ascii=False)
+
+    monkeypatch.setattr(pp, "call_executor_model", fake)
 
 
 def test_planner_fills_missing_spec_fields_from_brief(monkeypatch):
@@ -130,3 +157,323 @@ def test_product_planner_sanitizes_contaminated_titles(monkeypatch):
             code = ord(ch)
             assert not (0x0400 <= code <= 0x04FF or 0x4E00 <= code <= 0x9FFF), titulo
     assert outline[2] == "Capitulo limpio"
+
+
+# --- T1: media plan + bonus plan en el spec (odd/tasks/product-visual-media.md S1/S4) ---
+
+MEDIA_TITLES = [
+    "Introduccion",
+    "Recetas semanales",
+    "Como usar el producto",
+    "Precio y lanzamiento",
+]
+
+
+def test_media_plan_has_one_entry_per_outline_section(monkeypatch):
+    """S1/T1: media_plan cubre cada titulo del outline, una entrada por seccion,
+    con keys exactas y tipos correctos (section: str, image_query: str, needed: bool)."""
+    _stub_outline(monkeypatch, MEDIA_TITLES)
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+
+    media = spec["media_plan"]
+    assert isinstance(media, list)
+    assert [entry["section"] for entry in media] == MEDIA_TITLES
+    for entry in media:
+        assert set(entry) == {"section", "image_query", "needed"}
+        assert isinstance(entry["section"], str) and entry["section"]
+        assert isinstance(entry["image_query"], str) and entry["image_query"].strip()
+        assert isinstance(entry["needed"], bool)
+
+
+def test_media_plan_needed_flags_follow_section_kind(monkeypatch):
+    """S1/T1: needed=False para bienvenida/introduccion/conclusion/legal-ish;
+    needed=True para how-to, recetas y ejercicios."""
+    skip_titles = ["Bienvenida", "Introduccion", "Conclusions", "Aviso legal"]
+    need_titles = [
+        "Recetas faciles",
+        "Tutorial paso a paso",
+        "Ejercicios de fuerza",
+        "Como usar el producto",
+    ]
+    _stub_outline(monkeypatch, skip_titles + need_titles)
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+    needed = {entry["section"]: entry["needed"] for entry in spec["media_plan"]}
+
+    for title in skip_titles:
+        assert needed[title] is False, title
+    for title in need_titles:
+        assert needed[title] is True, title
+
+
+def test_media_plan_deterministic_query_shape_preserved_as_fallback(monkeypatch):
+    """PRESERVE (T1): cuando el modelo no entrega queries (stub solo de outline),
+    la deriva determinista sigue viva: minusculas, sin numeracion/marcadores,
+    <= 6 palabras, identica en cada ejecucion."""
+    _stub_outline(monkeypatch, ["Capitulo 3: Recetas", "Como usar el producto"])
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+    queries = [entry["image_query"] for entry in spec["media_plan"]]
+
+    for query in queries:
+        assert query
+        assert query == query.lower()
+        assert re.fullmatch(r"[a-z0-9]+(?: [a-z0-9]+)*", query), query
+        assert 3 <= len(query.split()) <= 6, query
+
+    # Determinista: la misma deriva se reproduce sin llamadas al modelo.
+    spec_again = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+    assert [entry["image_query"] for entry in spec_again["media_plan"]] == queries
+
+
+# --- T10: queries de imagen por LLM + needs-image relajado (S1/S6) ---
+
+
+def test_media_plan_image_queries_come_from_llm_per_section(monkeypatch):
+    """S1/T10: el LLM del ejecutor emite una query de busqueda relevante por
+    seccion (reemplaza la concatenacion de palabras del titulo)."""
+    titles = ["Introduccion", "Recetas semanales", "Como usar el producto"]
+    queries = {
+        "Recetas semanales": "plato de comida colorido",
+        "Como usar el producto": "persona cocinando en casa",
+    }
+    _stub_model(monkeypatch, titles, queries)
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+    by_section = {entry["section"]: entry["image_query"] for entry in spec["media_plan"]}
+
+    assert by_section["Recetas semanales"] == "plato de comida colorido"
+    assert by_section["Como usar el producto"] == "persona cocinando en casa"
+    # Con el codigo viejo (concatenacion de titulo) estas queries serian distintas.
+
+
+def test_media_plan_llm_query_is_capped_and_missing_sections_fall_back(monkeypatch):
+    """S1/T10: las queries del modelo se sanitizan (<= 8 palabras, whitespace
+    colapsado); secciones ausentes/vacias caen a la deriva determinista."""
+    titles = ["Recetas largas", "Recetas vacias", "Recetas ausentes"]
+    long_query = " ".join(f"palabra{i}" for i in range(12))
+    queries = {"Recetas largas": long_query, "Recetas vacias": "   "}
+    _stub_model(monkeypatch, titles, queries)
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+    by_section = {entry["section"]: entry["image_query"] for entry in spec["media_plan"]}
+
+    assert len(by_section["Recetas largas"].split()) <= 8
+    assert "  " not in by_section["Recetas largas"]
+    # Vacias y ausentes -> fallback determinista no vacio.
+    for title in ("Recetas vacias", "Recetas ausentes"):
+        assert by_section[title].strip(), title
+        assert by_section[title] == pp._build_image_query(title, spec)
+
+
+def test_media_plan_query_llm_failure_falls_back_to_deterministic(monkeypatch):
+    """S1/T10: si la llamada de queries falla, el plan degrada honestamente a la
+    query determinista (mismo comportamiento que antes) sin romper el plan."""
+    titles = ["Recetas semanales"]
+    _stub_model(
+        monkeypatch, titles, query_error=ServiceUnavailableError("down")
+    )
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+
+    assert len(spec["media_plan"]) == 1
+    entry = spec["media_plan"][0]
+    assert entry["image_query"] == "recetas semanales gastronomia guia pdf"
+    assert entry["needed"] is True
+
+
+def test_media_plan_relaxed_needs_image_covers_generic_sections(monkeypatch):
+    """S1/T10: relajado — toda seccion que NO cae en _MEDIA_SKIP_HINTS tiene
+    imagen (antes solo titulos con hints explicitos -> 1 de 10 capitulos)."""
+    generic = [
+        "Capitulo 1 empeza cero que podes",
+        "Mitos y verdades",
+        "Errores comunes",
+        "Plan de 30 dias",
+    ]
+    skip = ["Introduccion", "Aviso legal", "Precio y lanzamiento", "Conclusions"]
+    _stub_model(monkeypatch, generic + skip, {})
+
+    spec = pp.product_planner({"brief": EVALUATED_BRIEF})["spec"]
+    needed = {entry["section"]: entry["needed"] for entry in spec["media_plan"]}
+
+    for title in generic:
+        assert needed[title] is True, title
+    for title in skip:
+        assert needed[title] is False, title
+
+
+def test_bonus_plan_maps_product_keywords(monkeypatch):
+    """S1/T1: bonus_plan determinista por product_type/titulo: cocina/recetario y
+    fitness -> [weekly_planner, checklist]; cualquier otro producto -> [checklist]."""
+    cases = [
+        ({"concept": {"title_stem": "Recetario food trucks"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Guia de cocina vegana"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Rutina de ejercicio en casa"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Programa de entrenamiento"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Nutrición para corredores amateur"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Running para principiantes"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Guía de nutrición deportiva"}}, ["weekly_planner", "checklist"]),
+        ({"concept": {"title_stem": "Curso de jazz"}}, ["checklist"]),
+        ({"concept": {"title_stem": "Plan de finanzas"}}, ["checklist"]),
+    ]
+    for brief, expected in cases:
+        _stub_outline(monkeypatch, ["Introduccion"])
+        spec = pp.product_planner({"brief": brief})["spec"]
+        assert spec["bonus_plan"] == expected, brief
+        assert set(spec["bonus_plan"]) <= {"weekly_planner", "checklist"}
+
+
+def test_media_plan_disabled_emits_empty_lists(monkeypatch):
+    """EXECUTOR_MEDIA_PLAN_ENABLED=false -> media_plan y bonus_plan son listas vacias."""
+    _stub_outline(monkeypatch, MEDIA_TITLES)
+    monkeypatch.setattr(
+        pp,
+        "get_settings",
+        lambda: SimpleNamespace(
+            EXECUTOR_MAX_OUTLINE_SECTIONS=10,
+            EXECUTOR_MEDIA_PLAN_ENABLED=False,
+        ),
+    )
+
+    spec = pp.product_planner({"brief": BRIEF})["spec"]
+
+    assert spec["media_plan"] == []
+    assert spec["bonus_plan"] == []
+
+
+def test_media_plan_survives_derived_outline_fallback(monkeypatch):
+    """Con el modelo caido el outline se deriva del brief y aun asi se emite el plan."""
+    def unavailable(messages, response_format=None):
+        raise ServiceUnavailableError("down")
+
+    monkeypatch.setattr(pp, "call_executor_model", unavailable)
+
+    spec = pp.product_planner({"brief": BRIEF})["spec"]
+
+    assert spec["outline_source"] == "derived"
+    assert [entry["section"] for entry in spec["media_plan"]] == spec["outline"]
+    assert spec["bonus_plan"] == ["weekly_planner", "checklist"]
+
+
+# --- T1 (odd/tasks/purpose-aware-product-formatting.md, S1/S2): purpose + format_elements ---
+
+TEACH_BRIEF = {
+    "concept": {"title_stem": "Curso de guitarra basica", "product_type": "course"},
+    "objective": "ensenar guitarra desde cero",
+    "mvp_scope": {"format": "pdf", "first_version": "10 lecciones"},
+}
+
+CONSULT_BRIEF = {
+    "concept": {"title_stem": "Manual de referencia de cocina"},
+    "objective": "consulta rapida de tecnicas",
+    "mvp_scope": {"format": "pdf"},
+}
+
+PRACTICE_BRIEF = {
+    "concept": {"title_stem": "Cuaderno de ejercicios de matemáticas"},
+    "objective": "practicar con problemas resueltos paso a paso",
+    "mvp_scope": {"format": "pdf"},
+}
+
+INSPIRE_BRIEF = {
+    "concept": {"title_stem": "Diario de inspiracion creativa"},
+    "objective": "inspirar y motivar a creadores",
+    "mvp_scope": {"format": "pdf"},
+}
+
+
+def test_spec_carries_purpose_inferred_from_brief(monkeypatch):
+    """S1: purpose se infiere del brief/research; enum cerrado; vive junto a product_type."""
+    _stub_outline(monkeypatch, ["Introduccion"])
+
+    cases = [
+        (TEACH_BRIEF, "teach"),
+        (CONSULT_BRIEF, "consult"),
+        (PRACTICE_BRIEF, "practice"),
+        (INSPIRE_BRIEF, "inspire"),
+        (BRIEF, "other"),
+    ]
+    for brief, expected in cases:
+        spec = pp.product_planner({"brief": brief})["spec"]
+        assert spec["purpose"] == expected, (brief, spec["purpose"])
+        assert "product_type" in spec and "purpose" in spec
+
+
+def test_spec_explicit_purpose_in_brief_wins(monkeypatch):
+    """S1: una finalidad explicita en el brief (campo opcional) gana sobre la inference."""
+    _stub_outline(monkeypatch, ["Introduccion"])
+
+    brief = dict(TEACH_BRIEF)
+    brief["purpose"] = "consult"
+    spec = pp.product_planner({"brief": brief})["spec"]
+    assert spec["purpose"] == "consult"
+
+    # Un valor explicito fuera del enum se ignora: cae a la inference del brief.
+    brief["purpose"] = "banana"
+    spec = pp.product_planner({"brief": brief})["spec"]
+    assert spec["purpose"] == "teach"
+
+
+def test_format_elements_fall_back_to_purpose_guide(monkeypatch):
+    """S1: cuando el modelo no entrega format_elements, cae a la guia fija purpose->elementos."""
+    _stub_outline(monkeypatch, ["Introduccion"])
+
+    cases = [
+        (TEACH_BRIEF, ["ejercicios", "ejemplos practicos", "pasos guiados"]),
+        (CONSULT_BRIEF, ["tablas de referencia", "checklists", "glosario"]),
+        (PRACTICE_BRIEF, ["ejercicios de practica", "checklists"]),
+        (INSPIRE_BRIEF, ["ejemplos", "secciones de inspiracion"]),
+        (BRIEF, []),
+    ]
+    for brief, expected_types in cases:
+        spec = pp.product_planner({"brief": brief})["spec"]
+        elements = spec["format_elements"]
+        assert [e["type"] for e in elements] == expected_types, brief
+        for element in elements:
+            assert set(element) == {"type", "topic"}
+            assert isinstance(element["type"], str) and element["type"]
+            assert isinstance(element["topic"], str)
+
+
+def test_format_elements_llm_discretion_and_sanitization(monkeypatch):
+    """S1: el LLM puede agregar/quitar elementos por producto (dentro de la llamada
+    de outline, sin llamada extra); entradas malformed se descartan."""
+    payload = json.dumps({
+        "outline": ["Introduccion"],
+        "format_elements": [
+            {"type": "ejercicios", "topic": "acordes basicos"},
+            {"type": "checklist de estudio", "topic": "rutina diaria"},
+            {"type": "  "},
+            "junk",
+            {"topic": "sin tipo"},
+            None,
+        ],
+    }, ensure_ascii=False)
+    monkeypatch.setattr(
+        pp, "call_executor_model", lambda messages, response_format=None: payload
+    )
+
+    spec = pp.product_planner({"brief": TEACH_BRIEF})["spec"]
+    elements = spec["format_elements"]
+
+    # Discrecion: el modelo agrego "checklist de estudio" y quito dos guia.
+    assert [e["type"] for e in elements] == ["ejercicios", "checklist de estudio"]
+    assert elements[0]["topic"] == "acordes basicos"
+    assert elements[1]["topic"] == "rutina diaria"
+
+
+def test_format_elements_survive_model_failure(monkeypatch):
+    """S1: con el modelo caido el outline se deriva y los elementos caen a la guia."""
+    def unavailable(messages, response_format=None):
+        raise ServiceUnavailableError("down")
+
+    monkeypatch.setattr(pp, "call_executor_model", unavailable)
+
+    spec = pp.product_planner({"brief": TEACH_BRIEF})["spec"]
+
+    assert spec["outline_source"] == "derived"
+    assert [e["type"] for e in spec["format_elements"]] == [
+        "ejercicios", "ejemplos practicos", "pasos guiados",
+    ]

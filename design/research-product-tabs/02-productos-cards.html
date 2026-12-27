@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Galería de productos (verde marino + beige)</title>
+<style>
+:root{
+  --bg:#0e211c; --bg-deep:#0a1a16; --surface:#143029; --surface-2:#1b3d34; --surface-3:#244d41;
+  --border:#2e5548; --text:#ece3d1; --text-muted:#b3a88f; --text-faint:#7f7866;
+  --accent:#e2c185; --accent-strong:#d4ad6c; --accent-soft:rgba(226,193,133,0.16);
+  --sea:#5fd0a5; --sea-soft:rgba(95,208,165,0.15);
+  --danger:#e0795f; --danger-soft:rgba(224,121,95,0.14);
+  --radius:10px; --radius-lg:14px; --shadow:0 10px 30px rgba(0,0,0,0.4);
+}
+*{box-sizing:border-box;margin:0}
+body{background:radial-gradient(1200px 500px at 70% -10%, #16352c 0%, var(--bg) 55%) fixed, var(--bg);color:var(--text);font-family:Inter,system-ui,Arial,sans-serif;font-synthesis:none;-webkit-font-smoothing:antialiased;height:900px;display:flex;flex-direction:column}
+button,input{font:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.topbar{display:flex;align-items:center;gap:24px;padding:0 20px;height:56px;border-bottom:1px solid var(--border);background:rgba(20,48,41,0.7);backdrop-filter:blur(6px)}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px}
+.brand .dot{width:10px;height:10px;border-radius:50%;background:var(--sea);box-shadow:0 0 12px var(--sea-soft);animation:breathe 3s ease-in-out infinite}
+@keyframes breathe{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.25);opacity:.75}}
+.tabs{display:flex;gap:4px;height:100%}
+.tabs button{background:none;border:none;color:var(--text-muted);padding:0 16px;height:100%;cursor:pointer;border-bottom:2px solid transparent;transition:color .15s}
+.tabs button[aria-selected="true"]{color:var(--text);border-bottom-color:var(--accent);font-weight:600}
+.tabs button:hover{color:var(--text)}
+.content{flex:1;overflow:auto;padding:24px 28px}
+.content h1{font-size:19px;margin-bottom:4px}
+.content .lead{color:var(--text-muted);font-size:13.5px;margin-bottom:20px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:18px;display:flex;flex-direction:column;gap:12px;transition:transform .15s, border-color .15s, box-shadow .15s}
+.card:hover{transform:translateY(-3px);border-color:var(--accent);box-shadow:0 8px 24px rgba(0,0,0,0.35)}
+.card h2{font-size:15.5px;font-weight:650}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:600;width:max-content}
+.chip.ok{background:var(--sea-soft);color:var(--sea)}
+.chip.review{background:var(--accent-soft);color:var(--accent)}
+.chip.review .pulse{width:7px;height:7px;border-radius:50%;background:var(--accent);animation:pulse 1.6s ease-in-out infinite}
+.chip.running{background:var(--surface-2);color:var(--text-muted)}
+.chip.running .spin{width:10px;height:10px;border:2px solid var(--text-faint);border-top-color:var(--accent);border-radius:50%;animation:spin .9s linear infinite}
+.chip.rejected{background:var(--danger-soft);color:var(--danger)}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes spin{to{transform:rotate(360deg)}}
+.card .desc{color:var(--text-muted);font-size:13px;line-height:1.45;flex:1}
+.card .actions{display:flex;gap:8px}
+.btn{border:1px solid var(--border);background:var(--surface-2);color:var(--text);padding:7px 14px;border-radius:var(--radius);cursor:pointer;font-size:13px;transition:transform .12s, background .15s, box-shadow .15s}
+.btn:hover{background:var(--surface-3);transform:translateY(-1px)}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:#12281f;font-weight:700}
+.btn-primary:hover{background:var(--accent-strong);box-shadow:0 4px 18px var(--accent-soft)}
+.btn-danger{background:var(--danger-soft);border-color:transparent;color:var(--danger)}
+.btn-danger:hover{background:rgba(224,121,95,0.22)}
+.btn:disabled{opacity:.5;cursor:default;transform:none}
+.progress{height:5px;border-radius:4px;background:var(--surface-2);overflow:hidden}
+.progress span{display:block;height:100%;width:66%;background:var(--sea);border-radius:4px;transition:width .3s}
+.note{margin-top:20px;font-size:12.5px;color:var(--text-faint)}
+.overlay{position:fixed;inset:0;background:rgba(6,14,11,0.75);display:none;align-items:center;justify-content:center;padding:30px;z-index:10}
+.overlay.open{display:flex}
+.overlay .panel{width:100%;max-width:1100px;height:640px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow);display:grid;grid-template-columns:1fr 1fr;overflow:hidden;animation:panelIn .2s ease}
+@keyframes panelIn{from{opacity:0;transform:scale(.97)}to{opacity:1;transform:none}}
+.overlay .half{display:flex;flex-direction:column;min-height:0}
+.overlay .half + .half{border-left:1px solid var(--border)}
+.overlay .half-head{padding:12px 16px;border-bottom:1px solid var(--border);font-size:13.5px;font-weight:650;display:flex;align-items:center;gap:10px}
+.overlay .pdfmock{flex:1;background:var(--bg-deep);display:flex;align-items:center;justify-content:center}
+.overlay .paper{width:300px;height:420px;background:#f6efdf;border-radius:5px;box-shadow:var(--shadow);padding:32px 26px;color:#1c352c}
+.overlay .paper h3{font-size:19px;margin:10px 0 6px;color:#12281f}
+.overlay .paper p{font-size:12px;color:#4c5b50}
+.overlay .paper .rule{height:3px;width:44px;background:var(--sea);margin:14px 0;border-radius:2px}
+.overlay .chatmock{flex:1;padding:14px;display:flex;flex-direction:column;gap:10px;overflow:auto}
+.overlay .bubble{max-width:85%;padding:8px 12px;border-radius:var(--radius);font-size:12.5px;line-height:1.45}
+.overlay .bubble.user{align-self:flex-end;background:var(--surface-2);border:1px solid var(--border)}
+.overlay .bubble.agent{align-self:flex-start;background:var(--surface-2);border:1px solid var(--border)}
+.overlay .bubble.agent b{color:var(--sea)}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%) translateY(80px);background:var(--surface-3);border:1px solid var(--border);color:var(--text);padding:10px 18px;border-radius:var(--radius);font-size:13px;box-shadow:var(--shadow);opacity:0;transition:transform .25s, opacity .25s;pointer-events:none;z-index:20}
+.toast.show{transform:translateX(-50%) translateY(0);opacity:1}
+@media (prefers-reduced-motion: reduce){*{animation:none !important;transition:none !important}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <span class="brand"><span class="dot" aria-hidden="true"></span>OfficeFlow AI</span>
+  <nav class="tabs" aria-label="Secciones">
+    <button type="button">Investigaciones</button>
+    <button type="button" aria-selected="true">Productos</button>
+  </nav>
+</header>
+
+<main class="content">
+  <h1>Productos</h1>
+  <p class="lead">Todo lo generado desde tus investigaciones. Revisá, aprobá y abrí cada producto para trabajarlo con el agente.</p>
+
+  <div class="grid">
+    <article class="card">
+      <span class="chip ok">Aprobado</span>
+      <h2>Recetario vegano semanal</h2>
+      <p class="desc">PDF · 36 páginas · 25 recetas · versión 3. Portada, índice, ficha técnica y 10 secciones.</p>
+      <div class="actions">
+        <button class="btn btn-primary" type="button" data-open="1">Abrir y trabajar</button>
+        <button class="btn" type="button" data-download="Recetario vegano semanal">Descargar</button>
+      </div>
+    </article>
+
+    <article class="card" id="reviewCard">
+      <span class="chip review" id="reviewChip"><span class="pulse" aria-hidden="true"></span>En revisión · gate 2</span>
+      <h2>Guía de meal prep</h2>
+      <p class="desc">Artefacto generado desde la investigación «Nutrición deportiva»: 18 secciones, 0 warnings. Espera tu decisión para convertirse en producto.</p>
+      <div class="actions" id="reviewActions">
+        <button class="btn btn-primary" type="button" id="approveBtn">Aprobar</button>
+        <button class="btn btn-danger" type="button" id="rejectBtn">Rechazar</button>
+      </div>
+    </article>
+
+    <article class="card">
+      <span class="chip running"><span class="spin" aria-hidden="true"></span>En progreso</span>
+      <h2>Batch cooking express</h2>
+      <p class="desc">Generando contenido… 8 de 12 secciones listas. El producto aparecerá acá cuando termine.</p>
+      <div class="progress" role="progressbar" aria-valuenow="66" aria-valuemin="0" aria-valuemax="100" aria-label="Progreso de generación"><span id="progressBar"></span></div>
+    </article>
+  </div>
+
+  <p class="note">«Abrir y trabajar» lleva a la vista dividida: mitad producto (visor PDF), mitad chat con el agente que puede cambiarlo.</p>
+</main>
+
+<div class="overlay" id="overlay" role="dialog" aria-modal="true" aria-label="Producto: vista dividida">
+  <div class="panel">
+    <div class="half">
+      <div class="half-head">Producto <span class="chip ok" style="margin-left:auto">Aprobado · v3</span></div>
+      <div class="pdfmock">
+        <div class="paper">
+          <span style="font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#8a7f66">OfficeFlow</span>
+          <h3>Recetario vegano semanal</h3>
+          <p>25 recetas planificadas para cocinar en casa.</p>
+          <div class="rule"></div>
+          <p>Índice · ficha técnica · 10 secciones</p>
+        </div>
+      </div>
+    </div>
+    <div class="half">
+      <div class="half-head">Agente del producto <button class="btn" type="button" id="closeOverlay" style="margin-left:auto">Cerrar</button></div>
+      <div class="chatmock">
+        <p class="bubble user">¿Podés hacer la ficha más breve?</p>
+        <p class="bubble agent"><b>Agente:</b> Sí — la resumí a 4 líneas y dejé los criterios de éxito como lista. Versión 4 lista para descargar.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(function(){
+  var toast=document.getElementById('toast'), toastTimer;
+  function showToast(text){
+    toast.textContent=text; toast.classList.add('show');
+    clearTimeout(toastTimer); toastTimer=setTimeout(function(){toast.classList.remove('show');},2600);
+  }
+
+  document.getElementById('approveBtn').addEventListener('click',function(){
+    var chip=document.getElementById('reviewChip');
+    chip.className='chip ok'; chip.textContent='Aprobado';
+    document.getElementById('reviewActions').querySelectorAll('button').forEach(function(b){b.disabled=true;});
+    showToast('Gate 2: «Guía de meal prep» aprobada. Ya es un producto.');
+  });
+  document.getElementById('rejectBtn').addEventListener('click',function(){
+    var chip=document.getElementById('reviewChip');
+    chip.className='chip rejected'; chip.textContent='Rechazado';
+    document.getElementById('reviewActions').querySelectorAll('button').forEach(function(b){b.disabled=true;});
+    showToast('Gate 2: «Guía de meal prep» rechazada. Podés pedir una nueva generación.');
+  });
+
+  var overlay=document.getElementById('overlay');
+  document.querySelectorAll('[data-open]').forEach(function(btn){
+    btn.addEventListener('click',function(){overlay.classList.add('open');document.getElementById('closeOverlay').focus();});
+  });
+  document.getElementById('closeOverlay').addEventListener('click',function(){overlay.classList.remove('open');});
+  overlay.addEventListener('click',function(e){if(e.target===overlay)overlay.classList.remove('open');});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')overlay.classList.remove('open');});
+
+  document.querySelectorAll('[data-download]').forEach(function(btn){
+    btn.addEventListener('click',function(){showToast('Descargando «'+btn.dataset.download+'»…');});
+  });
+
+  var width=66;
+  setInterval(function(){
+    if(width<92){width+=2;document.getElementById('progressBar').style.width=width+'%';}
+  },1500);
+})();
+</script>
+</body>
+</html>

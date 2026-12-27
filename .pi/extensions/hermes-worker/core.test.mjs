@@ -13,7 +13,7 @@ function testApplyManifestDigest(candidate) {
     baseSha256: candidate.baseFiles.get(file) ?? null,
     afterSha256: candidate.afterFiles.has(file) ? contentDigest(candidate.afterFiles.get(file)) : null,
   }));
-  return contentDigest(JSON.stringify({ diffSha256: candidate.diffSha256, files }));
+  return contentDigest(JSON.stringify({ diffSha256: candidate.diffSha256, allowedOutputPaths: [...candidate.allowedOutputPaths].sort(), files }));
 }
 
 test("apply rejects candidate paths or bytes changed after the reviewed manifest", async () => {
@@ -30,6 +30,7 @@ test("apply rejects candidate paths or bytes changed after the reviewed manifest
       diff,
       diffSha256: diffDigest(diff),
       changedFiles: ["allowed.txt"],
+      allowedOutputPaths: ["allowed.txt"],
       baseFiles: new Map([["allowed.txt", contentDigest(before)]]),
       afterFiles: new Map([["allowed.txt", approvedAfter]]),
     };
@@ -54,7 +55,7 @@ test("apply rejects candidate paths or bytes changed after the reviewed manifest
         injectedPath.afterFiles.set("outside.txt", Buffer.from("not reviewed\\n"));
         return true;
       }),
-      /apply manifest.*changed|approval.*invalid/i,
+      /outside.*allowed|apply manifest.*changed|approval.*invalid/i,
     );
     assert.match(confirmationText, new RegExp(injectedPath.applyManifestSha256));
     assert.equal(await fs.readFile(allowed, "utf8"), before.toString());
@@ -87,6 +88,7 @@ test("apply preserves an edit made while the confirmation prompt is open", async
     diff,
     diffSha256: diffDigest(diff),
     changedFiles: ["approved.txt"],
+    allowedOutputPaths: ["approved.txt"],
     baseFiles: new Map([["approved.txt", contentDigest(before)]]),
     afterFiles: new Map([["approved.txt", after]]),
   };
@@ -219,6 +221,7 @@ test("apply rechecks moved backups, avoids backup collisions, and never overwrit
       diff,
       diffSha256: diffDigest(diff),
       changedFiles: ["worker.txt"],
+      allowedOutputPaths: ["worker.txt"],
       baseFiles: new Map([["worker.txt", contentDigest(before)]]),
       afterFiles: new Map([["worker.txt", after]]),
     };
@@ -290,4 +293,143 @@ test("approval binds to the exact run and diff digest", () => {
   assert.equal(assertFreshApproval(candidate, runId, digest), true);
   assert.throws(() => assertFreshApproval(candidate, runId, "0".repeat(64)), /changed/i);
   assert.throws(() => assertFreshApproval(candidate, "run-old", digest), /unknown|stale|changed/i);
+});
+
+test("Hermes task ledger allows one first attempt and requires Luna diagnosis for attempt two", async () => {
+  const { createHermesAttemptLedger } = await import("./core.mjs");
+  const ledger = createHermesAttemptLedger();
+  const first = {
+    taskId: "task-1",
+    attempt: 1,
+    objective: "Update the parser behavior",
+    hypothesis: "The parser misses escaped delimiters",
+    scope: "parser module and focused tests",
+  };
+  ledger.beginAttempt(first);
+  ledger.finishAttempt({ taskId: "task-1", runId: "run-1", exitCode: 1 });
+
+  assert.throws(() => ledger.beginAttempt({ ...first, attempt: 2, previousRunId: "run-1" }), /Luna.*review/i);
+  const lunaDiagnosis = "Escaped delimiters are consumed before tokenization.";
+  const correction = "Move escape handling before delimiter scanning and add a regression test.";
+  ledger.recordReview({ taskId: "task-1", runId: "run-1", verdict: "correction_required", lunaDiagnosis, correction });
+  assert.throws(() => ledger.beginAttempt({ ...first, attempt: 2, previousRunId: "run-1", lunaDiagnosis, correction: "Different correction text that is not the reviewed correction." }), /exact diagnosis and correction/i);
+  assert.equal(ledger.beginAttempt({ ...first, attempt: 2, previousRunId: "run-1", lunaDiagnosis, correction }).attempt, 2);
+});
+
+test("Hermes task ledger blocks a third equivalent attempt but allows a revised successor", async () => {
+  const { createHermesAttemptLedger } = await import("./core.mjs");
+  const ledger = createHermesAttemptLedger();
+  const first = {
+    taskId: "task-2",
+    attempt: 1,
+    objective: "Fix parser delimiter handling",
+    hypothesis: "Escaping must be processed before scanning",
+    scope: "src/parser.mjs and src/parser.test.mjs",
+  };
+  ledger.beginAttempt(first);
+  ledger.finishAttempt({ taskId: "task-2", runId: "run-2a", exitCode: 1 });
+  const diagnosis = "The first patch still tokenizes escaped delimiters too early.";
+  const correction = "Change the tokenizer order and add a regression case.";
+  ledger.recordReview({ taskId: "task-2", runId: "run-2a", verdict: "correction_required", lunaDiagnosis: diagnosis, correction });
+  ledger.beginAttempt({ ...first, attempt: 2, previousRunId: "run-2a", lunaDiagnosis: diagnosis, correction });
+  ledger.finishAttempt({ taskId: "task-2", runId: "run-2b", exitCode: 1 });
+  ledger.recordReview({
+    taskId: "task-2",
+    runId: "run-2b",
+    verdict: "correction_required",
+    lunaDiagnosis: "The second attempt still failed the escaped delimiter regression.",
+    correction: "Pause this task and replace the tokenizer strategy after root-cause analysis.",
+  });
+
+  assert.throws(() => ledger.beginAttempt({ ...first, taskId: "task-2-equivalent", attempt: 1 }), /blocked|equivalent|supersed/i);
+  assert.throws(() => ledger.beginAttempt({ ...first, taskId: "task-2-whitespace-variant", objective: "Fix parser delimiter\nhandling", attempt: 1 }), /blocked|equivalent|supersed/i);
+  assert.throws(() => ledger.beginAttempt({
+    taskId: "task-2-successor-bad",
+    attempt: 1,
+    objective: first.objective,
+    hypothesis: first.hypothesis,
+    scope: first.scope,
+    supersedesTaskId: "task-2",
+    rootCauseAnalysis: "The previous approach was insufficient.",
+  }), /hypothesis.*scope|revised/i);
+
+  assert.equal(ledger.beginAttempt({
+    taskId: "task-2-successor",
+    attempt: 1,
+    objective: first.objective,
+    hypothesis: "Parse escapes in a pre-tokenization normalization pass",
+    scope: "src/normalizer.mjs and src/normalizer.test.mjs",
+    supersedesTaskId: "task-2",
+    rootCauseAnalysis: "The tokenizer architecture makes local delimiter changes unsafe; normalization must happen first.",
+  }).attempt, 1);
+});
+
+test("apply revalidates the output allowlist before writing files", async () => {
+  const { applyCandidateFiles } = await import("./runtime.mjs");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "hermes-apply-allowlist-test-"));
+  const target = path.join(root, "allowed.txt");
+  const before = Buffer.from("before\\n");
+  const candidate = {
+    runId: "allowlist-run",
+    projectRoot: root,
+    diff: "diff --git a/allowed.txt b/allowed.txt\\n",
+    diffSha256: diffDigest("diff --git a/allowed.txt b/allowed.txt\\n"),
+    changedFiles: ["allowed.txt"],
+    allowedOutputPaths: ["allowed.txt"],
+    baseFiles: new Map([["allowed.txt", contentDigest(before)]]),
+    afterFiles: new Map([["allowed.txt", Buffer.from("approved\\n")]]),
+  };
+  candidate.applyManifestSha256 = testApplyManifestDigest(candidate);
+  try {
+    await fs.writeFile(target, before);
+    await assert.rejects(
+      applyCandidateFiles(candidate, { beforePathValidation: async () => { candidate.allowedOutputPaths = []; } }),
+      /allowedOutputPaths|allowlist|manifest|output path/i,
+    );
+    assert.equal(await fs.readFile(target, "utf8"), "before\\n");
+    assert.equal((await fs.readdir(root)).some((name) => name.startsWith(".hermes-backups-allowlist-run-")), false);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("allowed output paths are explicit, normalized, and reject worker-added paths", async () => {
+  const { validateAllowedOutputPaths } = await import("./core.mjs");
+  assert.equal(validateAllowedOutputPaths(["src/parser.mjs"], ["src/parser.mjs", "src/parser.test.mjs"]), true);
+  assert.throws(() => validateAllowedOutputPaths(["src/parser.mjs", "outside.txt"], ["src/parser.mjs"]), /outside.*allowed|not.*allow/i);
+  assert.throws(() => validateAllowedOutputPaths(["src/parser.mjs"], ["../outside.txt"]), /traversal/i);
+  assert.throws(() => validateAllowedOutputPaths(["src/parser.mjs"], ["src/parser.mjs", "src/parser.mjs"]), /duplicate/i);
+});
+
+test("Hermes worker context contains the bounded executor task, not Luna coordinator instructions", async () => {
+  const { buildHermesWorkerTask } = await import("./core.mjs");
+  const { buildHermesTaskFileContents } = await import("./runtime.mjs");
+  const taskText = buildHermesWorkerTask({
+    taskId: "worker-context-1",
+    attempt: 1,
+    objective: "Fix one parser regression",
+    hypothesis: "Escape processing occurs too late",
+    scope: "src/parser.mjs and its focused test",
+    allowedOutputPaths: ["src/parser.mjs", "src/parser.test.mjs"],
+    task: "Fix the escaped-delimiter bug and run its focused test.",
+  });
+  const context = buildHermesTaskFileContents(taskText, ["src/parser.mjs", "src/parser.test.mjs"]);
+  assert.match(context, /technical executor only/i);
+  assert.match(context, /Task ID: worker-context-1/);
+  assert.match(context, /Only create, modify, or delete these output paths/);
+  assert.doesNotMatch(context, /You are Luna|coordinate Pi Subagents|choose whether to delegate|Luna is the architect/i);
+});
+
+test("Luna acceptance is required before apply and closes retry authority", async () => {
+  const { createHermesAttemptLedger } = await import("./core.mjs");
+  const ledger = createHermesAttemptLedger();
+  const task = { taskId: "task-accepted", attempt: 1, objective: "Fix a parser bug", hypothesis: "Escaping is handled too late", scope: "parser and focused test" };
+  ledger.beginAttempt(task);
+  ledger.finishAttempt({ taskId: task.taskId, runId: "run-accepted", exitCode: 0 });
+  assert.throws(() => ledger.assertCanApply({ taskId: task.taskId, runId: "run-accepted" }), /Luna must accept/i);
+  ledger.recordReview({ taskId: task.taskId, runId: "run-accepted", verdict: "accepted" });
+  assert.equal(ledger.assertCanApply({ taskId: task.taskId, runId: "run-accepted" }), true);
+  assert.throws(() => ledger.beginAttempt({ ...task, attempt: 2, previousRunId: "run-accepted", lunaDiagnosis: "An accepted run needs no correction.", correction: "No retry should be allowed after acceptance." }), /Attempt two is unavailable/i);
+  assert.equal(ledger.markApplied({ taskId: task.taskId, runId: "run-accepted" }), true);
+  assert.throws(() => ledger.assertCanApply({ taskId: task.taskId, runId: "run-accepted" }), /Luna must accept/i);
 });

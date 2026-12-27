@@ -1,4 +1,14 @@
+import pytest
+
 from app.nodes.research.planner import build_research_plan
+
+
+@pytest.fixture(autouse=True)
+def _llm_planner_disabled(monkeypatch):
+    """research-wave-5 T2: the LLM planner flag is opt-in. Pin it off
+    explicitly so a stray environment can never enable it — these contract
+    tests stay on the deterministic path with or without Strata running."""
+    monkeypatch.setenv("RESEARCH_PLANNER_LLM", "off")
 
 
 BASE_STATE = {
@@ -42,7 +52,7 @@ def test_original_queries_keep_exact_text_and_order():
     # be appended, never inserted or reworded.
     assert plan["demand"][0] == '"plantillas digitales" demanda búsquedas tendencias consumidores en Argentina en español'
     assert plan["competitors"][0] == '"plantillas digitales" plataformas competidores alternativas precios en Argentina'
-    assert plan["problems"][0] == "emprendedor Argentina problemas negocio dificultades twitter"
+    assert plan["problems"][0] == "emprendedor Argentina problemas negocio dificultades"
 
 
 def test_demand_variations_include_english_and_price_intent():

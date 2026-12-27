@@ -1,0 +1,46 @@
+# SearXNG Docker Compose - basada en documentación oficial
+# https://docs.searxng.org/admin/first_steps/dockerize/
+
+version: '3.9'
+
+services:
+  db:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: searxng_password
+      POSTGRES_USER: searxng
+      POSTGRES_DB: searxng_db
+    volumes:
+      - searxng_db_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    restart: unless-stopped
+    ports:
+      # 8081 en el host: el adapter (TRAILSEARCH_SEARXNG_URL) usa :8081 y el
+      # 8080 del host lo ocupa Strata. Coincide con el contenedor live y el RUNBOOK.
+      - "8081:8080"
+    volumes:
+      # settings.yml versionado en el repo (research-wave-1 T3): la tuning deja
+      # de vivir dentro del contenedor y sobrevive a recreaciones.
+      - ./searxng:/etc/searxng
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8081/
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_USER=searxng
+      - DB_PASSWORD=searxng_password
+      - DB_NAME=searxng_db
+      - REDIS_URL=redis://redis:6379/0
+      - INSTANCE_NAME=SearXNG Local
+      - DEFAULT_CAPTCHA_ENABLED=false
+
+volumes:
+  searxng_db_data:

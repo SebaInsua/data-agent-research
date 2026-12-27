@@ -1,7 +1,9 @@
 """Phase 5 T1 (S1+S2+S3) — research dimensions R4/R3/R6 in the scoring pipeline.
 
 - R4 (S2): real economics. PLATFORM_FEES documents public marketplace fees
-  (Gumroad rate 0.10, fixed 0.0, provenance "derived"); economics(candidate)
+  (Gumroad rate 0.10, fixed 0.0, provenance "derived"; wave 2 T1/S1 adds the
+  documented Etsy/Hotmart/Kiwify/Payhip public rates, unknown-marketplace
+  fallback unchanged); economics(candidate)
   computes net_after_fees and margin from the real observed price; the crude
   price/MARGIN_PRICE_CAP margin factor is replaced by clamp(margin, 0, 1).
   No price -> UNKNOWN_PRICE_MARGIN 0.5 fallback (provenance unavailable).
@@ -88,8 +90,11 @@ def test_economics_gumroad_known_fee_exact_numbers():
 
 
 def test_economics_unknown_marketplace_fee_is_unavailable_not_fabricated():
+    # Wave 2 T1/S1 repoint: Etsy now has documented public fees, so the
+    # "unknown marketplace" case uses a marketplace still outside PLATFORM_FEES
+    # (MercadoLibre). Every assertion's intent is unchanged.
     candidate = {
-        "marketplace": "Etsy", "title_stem": "beta",
+        "marketplace": "MercadoLibre", "title_stem": "beta",
         "price": 30.0, "currency": "USD",
     }
     result = economics(candidate)
@@ -126,12 +131,13 @@ def test_real_economics_replaces_crude_margin_factor_in_sellability():
         "sales_count": 500, "reviews_count": 2000,
     }
     assert sellability(gumroad, sat) == 9.0
-    # Etsy price known but fee unknown: degraded margin contributes 0.0.
-    etsy = {
-        "marketplace": "Etsy", "title_stem": "alpha", "price": 25.0,
+    # MercadoLibre price known but fee unknown: degraded margin contributes
+    # 0.0 (wave 2 T1/S1 repoint from Etsy, which now has documented fees).
+    mercado_libre = {
+        "marketplace": "MercadoLibre", "title_stem": "alpha", "price": 25.0,
         "sales_count": 500, "reviews_count": 2000,
     }
-    assert sellability(etsy, sat) == 0.0
+    assert sellability(mercado_libre, sat) == 0.0
     # No price: UNKNOWN_PRICE_MARGIN 0.5 fallback (provenance unavailable).
     no_price = {
         "marketplace": "Gumroad", "title_stem": "alpha", "price": None,
@@ -293,8 +299,8 @@ def test_rank_candidates_carries_economics_with_honest_provenance():
     evidence = [
         _item("https://gumroad.example/p/1", "Curso",
               commercial=_commercial("Gumroad", price=25.0, sales=100)),
-        _item("https://etsy.example/p/2", "Otro",
-              commercial=_commercial("Etsy", price=25.0, sales=100)),
+        _item("https://mercadolibre.example/p/2", "Otro",
+              commercial=_commercial("MercadoLibre", price=25.0, sales=100)),
     ]
     ranked = rank_candidates(evidence)
     by_stem = {c["title_stem"]: c for c in ranked}

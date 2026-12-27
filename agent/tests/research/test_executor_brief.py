@@ -222,3 +222,72 @@ def test_render_brief_markdown_includes_key_sections():
     # rendered brief must not fabricate a price band when unavailable
     md_empty = render_brief_markdown(build_executor_brief({"candidates": [], "evidence": []}))
     assert "unavailable" in md_empty.lower() or "no disponible" in md_empty.lower()
+
+
+# ---------------------------------------------------------------------------
+# Wave 1 T4 (S1): relevance-filtered concept pick with fallback + warning
+# ---------------------------------------------------------------------------
+
+RELEVANCE_FALLBACK_WARNING = (
+    "ningún candidate coincidió con los términos de relevancia; "
+    "fallback al top sin filtrar"
+)
+
+
+def gastronomy_report():
+    """Gastronomy request whose TOP global candidate is an irrelevant
+    Catalan marketplace item (observed failure, job 137551c9). The second
+    candidate is relevant to the request."""
+    return {
+        "research_id": "r-g1",
+        "market": "Gastronomia",
+        "target_segment": "cocineros caseros",
+        "objective": "producto digital para cocineros caseros",
+        "limitations": [],
+        "candidates": [
+            candidate("MercadoLibre", "mercat de sant jordi barcelona", 15.0, "eur", 8.0),
+            candidate("Gumroad", "menu semanal para cocineros caseros", 20.0, "usd", 6.5),
+        ],
+        "evidence": [],
+    }
+
+
+def test_brief_concept_from_relevant_candidate_when_top_is_irrelevant():
+    report = gastronomy_report()
+    brief = build_executor_brief(report)
+    # Concept/sellability come from the top RELEVANT candidate, not the
+    # unfiltered global top.
+    assert brief["concept"]["title_stem"] == "menu semanal para cocineros caseros"
+    assert brief["concept"]["marketplace"] == "Gumroad"
+    assert brief["concept"]["niche"] == "cocineros caseros"
+    assert brief["sellability"] == 6.5
+    # No fallback warning when a relevant candidate exists.
+    assert brief["warnings"] == []
+    # The report's candidates list is never modified: the filter is
+    # brief-side only (ranking already filters internally).
+    assert report["candidates"][0]["title_stem"] == "mercat de sant jordi barcelona"
+    assert len(report["candidates"]) == 2
+
+
+def test_brief_falls_back_to_unfiltered_top_with_warning_when_all_irrelevant():
+    report = gastronomy_report()
+    report["candidates"] = [
+        candidate("MercadoLibre", "mercat de sant jordi barcelona", 15.0, "eur", 8.0),
+        candidate("eBay", "cartas de presentacion para recursos humanos", 5.0, "eur", 7.0),
+    ]
+    brief = build_executor_brief(report)
+    # R3-001 escape hatch: the filter never dead-ends — fall back to the
+    # unfiltered top and say so in the warnings.
+    assert brief["concept"]["title_stem"] == "mercat de sant jordi barcelona"
+    assert brief["sellability"] == 8.0
+    assert brief["warnings"] == [RELEVANCE_FALLBACK_WARNING]
+
+
+def test_brief_without_candidates_emits_no_relevance_warning():
+    report = gastronomy_report()
+    report["candidates"] = []
+    brief = build_executor_brief(report)
+    # Nothing to filter: no warning, concept stays empty (honest).
+    assert brief["warnings"] == []
+    assert brief["concept"]["title_stem"] == ""
+    assert brief["concept"]["niche"] == "cocineros caseros"

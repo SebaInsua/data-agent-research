@@ -406,6 +406,31 @@ def get_executor_artifact_version(
         return dict(result) if result else None
 
 
+def get_latest_executor_artifact_version(
+    pool: ConnectionPool, job_id: UUID
+) -> dict | None:
+    """Get the newest ExecutorArtifactVersion for a job (highest version).
+
+    Used by read paths that must always render the freshest artifact (product PDF,
+    product chat context) even when ``executor_jobs.current_version`` lags behind
+    (e.g. a pointer update failed after the artifact row was inserted).
+    """
+    with pool.connection() as connection:
+        cursor = connection.execute(
+            """
+            SELECT id, job_id, attempt_id, version, schema_version, report_status,
+                   product_jsonb, content_digest, created_at
+            FROM executor_artifact_versions
+            WHERE job_id = %s
+            ORDER BY version DESC
+            LIMIT 1
+            """,
+            (job_id,),
+        )
+        result = cursor.fetchone()
+        return dict(result) if result else None
+
+
 def get_executor_artifact_version_for_attempt(
     pool: ConnectionPool,
     attempt_id: UUID,

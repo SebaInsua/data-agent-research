@@ -1,5 +1,10 @@
 
+import logging
+
 from app.graph.research.state import ResearchState
+from app.services.research.llm_planner import plan_with_llm
+
+_LOGGER = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -15,6 +20,13 @@ from app.graph.research.state import ResearchState
 # candidate niche across demand, competition/saturation, and commercial evidence
 # (S3: no manual per-niche research). The use_data_connectors path is untouched:
 # connectors run per worker task off the same state flags as market_validation.
+#
+# research-wave-5 (D12/S1): the LLM planner is re-introduced via
+# app.services.research.llm_planner now that Strata serves a local
+# OpenAI-compatible model at :8080. The LLM path is tried first when enabled
+# and carries strict output validation; plan_with_llm returns None on ANY
+# failure (disabled, HTTP, timeout, schema), so the deterministic path below
+# stays the sacred fallback and remains byte-for-byte unchanged.
 
 NICHE_DISCOVERY_AREAS = ("demand", "competition", "commercial")
 
@@ -174,8 +186,48 @@ def _build_demand_signal_queries(market: str, geography: str) -> list[str]:
     ]
 
 
+def _append_variations_and_demand_signals(plan: list[dict], state: ResearchState) -> None:
+    """Deterministic per-area variations and B2 demand-signal queries, applied
+    in place. Shared by the deterministic and the LLM plan paths
+    (research-wave-5 T2): both must get identical treatment — variations
+    appended per task after the existing queries, demand-signal queries to the
+    demand area only. No randomness."""
+    market = state["market"]
+    segment = state.get("target_segment")
+    geography = state.get("geography") or "Argentina"
+
+    for task in plan:
+        task["queries"] = list(task["queries"]) + _build_variations(
+            task["area"], market, segment, geography
+        )
+
+    for task in plan:
+        if task["area"] == "demand":
+            task["queries"] = list(task["queries"]) + _build_demand_signal_queries(
+                market, geography
+            )
+
+
 def build_research_plan(state: ResearchState) -> dict:
-    if (state.get("research_type") or "market_validation") == "niche_discovery":
+    research_type = state.get("research_type") or "market_validation"
+
+    # research-wave-5 T2 (D12): LLM planner first when enabled. plan_with_llm
+    # returns None on ANY failure, so the deterministic path below runs
+    # unchanged as the fallback (niche_discovery early-return included).
+    llm_plan = plan_with_llm(state)
+    if llm_plan is not None:
+        _LOGGER.info("research planner mode: llm (research_type=%s)", research_type)
+        plan = llm_plan["research_plan"]
+        _append_variations_and_demand_signals(plan, state)
+        result = {"research_plan": plan, "status": "researching"}
+        if "niche_catalog" in llm_plan:
+            result["niche_catalog"] = llm_plan["niche_catalog"]
+        return result
+
+    _LOGGER.info(
+        "research planner mode: deterministic (research_type=%s)", research_type
+    )
+    if research_type == "niche_discovery":
         return _build_niche_discovery_plan(state)
 
     market = state["market"]
@@ -212,23 +264,27 @@ def build_research_plan(state: ResearchState) -> dict:
         {
             "area": "problems",
             "queries": [
-                # Experimento #1: Fuentes alternativas a Reddit (más activo en 2026)
-                "emprendedor Argentina problemas negocio dificultades twitter",
-                "microemprendedor Argentina dificultad vender gestionar pedidos twitter",
-                
-                # Instagram (capturar posts públicos con problemas reportados)
-                "microemprendedor Argentina dificultad vender gestionar pedidos instagram",
-                "emprendedor Argentina problema administrar negocio 2026 instagram",
-                
+                # Social tokens stripped (research-wave-2 T4): experiments
+                # 2026-12-26 (docs/evaluations/PROBLEMS_AREA_EXPERIMENTS_2026-12-26.md)
+                # showed twitter/instagram/facebook tokens attract social and
+                # podcast noise (14 of 19 noise drops) without adding
+                # indexability; the pain-point phrasing is what retains
+                # evidence. Queries 2/3 differed only by token, so query 3
+                # gains "clientes" to stay distinct.
+                "emprendedor Argentina problemas negocio dificultades",
+                "microemprendedor Argentina dificultad vender gestionar pedidos",
+                "microemprendedor Argentina dificultad vender gestionar pedidos clientes",
+                "emprendedor Argentina problema administrar negocio 2026",
+
                 # Foros y comunidades locales
                 "emprendedores.com foro problemas administrar negocio Argentina",
-                "facebook.com grupos emprendedores Argentina problemas comunes 2026",
-                
+                "foros y comunidades de emprendedores Argentina problemas comunes 2026",
+
                 # Búsqueda por pain points específicos (frases de dolor real)
                 "\"no sé cómo\" vender online Argentina emprendedor",
-                "\"dificultad para\" gestionar pedidos Instagram microemprendimiento",
+                "\"dificultad para\" gestionar pedidos microemprendimiento",
                 "\"problema con\" cobrar clientes emprendimiento Argentina",
-                
+
                 # Reddit (mantener como backup - baja prioridad ahora)
                 "site:reddit.com/r/NegociosArgentina emprendimiento problemas ventas",
             ],
@@ -236,19 +292,9 @@ def build_research_plan(state: ResearchState) -> dict:
     ]
 
     # Append deterministic per-area variations after the fixed queries, keeping
-    # the original queries' exact text and order.
-    segment = state.get("target_segment")
-    for task in plan:
-        task["queries"] = list(task["queries"]) + _build_variations(
-            task["area"], market, segment, geography
-        )
-
-    # B2: independent demand signals for the demand area only (additive, +2).
-    for task in plan:
-        if task["area"] == "demand":
-            task["queries"] = list(task["queries"]) + _build_demand_signal_queries(
-                market, geography
-            )
+    # the original queries' exact text and order, plus the B2 demand-signal
+    # queries for the demand area (shared helper: identical for LLM plans).
+    _append_variations_and_demand_signals(plan, state)
 
     if state.get("prior_research"):
         # Continuation: deepen the prior research by validating real commercial

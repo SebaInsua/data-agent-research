@@ -62,6 +62,64 @@ export type ResearchJobPollResult = ResearchJobStatusResponse & {
   pollingEndedWhileRunning?: boolean;
 };
 
+// Structured resource request the Agent emits when research pauses to ask the
+// user for material (research-human-in-the-loop S1). The backend diverts the
+// settled job to needs_clarification when the items list is non-empty and the
+// user resumes via POST /research-jobs/{job_id}/complement with pasted text.
+export interface ResearchResourceRequestItem {
+  what: string;
+  why: string;
+  suggested_format: string;
+}
+
+// Maximum material length accepted by the backend complement schema
+// (ResearchJobComplementRequest.material: 1..5000 characters, non-blank).
+export const MATERIAL_MAX_LENGTH = 5000;
+
+/**
+ * Extracts the Agent's resource_request items from the finalized report artifact.
+ *
+ * The backend persists the whole Agent report as `result.report_jsonb` (the sync
+ * reads `resource_request` from that same payload), so on the job status response
+ * the structured request lives at `report_jsonb.resource_request.items`. Returns
+ * [] when the artifact, request, or items are absent or malformed (older
+ * artifacts, non-conforming payloads), so callers never crash on a missing request.
+ */
+export function extractResourceRequestItems(
+  result: ResearchArtifactResult | null | undefined,
+): ResearchResourceRequestItem[] {
+  const report = result?.report_jsonb;
+  if (!report || typeof report !== "object") return [];
+  const request = report.resource_request;
+  if (!request || typeof request !== "object") return [];
+  const items = (request as Record<string, unknown>).items;
+  if (!Array.isArray(items)) return [];
+  return items.flatMap(item => {
+    if (!item || typeof item !== "object") return [];
+    const record = item as Record<string, unknown>;
+    const what = typeof record.what === "string" ? record.what : "";
+    const why = typeof record.why === "string" ? record.why : "";
+    const suggestedFormat = typeof record.suggested_format === "string" ? record.suggested_format : "";
+    if (!what && !why && !suggestedFormat) return [];
+    return [{ what, why, suggested_format: suggestedFormat }];
+  });
+}
+
+/**
+ * Client-side mirror of the backend ResearchJobComplementRequest.material
+ * validation: the raw value must be 1..5000 characters and non-blank after
+ * trimming. Returns the error message to show, or null when the material is
+ * valid.
+ */
+export function validateComplementMaterial(material: string): string | null {
+  if (material.length < 1) return "El material no puede quedar vacío.";
+  if (material.length > MATERIAL_MAX_LENGTH) {
+    return `El material no puede superar los ${MATERIAL_MAX_LENGTH} caracteres.`;
+  }
+  if (!material.trim()) return "El material no puede quedar vacío.";
+  return null;
+}
+
 // Statuses where the result flow is settled — mirrors backend _JOB_TERMINAL_STATUSES.
 // Polling stops when any of these is reached. Note: review_required IS terminal here
 // (the result artifact is finalized and awaits review); reconciliation_required is NOT
