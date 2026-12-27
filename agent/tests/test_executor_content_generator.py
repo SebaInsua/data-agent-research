@@ -1,5 +1,6 @@
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from app.core.exceptions import ServiceUnavailableError
@@ -7,12 +8,20 @@ from app.nodes.executor import content_generator as cg
 
 
 def _resilience_settings(**overrides):
-    """Deterministic settings for retry-focused tests (fast backoff, bounded attempts)."""
+    """Deterministic settings for retry-focused tests (fast backoff, bounded attempts).
+
+    Wave-2 (odd/tasks/executor-quality-wave-2.md, S1/S3) fields: the proofread budget
+    threshold and the draft sanity minimum. The minimum is set to 1 so the historical
+    short fake content in these tests keeps passing (PRESERVE); the S3 tests override
+    it explicitly to exercise the check.
+    """
     base = dict(
         EXECUTOR_CONTENT_CONCURRENCY=2,
         EXECUTOR_CONTENT_MAX_ATTEMPTS=3,
         EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS=0.0,
         EXECUTOR_PROOFREAD_ENABLED=True,
+        EXECUTOR_PROOFREAD_MIN_REMAINING_SECONDS=120.0,
+        EXECUTOR_CONTENT_MIN_SECTION_CHARS=1,
     )
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -154,7 +163,12 @@ def test_sanitize_collapses_adjacent_duplicated_words():
 
 
 def test_content_generator_drafts_sections_concurrently(monkeypatch):
-    """A+B: las secciones se redactan en paralelo (no en serie) preservando el orden del outline."""
+    """A+B: las secciones se redactan en paralelo (no en serie) preservando el orden del outline.
+
+    Wave-2 (S3): el fake devuelve contenido realista (>= EXECUTOR_CONTENT_MIN_SECTION_CHARS,
+    default 200) porque los drafts cortos ahora son error de seccion; el resto del test
+    (paralelismo + orden) conserva su intencion original.
+    """
     lock = threading.Lock()
     inflight = {"current": 0, "max": 0}
 
@@ -165,7 +179,14 @@ def test_content_generator_drafts_sections_concurrently(monkeypatch):
         time.sleep(0.05)
         with lock:
             inflight["current"] -= 1
-        return "texto de la seccion"
+        return (
+            "La base se prepara cociendo la cebolla con aceite a fuego medio hasta que "
+            "transparente, agregando el ajo picado y cocinando un minuto mas. Se incorpora "
+            "el tomate rallado y se cocina hasta que espese, salpimentando al gusto. "
+            "Finalmente se mezcla con los demas ingredientes y se reserva hasta el armado "
+            "final del plato, revisando la consistencia y ajustando la sal si es necesario "
+            "antes de servir."
+        )
 
     monkeypatch.setattr(cg, "call_executor_model", fake_call)
 
@@ -367,7 +388,9 @@ def test_non_service_unavailable_draft_error_fails_only_that_section(monkeypatch
 
     def broken_call(messages, response_format=None):
         prompt = messages[0]["content"]
-        if prompt.startswith("Redacta") and "Semana 2" in prompt:
+        # Discrimina por la instruccion de borrado con el titulo entrecomillado: el outline
+        # completo viaja en cada prompt (S4), asi que "Semana 2" suelto ya no discrimina.
+        if prompt.startswith("Redacta la seccion 'Semana 2'"):
             draft_calls.append(prompt)
             raise ValueError("respuesta ilegible del modelo")
         return "texto de la seccion"
@@ -446,7 +469,9 @@ def test_failed_section_artifact_keeps_successful_sections_and_lists_errors(monk
 
     def broken_call(messages, response_format=None):
         prompt = messages[0]["content"]
-        if prompt.startswith("Redacta") and "Semana 2" in prompt:
+        # Discrimina por la instruccion de borrado con el titulo entrecomillado: el outline
+        # completo viaja en cada prompt (S4), asi que "Semana 2" suelto ya no discrimina.
+        if prompt.startswith("Redacta la seccion 'Semana 2'"):
             raise ValueError("respuesta ilegible del modelo")
         return "texto de la seccion"
 
@@ -551,3 +576,308 @@ def test_spec_without_format_elements_keeps_section_pipeline(monkeypatch):
 
     assert result["sections"] == [{"title": "Semana 1", "body": "texto"}]
     assert result["errors"] == []
+
+
+# --- Wave 2 (odd/tasks/executor-quality-wave-2.md, T1): S1-S5 quality bundle ---
+
+# --- S1: budget-aware proofread skip (deadline signal via config.configurable) ---
+
+def test_tight_deadline_budget_skips_proofread_with_honest_warning(monkeypatch):
+    """S1: when the remaining deadline budget cannot justify a second full LLM call,
+    the section keeps its draft (proofread skipped) and an honest warning is emitted;
+    the run never breaks."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        return "texto del borrador"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    # 60s remaining, under the 120s configurable threshold.
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=60)
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}},
+        config={"configurable": {"deadline_at": deadline}},
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto del borrador"}]
+    assert result["errors"] == []
+    # Solo el borrado corrio; el proofread se salteo por budget.
+    assert len(prompts) == 1
+    assert prompts[0].startswith("Redacta")
+    assert any(
+        "proofread" in w and "Semana 1" in w and "borrador" in w
+        for w in result["warnings"]
+    )
+
+
+def test_budget_accepts_iso_deadline_string(monkeypatch):
+    """S1: the deadline signal also arrives as an ISO-8601 string (the worker passes
+    the execution row's field shape); the same budget skip applies."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        return "texto del borrador"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    deadline = (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}},
+        config={"configurable": {"deadline_at": deadline}},
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto del borrador"}]
+    assert len(prompts) == 1
+    assert any("proofread" in w for w in result["warnings"])
+
+
+def test_generous_budget_keeps_the_proofread_pass(monkeypatch):
+    """PRESERVE S1: with plenty of budget left, the proofread still runs as before."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        if prompts[-1].startswith("Redacta"):
+            return "texto del borrador"
+        return "texto corregido"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=600)
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}},
+        config={"configurable": {"deadline_at": deadline}},
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto corregido"}]
+    # borrado + proofread: ninguna pasada se saltea con budget amplio
+    assert len(prompts) == 2
+    assert not any("budget" in w for w in result["warnings"])
+
+
+def test_missing_or_unparseable_deadline_keeps_the_proofread_pass(monkeypatch):
+    """PRESERVE S1 backward-compat: no deadline signal (or an unparseable one) means
+    no budget skipping; the proofread behaves exactly as before."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        return "texto del borrador" if prompt.startswith("Redacta") else "texto corregido"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    # Sin senal de deadline en absoluto (configs que preceden a S1).
+    result = cg.content_generator(
+        {"spec": {"outline": ["S1"], "title": "t", "audience": "a"}}
+    )
+    assert result["sections"] == [{"title": "S1", "body": "texto corregido"}]
+    assert not any("budget" in w for w in result["warnings"])
+
+    # Deadline ilegible: se trata como senal ausente (honesto, nunca rompe la corrida).
+    result = cg.content_generator(
+        {"spec": {"outline": ["S2"], "title": "t", "audience": "a"}},
+        config={"configurable": {"deadline_at": "no-es-una-fecha"}},
+    )
+    assert result["sections"] == [{"title": "S2", "body": "texto corregido"}]
+    assert not any("budget" in w for w in result["warnings"])
+
+
+# --- S3: draft sanity check (empty/below-minimum is a section error, not success) ---
+
+def test_empty_draft_is_a_section_error_not_a_silent_success(monkeypatch):
+    """S3: un draft vacio no cuenta como exito: se registra como error de seccion con
+    su detalle (misma forma que los errores de T1/S1 de executor-high-impact). El
+    chequeo entra con retry (la spec pide 'con retry'): agota los intentos y reporta."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(EXECUTOR_CONTENT_MIN_SECTION_CHARS=50),
+    )
+    calls = {"count": 0}
+
+    def call(messages, response_format=None):
+        calls["count"] += 1
+        return ""
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == []
+    assert len(result["errors"]) == 1
+    assert "Semana 1" in result["errors"][0]
+    assert "contenido insuficiente" in result["errors"][0]
+    assert "minimo 50" in result["errors"][0]
+    # Con retry: el draft vacio se reintenta hasta agotar EXECUTOR_CONTENT_MAX_ATTEMPTS.
+    assert calls["count"] == 3
+
+
+def test_short_draft_below_minimum_is_a_section_error(monkeypatch):
+    """S3: un draft corto (por debajo del minimo configurable) tampoco cuenta como
+    exito; el detalle informa caracteres obtenidos y minimo exigido."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_CONTENT_MIN_SECTION_CHARS=100, EXECUTOR_CONTENT_MAX_ATTEMPTS=1
+        ),
+    )
+    calls = {"count": 0}
+
+    def call(messages, response_format=None):
+        calls["count"] += 1
+        return "corto"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == []
+    assert len(result["errors"]) == 1
+    assert "contenido insuficiente" in result["errors"][0]
+    assert "5 caracteres" in result["errors"][0]
+    assert "minimo 100" in result["errors"][0]
+    assert calls["count"] == 1
+
+
+def test_draft_at_the_minimum_is_accepted(monkeypatch):
+    """S3 boundary (PRESERVE): un draft exactamente en el minimo si cuenta como exito
+    (el chequeo es estricto: solo rechaza por DEBAJO del minimo)."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_CONTENT_MIN_SECTION_CHARS=5, EXECUTOR_PROOFREAD_ENABLED=False
+        ),
+    )
+
+    def call(messages, response_format=None):
+        return "abcde"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "abcde"}]
+    assert result["errors"] == []
+
+
+def test_transient_service_error_still_retries_under_the_sanity_check(monkeypatch):
+    """S3 clarification: ServiceUnavailableError conserva su politica transitorio de
+    retry; el sanity-check solo rechaza drafts VACIOS/CORTOS que venían como exito."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(EXECUTOR_CONTENT_MIN_SECTION_CHARS=50),
+    )
+    calls = {"count": 0}
+    content = "texto suficientemente largo para superar el minimo configurable"
+
+    def call(messages, response_format=None):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise ServiceUnavailableError("El servicio de IA tardó demasiado en responder.")
+        return content
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": content}]
+    assert result["errors"] == []
+    # 2 intentos de borrado (1 transitorio + 1 exitoso) + 1 pasada de proofreading.
+    assert calls["count"] == 3
+
+
+# --- S2: Cyrillic/Greek ranges in the body sanitizer ---
+
+def test_sanitize_strips_cyrillic_and_greek_contamination():
+    """S2 (wave-2): _sanitize_body cubre cirílico y griego además del CJK/hangul
+    existente; el texto en espanol (con tildes) y el comportamiento CJK quedan intactos."""
+    s = cg._sanitize_body
+    assert s("pan rallado Привет") == "pan rallado"
+    assert s("γειά σου") == ""
+    assert s("1包 2Привет 3γειά") == "1 2 3"
+    #PRESERVE: espanol con tildes y la extraccion CJK historica no se ven afectados.
+    assert s("Receta de aquí, año y ñopo") == "Receta de aquí, año y ñopo"
+    assert s("1包 pan rallado\n## Receta") == "1 pan rallado\n## Receta"
+
+
+# --- S4: outline + spec context in the drafting prompts ---
+
+def test_draft_prompt_carries_full_outline_and_coherence_rules(monkeypatch):
+    """S4 (wave-2): las secciones se redactan en paralelo y nunca ven entre si; cada
+    prompt lleva el outline completo (todos los titulos) y la regla de coherencia para
+    que las secciones no se contradigan. El contexto es estatico por corrida."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    prompts = []
+
+    def capture(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        return "texto de la seccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", capture)
+
+    spec = {
+        "outline": ["Introduccion", "Recetas", "Anexos"],
+        "title": "Recetario",
+        "audience": "cocineros",
+        "purpose": "vender un producto digital rentable",
+    }
+    result = cg.content_generator({"spec": spec})
+
+    assert len(result["sections"]) == 3
+    # Solo los prompts de borrado llevan outline/contexto (el proofread no los recibe).
+    draft_prompts = [p for p in prompts if p.startswith("Redacta")]
+    assert len(draft_prompts) == 3
+    for prompt in draft_prompts:
+        for title in ("Introduccion", "Recetas", "Anexos"):
+            assert title in prompt
+        assert "outline" in prompt
+        assert "coherente" in prompt
+        assert "no contradigas" in prompt
+
+
+def test_draft_prompt_includes_spec_context_and_element_blocks_see_the_outline(monkeypatch):
+    """S4: el prompt lleva el contexto del spec relevante (proposito / propuesta de
+    valor) y los bloques de formato tambien ven el outline (estatico, sin glossary)."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    prompts = []
+
+    def capture(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        return "contenido"
+
+    monkeypatch.setattr(cg, "call_executor_model", capture)
+
+    spec = {
+        "outline": ["Introduccion", "Recetas"],
+        "title": "Curso de guitarra",
+        "audience": "principiantes",
+        "purpose": "vender un producto digital rentable",
+        "value_prop": "lecciones practicas con audio",
+        "format_elements": [{"type": "checklists", "topic": "organizacion"}],
+    }
+    result = cg.content_generator({"spec": spec})
+
+    assert result["errors"] == []
+    # Solo los prompts de borrado llevan contexto del spec (el proofread no los recibe).
+    draft_prompts = [p for p in prompts if p.startswith("Redacta")]
+    for prompt in draft_prompts:
+        assert "vender un producto digital rentable" in prompt
+        assert "lecciones practicas con audio" in prompt
+    element_prompts = [p for p in draft_prompts if "checklists" in p]
+    assert element_prompts, prompts
+    for prompt in element_prompts:
+        assert "Introduccion" in prompt
+        assert "Recetas" in prompt

@@ -718,6 +718,10 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
                     "checkpoint_ns": "executor",
                     "lifecycle_check": lifecycle_check,
                     "progress_reporter": progress_reporter,
+                    # S1 (odd/tasks/executor-quality-wave-2.md): the execution deadline
+                    # feeds the proofread budget check in content_generator; None means
+                    # no deadline -> no budget signal -> proofread never budget-skipped.
+                    "deadline_at": deadline_at,
                 }}
             )
 

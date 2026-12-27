@@ -36,6 +36,16 @@ class Settings(BaseSettings):
     # Best-effort: degrada al borrador si el modelo falla o perturba tokens R-NN. Se puede
     # apagar para ahorrar ~la mitad de las llamadas LLM del generador (A/B calidad vs velocidad).
     EXECUTOR_PROOFREAD_ENABLED: bool = True
+    # S1 (odd/tasks/executor-quality-wave-2.md): presupuesto de tiempo del proofread. Si el
+    # tiempo restante hasta el deadline de la ejecucion (senal deadline_at via config) es
+    # menor que este umbral, el generador omite el proofread de las secciones restantes
+    # (conserva el borrador) y emite un warning honesto; nunca rompe la corrida.
+    EXECUTOR_PROOFREAD_MIN_REMAINING_SECONDS: float = 120.0
+    # S3 (odd/tasks/executor-quality-wave-2.md): sanity-check del draft. Un draft vacio o por
+    # debajo de este minimo de caracteres no cuenta como exito: se registra como error de
+    # seccion con su detalle. Los errores transitorios (ServiceUnavailableError) conservan
+    # el backoff existente.
+    EXECUTOR_CONTENT_MIN_SECTION_CHARS: int = 200
     # Maximo de secciones del outline. Cada seccion cuesta ~85s en Strata (hasta ~250s
     # bajo carga); sin tope, un outline de 18-23 secciones no entra en el deadline de 15 min.
     EXECUTOR_MAX_OUTLINE_SECTIONS: int = 10

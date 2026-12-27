@@ -1,6 +1,6 @@
 import re
-import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from langchain_core.runnables import RunnableConfig
 
@@ -8,16 +8,69 @@ from app.core.config import get_settings
 from app.core.exceptions import ServiceUnavailableError
 from app.graph.executor.state import ExecutorState, report_node_progress
 from app.nodes.executor.assemble_product import promised_recipe_count
+from app.services.backoff import KIND_DETERMINISTIC, retry_with_backoff
 from app.services.executor_llm_service import call_executor_model
 
-# Characters from scripts that never legitimately appear in Spanish product text
-# (CJK ideographs, hiragana, katakana, hangul). Observed contamination: "1包 pan rallado".
 # Sentinel for a section that a lifecycle stop (T2/S2) prevented from starting.
 _SKIPPED = "skipped"
 
+# Characters from scripts that never legitimately appear in Spanish product text
+# (Greek, Cyrillic, CJK ideographs, hiragana, katakana, hangul). Observed contamination:
+# "1包 pan rallado". S2 (odd/tasks/executor-quality-wave-2.md) extends the former
+# CJK/hangul coverage with the Greek and Cyrillic ranges; CJK/hangul behavior is intact.
 _FOREIGN_SCRIPT_RE = re.compile(
-    "[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]"
+    "[\u0370-\u03FF\u0400-\u04FF\u3040-\u30FF\u3400-\u4DBF"
+    "\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]"
 )
+
+# Fallbacks mirroring the app/core/config.py defaults. The real Settings always defines
+# both fields; getattr fallbacks keep minimal test doubles (fake settings objects that
+# predate the wave-2 fields) working instead of raising AttributeError.
+_DEFAULT_MIN_SECTION_CHARS = 200
+_DEFAULT_PROOFREAD_MIN_REMAINING_SECONDS = 120.0
+
+
+class _InsufficientContentError(Exception):
+    """S3 (odd/tasks/executor-quality-wave-2.md): a draft came back empty or below the
+    configured minimum length. It is retried like a transient failure (the spec asks for
+    the check 'con retry'); when every attempt stays short it is recorded as THIS
+    section's error with its detail — never a silent success."""
+
+
+def _min_section_chars(settings):
+    """Configurable draft minimum (S3); getattr fallback keeps pre-wave-2 doubles working."""
+    return getattr(settings, "EXECUTOR_CONTENT_MIN_SECTION_CHARS", _DEFAULT_MIN_SECTION_CHARS)
+
+
+def _proofread_min_remaining_seconds(settings):
+    """Configurable proofread budget threshold (S1); same getattr fallback rationale."""
+    return getattr(
+        settings, "EXECUTOR_PROOFREAD_MIN_REMAINING_SECONDS",
+        _DEFAULT_PROOFREAD_MIN_REMAINING_SECONDS,
+    )
+
+
+def _parse_deadline_at(value):
+    """Parse the configurable deadline (ISO string or datetime) to an aware datetime.
+
+    S1 (odd/tasks/executor-quality-wave-2.md): the worker passes the execution deadline
+    through the config channel. Returns None when absent or unparseable — no budget
+    signal means no budget-based proofread skipping (backward compatible with configs
+    that predate S1); the run never breaks on a bad deadline value.
+    """
+    if value is None:
+        return None
+    deadline = value
+    if isinstance(deadline, str):
+        try:
+            deadline = datetime.fromisoformat(deadline.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(deadline, datetime):
+        return None
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    return deadline
 
 # Adjacent identical words of 4+ letters on the same line are almost always a generation
 # error ("comidas comidas"); collapse to one. Short repeats ("no no", "ay ay") can be
@@ -76,6 +129,11 @@ def _draft_section_prompt(spec, chapter_title, element=None):
     When ``element`` is given the section is a planned format element (purpose-aware
     formatting, odd/tasks/purpose-aware-product-formatting.md S1/S2): the prompt
     carries per-element instructions on top of the shared guardrails.
+
+    S4 (odd/tasks/executor-quality-wave-2.md): the prompt also carries the full outline
+    (all section titles) plus the relevant spec context (purpose/value proposal), because
+    sections are drafted in parallel and never see each other. The context is static per
+    run (outline + spec), not a rolling glossary.
     """
     parts = [
         f"Redacta la seccion '{chapter_title}' del producto digital "
@@ -86,6 +144,28 @@ def _draft_section_prompt(spec, chapter_title, element=None):
         "o capitulos que no correspondan a ella. "
         "Devuelve solo el texto de la seccion.",
     ]
+    outline_titles = []
+    for title in spec.get("outline") or []:
+        clean = " ".join(str(title or "").split())
+        if clean:
+            outline_titles.append(clean)
+    if outline_titles:
+        listing = "; ".join(f"{i}) {t}" for i, t in enumerate(outline_titles, 1))
+        parts.append(
+            f"El producto completo tiene estas secciones (outline): {listing}. "
+            "Tu seccion debe ser coherente con las demas: no contradigas titulos, "
+            "ingredientes, cantidades, estructura ni promesas que las otras secciones "
+            "establecen."
+        )
+    context_bits = []
+    purpose = " ".join(str(spec.get("purpose") or "").split())
+    value_prop = " ".join(str(spec.get("value_prop") or "").split())
+    if purpose:
+        context_bits.append(f"proposito: {purpose}")
+    if value_prop:
+        context_bits.append(f"propuesta de valor: {value_prop}")
+    if context_bits:
+        parts.append("Contexto del producto: " + "; ".join(context_bits) + ".")
     if element:
         element_type = " ".join(str(element.get("type") or "").split())
         topic = " ".join(str(element.get("topic") or "").split())
@@ -108,9 +188,18 @@ def _draft_section_prompt(spec, chapter_title, element=None):
     return " ".join(parts)
 
 
-def _draft_section(spec, chapter_title, element=None):
+def _draft_section(spec, chapter_title, element=None, min_chars=0):
     prompt = _draft_section_prompt(spec, chapter_title, element)
-    return call_executor_model([{"role": "user", "content": prompt}])
+    content = call_executor_model([{"role": "user", "content": prompt}])
+    text = str(content or "").strip()
+    if len(text) < min_chars:
+        # S3 (odd/tasks/executor-quality-wave-2.md): empty or below-minimum draft is NOT
+        # a success; raise so the retry loop treats it like a transient failure ('con
+        # retry'), and exhaustion records it as the section's error with its detail.
+        raise _InsufficientContentError(
+            f"contenido insuficiente: {len(text)} caracteres (minimo {min_chars})"
+        )
+    return content
 
 
 def _draft_with_retry(spec, chapter_title, settings, element=None):
@@ -125,20 +214,24 @@ def _draft_with_retry(spec, chapter_title, settings, element=None):
     policy. Any other exception is deterministic (JSON/parse errors, client bugs):
     retrying cannot help, so it is recorded immediately as THIS section's error with
     its type and detail; sibling sections stay intact.
+
+    S5 (odd/tasks/executor-quality-wave-2.md): the retry/backoff loop now lives in the
+    shared helper app/services/backoff.py; the policy above is unchanged.
+    S3 (odd/tasks/executor-quality-wave-2.md): an empty or below-minimum draft raises
+    _InsufficientContentError and is retried like a transient failure; when every
+    attempt stays short the section fails with its detail (never a silent success).
     """
-    attempts = max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS)
-    backoff_base = settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS
-    last_error = None
-    for attempt in range(1, attempts + 1):
-        try:
-            return (True, chapter_title, _draft_section(spec, chapter_title, element))
-        except ServiceUnavailableError as exc:
-            last_error = str(exc)
-            if attempt < attempts:
-                time.sleep(backoff_base * (2 ** (attempt - 1)))
-        except Exception as exc:
-            return (False, chapter_title, _error_detail(exc))
-    return (False, chapter_title, last_error)
+    ok, value, error, _kind = retry_with_backoff(
+        lambda: _draft_section(
+            spec, chapter_title, element, min_chars=_min_section_chars(settings)
+        ),
+        attempts=max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS),
+        backoff_base=settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS,
+        transient_errors=(ServiceUnavailableError, _InsufficientContentError),
+    )
+    if not ok:
+        return (False, chapter_title, error)
+    return (True, chapter_title, value)
 
 
 # Recipe-id tokens must survive proofreading untouched: the assembler validates them
@@ -179,41 +272,47 @@ def _proofread_body(chapter_title, body, settings):
     survives with its drafted body.
 
     Returns (body, warning) with ``warning`` None when no proofread error occurred.
+
+    S5 (odd/tasks/executor-quality-wave-2.md): the retry/backoff loop now lives in the
+    shared helper app/services/backoff.py; the policy above is unchanged.
     """
-    attempts = max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS)
-    backoff_base = settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS
-    for attempt in range(1, attempts + 1):
-        try:
-            corrected = call_executor_model(
-                [{"role": "user", "content": _proofread_prompt(chapter_title, body)}]
-            )
-        except ServiceUnavailableError:
-            if attempt < attempts:
-                time.sleep(backoff_base * (2 ** (attempt - 1)))
-            continue
-        except Exception as exc:
+    ok, corrected, error, kind = retry_with_backoff(
+        lambda: call_executor_model(
+            [{"role": "user", "content": _proofread_prompt(chapter_title, body)}]
+        ),
+        attempts=max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS),
+        backoff_base=settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS,
+    )
+    if not ok:
+        if kind == KIND_DETERMINISTIC:
             warning = (
-                f"el proofreading de la seccion '{chapter_title}' fallo "
-                f"({_error_detail(exc)}); se conservo el borrador"
+                f"el proofreading de la seccion '{chapter_title}' fallo ({error}); "
+                "se conservo el borrador"
             )
             return body, warning
-        corrected = str(corrected or "")
-        if not corrected.strip():
-            return body, None
-        if _recipe_token_signature(corrected) != _recipe_token_signature(body):
-            return body, None
-        return corrected, None
-    return body, None
+        # Transient exhaustion: silently keep the draft (previous behavior).
+        return body, None
+    corrected = str(corrected or "")
+    if not corrected.strip():
+        return body, None
+    if _recipe_token_signature(corrected) != _recipe_token_signature(body):
+        return body, None
+    return corrected, None
 
 
-def _draft_and_proofread(spec, chapter_title, settings, element=None):
+def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_at=None):
     """Draft one section, sanitize it, then proofread it. Both stages degrade honestly.
 
     When EXECUTOR_PROOFREAD_ENABLED is false the correction pass is skipped entirely and the
     sanitized draft is returned as-is (A/B switch: halves the generator's LLM calls).
 
+    S1 (odd/tasks/executor-quality-wave-2.md): when a deadline budget signal is present
+    (``deadline_at``) and the remaining time cannot justify a second full LLM call, the
+    proofread is skipped (draft only) with an honest warning; the run never breaks.
+
     Returns (ok, chapter, payload, warning): ``warning`` is None except when the
-    proofread failed with a non-transient error and the draft was kept (T1/S1).
+    proofread was skipped for budget (S1) or failed with a non-transient error and the
+    draft was kept (T1/S1).
     """
     ok, chapter, payload = _draft_with_retry(spec, chapter_title, settings, element)
     if not ok:
@@ -221,6 +320,14 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None):
     cleaned = _sanitize_body(payload)
     if not settings.EXECUTOR_PROOFREAD_ENABLED:
         return (True, chapter, cleaned, None)
+    if deadline_at is not None:
+        remaining = (deadline_at - datetime.now(timezone.utc)).total_seconds()
+        if remaining < _proofread_min_remaining_seconds(settings):
+            warning = (
+                f"el budget de tiempo restante (~{max(0, int(remaining))}s) no alcanza "
+                f"para el proofread de la seccion '{chapter_title}'; se conservo el borrador"
+            )
+            return (True, chapter, cleaned, warning)
     body, warning = _proofread_body(chapter_title, cleaned, settings)
     return (True, chapter, body, warning)
 
@@ -255,11 +362,23 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
 
     S3 (odd/tasks/executor-high-impact.md): records itself as current_node at start
     via the injected progress_reporter (best-effort; never interrupts the run).
+
+    S1-S5 (odd/tasks/executor-quality-wave-2.md, T1): the worker may pass ``deadline_at``
+    through config.configurable (the same channel as lifecycle_check); when the remaining
+    budget cannot justify a second full LLM call, remaining sections skip proofread with
+    an honest warning (S1). Draft prompts carry the outline + spec context (S4), drafts
+    below the configured minimum are section errors (S3), the body sanitizer covers
+    Cyrillic/Greek (S2), and the retry loop is the shared backoff helper (S5).
     """
     report_node_progress(config, "content_generator")
     lifecycle_check = None
+    deadline_at = None
     if config:
-        lifecycle_check = (config.get("configurable") or {}).get("lifecycle_check")
+        configurable = config.get("configurable") or {}
+        lifecycle_check = configurable.get("lifecycle_check")
+        # S1: the execution deadline arrives through the same config channel; absent or
+        # unparseable -> no budget signal -> proofread never skipped for budget.
+        deadline_at = _parse_deadline_at(configurable.get("deadline_at"))
 
     spec = state.get("spec") or {}
     outline = spec.get("outline") or []
@@ -283,8 +402,11 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
             return (_SKIPPED, title, None, None)
         try:
             if kind == "section":
-                return _draft_and_proofread(spec, payload, settings)
-            return _draft_and_proofread(spec, _element_block_title(payload), settings, element=payload)
+                return _draft_and_proofread(spec, payload, settings, deadline_at=deadline_at)
+            return _draft_and_proofread(
+                spec, _element_block_title(payload), settings, element=payload,
+                deadline_at=deadline_at,
+            )
         except Exception as exc:
             # Last-resort guard (T1/S1): nothing may escape executor.map; the job is
             # recorded as this section's/element's error instead of killing the graph.
