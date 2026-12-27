@@ -66,7 +66,7 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 | T3 | S1 | Regresión + run live: criterio de cierre S1 (band real sample ≥ 3) | parent | **cerrada**: regresión 796/35; r1–r4 live; **S1 ✓** (L8) |
 | T4 | S2 | Reddit sin OAuth: probe endpoints públicos → modo anónimo o descartar | parent | `a859ab4` (veredicto: descartar, L6) |
 | T5 | S2 | Run live corto con evidencia `reddit` en el dump (si T4 da modo anónimo) | parent | dropped (T4 no dio modo anónimo) |
-| T6 | S3 | Entrega: rama completa como **V3** tras mejora significativa verificada (L3) | parent + usuario | — |
+| T6 | S3 | Entrega: rama completa como **V3** tras mejora significativa verificada (L3) | parent + usuario | **cerrada**: merge `main ← feat` --no-ff + tag `V3` (L9) |
 | T7 | S4 | 2–3 gaps de auditoría §4 (opcional) | parent | — (elegidos #4/#6/#2; L7) |
 
 ## Log
@@ -177,6 +177,18 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
     `provenance.price` a nivel candidato dice `derived` aunque el precio proviene del
     bloque `commercial` observado de la evidencia (artefacto de la agregación,
     no del origen del dato) — pin para ola futura.
+- **L9** (decisión + evidence, 2026-12-27, T6 entrega V3): usuario — «Bien entonces
+  cerremos V3 aca de momento». Cierre:
+  - Higiene `942d8f0`: hermes-worker (core/runtime/gateway/tests +192/-31 etc.),
+    extensiones qwen (analysis/launcher/policy/readonly-tools/startup + tests),
+    README, RUNBOOK (verificado 2026-12-20), notas e2e 2026-12-24, informe de
+    auditoría de tests 2026-12-05. Datos/runtime quedan untracked por diseño
+    (`agent/data*`, `backup/`, `model-router/`, `trailsearch-install/`, `.qwen/`,
+    `Modelfile-9b`, root `tests/`+`app/`, `backend/data/`, `memory/`,
+    `iniciar-docker.sh`).
+  - Merge `main ← feat/product-visual-media` --no-ff (76 commits, 0 behind) +
+    tag local `V3`. Push a origin = decisión del usuario (pendiente de su ok).
+  - Verificación de entrega: regresión completa desde `main` (post-merge).
 
 ---
 
@@ -222,8 +234,9 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
 
 ## Higiene pendiente
 
-- **Slice boundary (registrado 2026-12-27)**: ~30.690 líneas authored / 129 commits sobre
-  origin/main (lock files excluidos). Forma de entrega: V3 completa (L3, T6).
+- **Slice boundary (registrado 2026-12-27)**: ~33.767 líneas authored / 131 commits sobre
+  origin/main (lock files excluidos). Forma de entrega: V3 completa (L3, T6) — merge
+  --no-ff + tag `V3` (L9).
 - Scratch de probes en `/tmp` (`probe_hotmart*.py`, `probe_wave6*.py`, `/tmp/research_suite.log`).
 - Jobs de background terminados (job-3/4/12..38) — limpiar si molestan.
 - Ruido del working tree: LF→CRLF en avisos de commit, `.pi/extensions/hermes-worker/*`.
