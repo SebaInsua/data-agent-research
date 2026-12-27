@@ -130,6 +130,12 @@ Solo si A/B/C quedan chicos: elegir 2–3 gaps de la lista de residuals (ítem 4
     en `git log --all` (nunca fueron trackeados; scratch de la sesión de auditoría,
     borrados en limpieza) → gap «lost/moot»; el doc de auditoría queda como artefacto
     vivo. Backend/frontend siguen sin auditar (fuera de alcance de los 3 elegidos).
+  - **Gap #4 resuelto** (sin esperar runs nuevos): los dumps wave-8 T5 *son* runs
+    live post-fix y ya confirman `geographic_ratio > 0` — r2 `Cobertura geográfica:
+    9/75` (0.12, México), r3 `1/78` (0.013, España); r1 sin geography en payload →
+    «no medida» por diseño. Baseline wave-8 pre-T2: 21/4/2 candidatos, hotmart
+    4/3/1 con precio **0/0/0** (el hueco que T2 llena) y band r2 MXN sample=1 < 3
+    (el hueco S1). Los dumps wave-9 lo reconfirman.
   - **Gap #2 acotado**: `llm_planner` (25+ tests wave-5) y `fact_extraction` (24 tests
     wave-6) ya cubren timeout/500/404/connection/malformed/empty/schema. Huecos reales
     fijados en `tests/research/test_wave9_error_cases.py` (8 tests): `_fetch_category` a
