@@ -1,3 +1,4 @@
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -24,10 +25,19 @@ _FOREIGN_SCRIPT_RE = re.compile(
 )
 
 # Fallbacks mirroring the app/core/config.py defaults. The real Settings always defines
-# both fields; getattr fallbacks keep minimal test doubles (fake settings objects that
-# predate the wave-2 fields) working instead of raising AttributeError.
+# these fields; getattr fallbacks keep minimal test doubles (fake settings objects that
+# predate the wave-2/wave-3 fields) working instead of raising AttributeError.
 _DEFAULT_MIN_SECTION_CHARS = 200
 _DEFAULT_PROOFREAD_MIN_REMAINING_SECONDS = 120.0
+_DEFAULT_PROOFREAD_RICH_MIN_REMAINING_SECONDS = 600.0
+_DEFAULT_GLOSSARY_WAVE_SIZE = 4
+_DEFAULT_SECTION_STRUCTURED_OUTPUT = True
+
+# Caps bounding the between-wave glossary extraction prompt (up to one wave of section
+# bodies could be long; the extraction is a short auxiliary call, not a full re-read).
+_GLOSSARY_BODY_CHAR_LIMIT = 1200
+_GLOSSARY_TOTAL_CHAR_LIMIT = 4800
+_GLOSSARY_ITEMS_PER_KEY = 8
 
 
 class _InsufficientContentError(Exception):
@@ -35,6 +45,14 @@ class _InsufficientContentError(Exception):
     configured minimum length. It is retried like a transient failure (the spec asks for
     the check 'con retry'); when every attempt stays short it is recorded as THIS
     section's error with its detail — never a silent success."""
+
+
+class _SectionOutputError(Exception):
+    """S3 (odd/tasks/executor-quality-wave-3.md): a structured draft payload that is not
+    a dict with a non-empty string 'body'. It is retried like a transient failure (the
+    model can recover with a well-formed payload); when every attempt stays malformed it
+    is recorded as THIS section's error with its detail — the same reporting shape as
+    _InsufficientContentError, never a silent success."""
 
 
 def _min_section_chars(settings):
@@ -47,6 +65,27 @@ def _proofread_min_remaining_seconds(settings):
     return getattr(
         settings, "EXECUTOR_PROOFREAD_MIN_REMAINING_SECONDS",
         _DEFAULT_PROOFREAD_MIN_REMAINING_SECONDS,
+    )
+
+
+def _proofread_rich_min_remaining_seconds(settings):
+    """S1 (odd/tasks/executor-quality-wave-3.md): rich-tier threshold; above it, one
+    extra style-polish pass runs after the proofread. Same getattr fallback rationale."""
+    return getattr(
+        settings, "EXECUTOR_PROOFREAD_RICH_MIN_REMAINING_SECONDS",
+        _DEFAULT_PROOFREAD_RICH_MIN_REMAINING_SECONDS,
+    )
+
+
+def _glossary_wave_size(settings):
+    """S2 (odd/tasks/executor-quality-wave-3.md): sections run in waves of this size."""
+    return getattr(settings, "EXECUTOR_GLOSSARY_WAVE_SIZE", _DEFAULT_GLOSSARY_WAVE_SIZE)
+
+
+def _structured_output_enabled(settings):
+    """S3 (odd/tasks/executor-quality-wave-3.md): structured {"body": ...} drafts."""
+    return getattr(
+        settings, "EXECUTOR_SECTION_STRUCTURED_OUTPUT", _DEFAULT_SECTION_STRUCTURED_OUTPUT
     )
 
 
@@ -123,7 +162,7 @@ def _error_detail(exc):
     return f"{type(exc).__name__}: {exc}"
 
 
-def _draft_section_prompt(spec, chapter_title, element=None):
+def _draft_section_prompt(spec, chapter_title, element=None, glossary=None):
     """Build the drafting prompt with coherence (S2) and language (S4) guardrails.
 
     When ``element`` is given the section is a planned format element (purpose-aware
@@ -132,8 +171,12 @@ def _draft_section_prompt(spec, chapter_title, element=None):
 
     S4 (odd/tasks/executor-quality-wave-2.md): the prompt also carries the full outline
     (all section titles) plus the relevant spec context (purpose/value proposal), because
-    sections are drafted in parallel and never see each other. The context is static per
-    run (outline + spec), not a rolling glossary.
+    sections are drafted in parallel and never see each other.
+
+    S2 (odd/tasks/executor-quality-wave-3.md): ``glossary`` is the best-effort running
+    glossary extracted from the previous wave's completed sections; when present it is
+    injected alongside the static outline+spec context so later waves do not contradict
+    earlier facts (ingredients, names, structural promises). None = static context only.
     """
     parts = [
         f"Redacta la seccion '{chapter_title}' del producto digital "
@@ -166,6 +209,11 @@ def _draft_section_prompt(spec, chapter_title, element=None):
         context_bits.append(f"propuesta de valor: {value_prop}")
     if context_bits:
         parts.append("Contexto del producto: " + "; ".join(context_bits) + ".")
+    if glossary:
+        parts.append(
+            "Hechos clave de secciones ya redactadas (respetalos, no los contradigas): "
+            f"{glossary}."
+        )
     if element:
         element_type = " ".join(str(element.get("type") or "").split())
         topic = " ".join(str(element.get("topic") or "").split())
@@ -188,8 +236,48 @@ def _draft_section_prompt(spec, chapter_title, element=None):
     return " ".join(parts)
 
 
-def _draft_section(spec, chapter_title, element=None, min_chars=0):
-    prompt = _draft_section_prompt(spec, chapter_title, element)
+def _structured_body(content):
+    """Validate a structured draft payload (S3, odd/tasks/executor-quality-wave-3.md).
+
+    The payload must be a dict with a non-empty string ``body``. Any malformed shape
+    (non-JSON, non-dict, missing/empty/non-string body) raises _SectionOutputError so
+    the retry loop treats it as transient; the validated body then flows through the
+    existing sanitize/proofread path unchanged.
+    """
+    try:
+        data = json.loads(content) if isinstance(content, str) else content
+    except (ValueError, TypeError) as exc:
+        raise _SectionOutputError(
+            f"salida estructurada invalida: payload JSON ilegible ({exc})"
+        ) from exc
+    if not isinstance(data, dict):
+        raise _SectionOutputError(
+            f"salida estructurada invalida: payload no es un objeto JSON ({type(data).__name__})"
+        )
+    body = data.get("body")
+    if not isinstance(body, str) or not body.strip():
+        raise _SectionOutputError(
+            "salida estructurada invalida: payload sin un campo 'body' string no vacio"
+        )
+    return body
+
+
+def _draft_section(spec, chapter_title, element=None, min_chars=0, structured=False, glossary=None):
+    prompt = _draft_section_prompt(spec, chapter_title, element, glossary=glossary)
+    if structured:
+        # S3 (odd/tasks/executor-quality-wave-3.md): request a JSON object and validate
+        # {"body": "..."}; a malformed payload raises _SectionOutputError, retried like
+        # any transient failure by the caller. The validated body is what flows onward.
+        content = call_executor_model(
+            [{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+        )
+        text = _structured_body(content)
+        if len(text) < min_chars:
+            raise _InsufficientContentError(
+                f"contenido insuficiente: {len(text)} caracteres (minimo {min_chars})"
+            )
+        return text
     content = call_executor_model([{"role": "user", "content": prompt}])
     text = str(content or "").strip()
     if len(text) < min_chars:
@@ -202,7 +290,7 @@ def _draft_section(spec, chapter_title, element=None, min_chars=0):
     return content
 
 
-def _draft_with_retry(spec, chapter_title, settings, element=None):
+def _draft_with_retry(spec, chapter_title, settings, element=None, structured=False, glossary=None):
     """Draft one section, retrying transient model failures with exponential backoff.
 
     S1/T1 (odd/tasks/executor-quality-hardening.md): a single Strata timeout must not
@@ -220,14 +308,20 @@ def _draft_with_retry(spec, chapter_title, settings, element=None):
     S3 (odd/tasks/executor-quality-wave-2.md): an empty or below-minimum draft raises
     _InsufficientContentError and is retried like a transient failure; when every
     attempt stays short the section fails with its detail (never a silent success).
+    S3 (odd/tasks/executor-quality-wave-3.md): a malformed structured payload raises
+    _SectionOutputError and joins the same transient retry policy; exhaustion records
+    it as the section's error with its detail.
     """
     ok, value, error, _kind = retry_with_backoff(
         lambda: _draft_section(
-            spec, chapter_title, element, min_chars=_min_section_chars(settings)
+            spec, chapter_title, element, min_chars=_min_section_chars(settings),
+            structured=structured, glossary=glossary,
         ),
         attempts=max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS),
         backoff_base=settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS,
-        transient_errors=(ServiceUnavailableError, _InsufficientContentError),
+        transient_errors=(
+            ServiceUnavailableError, _InsufficientContentError, _SectionOutputError,
+        ),
     )
     if not ok:
         return (False, chapter_title, error)
@@ -300,7 +394,139 @@ def _proofread_body(chapter_title, body, settings):
     return corrected, None
 
 
-def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_at=None):
+def _polish_prompt(chapter_title, body):
+    """Style-polish pass prompt (S1, odd/tasks/executor-quality-wave-3.md): flow/
+    consistency/clarity over the already-proofread body, keeping recipe ids, structure
+    and facts intact."""
+    return (
+        f"Pule el estilo y la fluidez del texto de la seccion '{chapter_title}' de un "
+        "producto digital en espanol: mejora la claridad, la coherencia y la fluidez "
+        "entre parrafos y oraciones. NO cambies la estructura: conserva identicos "
+        "todos los titulos, listas, saltos de linea y identificadores de receta "
+        "(R-NN). No alteres los hechos: ingredientes, cantidades, nombres propios ni "
+        "promesas deben quedar intactos; no agregues ni elimines informacion que "
+        "aporte datos. Devuelve solo el texto pulido, sin comentarios.\n\n" + body
+    )
+
+
+def _polish_body(chapter_title, body, settings):
+    """Run ONE best-effort style-polish pass over an already-proofread body.
+
+    S1 (odd/tasks/executor-quality-wave-3.md): the rich budget tier. Same protections
+    as the proofread pass: an empty result or perturbed R-NN tokens keep the previous
+    body; a deterministic failure keeps the body and returns a warning (merged with
+    the section's other warnings); transient exhaustion silently keeps the body
+    (previous proofread behavior). Never fabricates, never breaks the run.
+
+    Returns (body, warning) with ``warning`` None when no polish error occurred.
+    """
+    ok, polished, error, kind = retry_with_backoff(
+        lambda: call_executor_model(
+            [{"role": "user", "content": _polish_prompt(chapter_title, body)}]
+        ),
+        attempts=max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS),
+        backoff_base=settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS,
+    )
+    if not ok:
+        if kind == KIND_DETERMINISTIC:
+            warning = (
+                f"el pulido de estilo de la seccion '{chapter_title}' fallo ({error}); "
+                "se conservo el body proofreadeado"
+            )
+            return body, warning
+        # Transient exhaustion: silently keep the proofread body (proofread behavior).
+        return body, None
+    polished = str(polished or "")
+    if not polished.strip():
+        return body, None
+    if _recipe_token_signature(polished) != _recipe_token_signature(body):
+        return body, None
+    return polished, None
+
+
+def _glossary_prompt(bodies_text):
+    """Short between-wave extraction prompt (S2, odd/tasks/executor-quality-wave-3.md):
+    key facts from the completed sections' bodies that the next wave must respect."""
+    return (
+        "De las siguientes secciones ya redactadas de un producto digital en espanol, "
+        "extrae los hechos clave que las secciones restantes deben respetar: ingredientes "
+        "clave con sus cantidades, nombres propios o marcas, y promesas estructurales "
+        "(conteos de recetas o unidades, promesas hechas). "
+        'Devuelve JSON con las claves "ingredientes", "nombres_propios" y "promesas", '
+        "cada una una lista de strings cortas; usa listas vacias si no hay hechos de "
+        f"ese tipo.\n\n{bodies_text}"
+    )
+
+
+def _glossary_text_from_payload(data):
+    """Build the injectable glossary text from a validated extraction payload.
+
+    Only the three requested keys are consumed; each contributes up to
+    _GLOSSARY_ITEMS_PER_KEY short string items. Returns None when there are no usable
+    facts (unusable payload -> static context only, S2 best-effort).
+    """
+    bits = []
+    for key, label in (
+        ("ingredientes", "ingredientes clave"),
+        ("nombres_propios", "nombres propios"),
+        ("promesas", "promesas estructurales"),
+    ):
+        items = data.get(key)
+        if not isinstance(items, list):
+            continue
+        clean = []
+        for item in items:
+            if isinstance(item, str):
+                text = " ".join(item.split())
+                if text:
+                    clean.append(text)
+            if len(clean) >= _GLOSSARY_ITEMS_PER_KEY:
+                break
+        if clean:
+            bits.append(f"{label}: " + "; ".join(clean))
+    return "; ".join(bits) or None
+
+
+def _extract_wave_glossary(wave, wave_results):
+    """ONE best-effort LLM call between waves (S2, odd/tasks/executor-quality-wave-3.md).
+
+    Extracts key facts (ingredients with quantities, proper nouns/brands, structural
+    promises) from the completed sections' bodies of the finished wave; the text is
+    injected into the next wave's draft prompts alongside the static S4 context.
+
+    Decision (documented per delegation): only outline-section bodies feed the
+    glossary. Format-element bodies (checklists, planners) are templated formatting
+    content rather than product facts, and mixing them would add noise.
+
+    Best-effort: an extraction error, timeout or unusable payload returns None
+    (static context only); the run never breaks and no warning is required.
+    """
+    bodies = []
+    for (kind, _payload), (ok, _chapter, payload, _warning) in zip(wave, wave_results):
+        # Elements deliberately excluded (see docstring); only successful sections.
+        if kind != "section" or ok is not True or not isinstance(payload, str):
+            continue
+        cleaned = payload.strip()
+        if cleaned:
+            bodies.append(cleaned[:_GLOSSARY_BODY_CHAR_LIMIT])
+    if not bodies:
+        return None
+    joined = "\n---\n".join(bodies)[:_GLOSSARY_TOTAL_CHAR_LIMIT]
+    try:
+        raw = call_executor_model(
+            [{"role": "user", "content": _glossary_prompt(joined)}],
+            response_format={"type": "json_object"},
+        )
+        data = json.loads(raw)
+    except Exception:
+        # Timeout, outage, non-JSON payload: static context only (S2 best-effort).
+        return None
+    if not isinstance(data, dict):
+        return None
+    return _glossary_text_from_payload(data)
+
+
+def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_at=None, glossary=None):
     """Draft one section, sanitize it, then proofread it. Both stages degrade honestly.
 
     When EXECUTOR_PROOFREAD_ENABLED is false the correction pass is skipped entirely and the
@@ -310,16 +536,34 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_a
     (``deadline_at``) and the remaining time cannot justify a second full LLM call, the
     proofread is skipped (draft only) with an honest warning; the run never breaks.
 
-    Returns (ok, chapter, payload, warning): ``warning`` is None except when the
-    proofread was skipped for budget (S1) or failed with a non-transient error and the
-    draft was kept (T1/S1).
+    S1 (odd/tasks/executor-quality-wave-3.md): budget tiers are checked per section at
+    proofread time (the budget can shrink mid-run). With remaining time at or above
+    EXECUTOR_PROOFREAD_RICH_MIN_REMAINING_SECONDS, ONE extra style-polish pass runs over
+    the already-proofread body (same R-NN signature protection, best-effort: a failed
+    pass keeps the previous body + warning). No deadline = middle tier (plain
+    proofread, wave-2 behavior).
+
+    S2 (odd/tasks/executor-quality-wave-3.md): ``glossary`` is the best-effort
+    between-wave glossary extracted from previous waves' completed sections; it is
+    injected into the draft prompt alongside the static S4 context (None = static only).
+
+    S3 (odd/tasks/executor-quality-wave-3.md): when EXECUTOR_SECTION_STRUCTURED_OUTPUT
+    is on, the draft requests a JSON object and validates {"body": "..."}; the
+    validated body flows through this same sanitize/proofread path unchanged.
+
+    Returns (ok, chapter, payload, warnings): ``warnings`` is the list of this section's
+    warnings — proofread skipped for budget (wave-2 S1), proofread failure that kept the
+    draft (T1/S1), or style-polish failure that kept the proofread body (wave-3 S1).
     """
-    ok, chapter, payload = _draft_with_retry(spec, chapter_title, settings, element)
+    ok, chapter, payload = _draft_with_retry(
+        spec, chapter_title, settings, element,
+        structured=_structured_output_enabled(settings), glossary=glossary,
+    )
     if not ok:
-        return (False, chapter, payload, None)
+        return (False, chapter, payload, [])
     cleaned = _sanitize_body(payload)
     if not settings.EXECUTOR_PROOFREAD_ENABLED:
-        return (True, chapter, cleaned, None)
+        return (True, chapter, cleaned, [])
     if deadline_at is not None:
         remaining = (deadline_at - datetime.now(timezone.utc)).total_seconds()
         if remaining < _proofread_min_remaining_seconds(settings):
@@ -327,9 +571,17 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_a
                 f"el budget de tiempo restante (~{max(0, int(remaining))}s) no alcanza "
                 f"para el proofread de la seccion '{chapter_title}'; se conservo el borrador"
             )
-            return (True, chapter, cleaned, warning)
+            return (True, chapter, cleaned, [warning])
     body, warning = _proofread_body(chapter_title, cleaned, settings)
-    return (True, chapter, body, warning)
+    warnings = [warning] if warning else []
+    if deadline_at is not None:
+        # S1 (wave-3): rich tier, re-checked here per section at proofread time.
+        remaining = (deadline_at - datetime.now(timezone.utc)).total_seconds()
+        if remaining >= _proofread_rich_min_remaining_seconds(settings):
+            body, polish_warning = _polish_body(chapter_title, body, settings)
+            if polish_warning:
+                warnings.append(polish_warning)
+    return (True, chapter, body, warnings)
 
 
 def _element_block_title(element):
@@ -369,6 +621,13 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
     an honest warning (S1). Draft prompts carry the outline + spec context (S4), drafts
     below the configured minimum are section errors (S3), the body sanitizer covers
     Cyrillic/Greek (S2), and the retry loop is the shared backoff helper (S5).
+
+    S1-S3 (odd/tasks/executor-quality-wave-3.md, T1): proofread budget tiers (rich tier
+    adds one best-effort style-polish pass when the deadline margin allows it), sections
+    run in waves of EXECUTOR_GLOSSARY_WAVE_SIZE with a best-effort running glossary
+    injected between waves, and structured {"body": ...} draft output (toggle
+    EXECUTOR_SECTION_STRUCTURED_OUTPUT). All three degrade honestly and never break the
+    run; lifecycle_check/_SKIPPED semantics are preserved per item inside every wave.
     """
     report_node_progress(config, "content_generator")
     lifecycle_check = None
@@ -390,45 +649,65 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
 
     max_workers = max(1, settings.EXECUTOR_CONTENT_CONCURRENCY)
 
-    # Outline sections first, then the planned format elements as blocks; executor.map
-    # preserves order, and draft + proofreading run concurrently per job.
+    # Outline sections first, then the planned format elements as blocks; order is
+    # preserved and draft + proofreading run concurrently within a wave.
+    # S2 (odd/tasks/executor-quality-wave-3.md): jobs run in waves of
+    # EXECUTOR_GLOSSARY_WAVE_SIZE — within a wave the pool runs as before (no wall-time
+    # loss at concurrency 2); between waves ONE best-effort LLM call extracts key facts
+    # from the completed sections' bodies and injects them into the next wave's draft
+    # prompts (alongside the static S4 context). A single-wave outline extracts nothing.
     jobs = [("section", title) for title in outline] + [("element", element) for element in format_elements]
+    wave_size = max(1, _glossary_wave_size(settings))
+    waves = [jobs[i:i + wave_size] for i in range(0, len(jobs), wave_size)]
+
+    # The glossary the next wave's drafts see; refreshed between waves (None = static only).
+    glossary_box = {"text": None}
 
     def _run_job(job):
         kind, payload = job
         title = payload if kind == "section" else _element_block_title(payload)
         # Section boundary (T2/S2): a lifecycle stop means this section is never started.
+        # Checked before EACH item of every wave, so a wave never resurrects stopped items.
         if lifecycle_check is not None and lifecycle_check():
-            return (_SKIPPED, title, None, None)
+            return (_SKIPPED, title, None, [])
         try:
             if kind == "section":
-                return _draft_and_proofread(spec, payload, settings, deadline_at=deadline_at)
+                return _draft_and_proofread(
+                    spec, payload, settings, deadline_at=deadline_at,
+                    glossary=glossary_box["text"],
+                )
             return _draft_and_proofread(
                 spec, _element_block_title(payload), settings, element=payload,
-                deadline_at=deadline_at,
+                deadline_at=deadline_at, glossary=glossary_box["text"],
             )
         except Exception as exc:
             # Last-resort guard (T1/S1): nothing may escape executor.map; the job is
             # recorded as this section's/element's error instead of killing the graph.
-            return (False, title, _error_detail(exc), None)
+            return (False, title, _error_detail(exc), [])
 
     results = []
-    if jobs:
+    for wave_index, wave in enumerate(waves):
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            results = list(executor.map(_run_job, jobs))
+            wave_results = list(executor.map(_run_job, wave))
+        results.extend(wave_results)
+        # S2: between waves, extract the running glossary from this wave's completed
+        # sections (best-effort; None keeps the next wave on the static context). No
+        # extraction after the last wave.
+        if wave_index < len(waves) - 1:
+            glossary_box["text"] = _extract_wave_glossary(wave, wave_results)
 
     sections = []
     errors = []
     # 'warnings' has no state reducer: return the pre-existing warnings (brief
-    # inheritance) plus this node's new proofread warnings, never overwrite them.
+    # inheritance) plus this node's new proofread/polish warnings, never overwrite them.
     warnings = list(state.get("warnings") or [])
-    for (kind, _payload), (ok, chapter, payload, warning) in zip(jobs, results):
+    for (kind, _payload), (ok, chapter, payload, section_warnings) in zip(jobs, results):
         if ok == _SKIPPED:
             # T2/S2: lifecycle stopped before this section started; not a section error.
             continue
         if ok:
             sections.append({"title": chapter, "body": _sanitize_body(payload)})
-            if warning:
+            for warning in section_warnings or []:
                 warnings.append(warning)
         else:
             what = "la seccion" if kind == "section" else "el bloque de formato"

@@ -1,7 +1,10 @@
+import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+
+import pytest
 
 from app.core.exceptions import ServiceUnavailableError
 from app.nodes.executor import content_generator as cg
@@ -14,6 +17,12 @@ def _resilience_settings(**overrides):
     threshold and the draft sanity minimum. The minimum is set to 1 so the historical
     short fake content in these tests keeps passing (PRESERVE); the S3 tests override
     it explicitly to exercise the check.
+
+    Wave-3 (odd/tasks/executor-quality-wave-3.md) fields: the rich proofread tier
+    threshold, the glossary wave size and the structured-output flag. The flag is
+    pinned OFF here: the historical fakes return plain strings, so these tests pin
+    the plain-text draft path (PRESERVE); the wave-3 S3 tests opt in explicitly
+    with honest JSON-returning doubles.
     """
     base = dict(
         EXECUTOR_CONTENT_CONCURRENCY=2,
@@ -22,6 +31,9 @@ def _resilience_settings(**overrides):
         EXECUTOR_PROOFREAD_ENABLED=True,
         EXECUTOR_PROOFREAD_MIN_REMAINING_SECONDS=120.0,
         EXECUTOR_CONTENT_MIN_SECTION_CHARS=1,
+        EXECUTOR_PROOFREAD_RICH_MIN_REMAINING_SECONDS=600.0,
+        EXECUTOR_GLOSSARY_WAVE_SIZE=4,
+        EXECUTOR_SECTION_STRUCTURED_OUTPUT=False,
     )
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -168,18 +180,24 @@ def test_content_generator_drafts_sections_concurrently(monkeypatch):
     Wave-2 (S3): el fake devuelve contenido realista (>= EXECUTOR_CONTENT_MIN_SECTION_CHARS,
     default 200) porque los drafts cortos ahora son error de seccion; el resto del test
     (paralelismo + orden) conserva su intencion original.
+
+    Wave-3 (S3): este test corre contra el Settings REAL (structured output activado por
+    default), asi que el fake distingue: el draft devuelve el payload JSON {"body": ...}
+    y la pasada de proofreading texto plano. El paralelismo y el orden conservan su
+    intencion original.
     """
     lock = threading.Lock()
     inflight = {"current": 0, "max": 0}
 
     def fake_call(messages, response_format=None):
+        prompt = messages[0]["content"]
         with lock:
             inflight["current"] += 1
             inflight["max"] = max(inflight["max"], inflight["current"])
         time.sleep(0.05)
         with lock:
             inflight["current"] -= 1
-        return (
+        body = (
             "La base se prepara cociendo la cebolla con aceite a fuego medio hasta que "
             "transparente, agregando el ajo picado y cocinando un minuto mas. Se incorpora "
             "el tomate rallado y se cocina hasta que espese, salpimentando al gusto. "
@@ -187,6 +205,9 @@ def test_content_generator_drafts_sections_concurrently(monkeypatch):
             "final del plato, revisando la consistencia y ajustando la sal si es necesario "
             "antes de servir."
         )
+        if prompt.startswith("Redacta"):
+            return json.dumps({"body": body})
+        return body
 
     monkeypatch.setattr(cg, "call_executor_model", fake_call)
 
@@ -649,7 +670,10 @@ def test_generous_budget_keeps_the_proofread_pass(monkeypatch):
 
     monkeypatch.setattr(cg, "call_executor_model", call)
 
-    deadline = datetime.now(timezone.utc) + timedelta(seconds=600)
+    # 300s remaining: over the 120s skip threshold (proofread runs) and under the
+    # 600s rich threshold (no extra polish pass) — a deterministic middle tier. An
+    # exact-600s deadline would make the tier depend on clock granularity.
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=300)
     result = cg.content_generator(
         {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}},
         config={"configurable": {"deadline_at": deadline}},
@@ -881,3 +905,614 @@ def test_draft_prompt_includes_spec_context_and_element_blocks_see_the_outline(m
     for prompt in element_prompts:
         assert "Introduccion" in prompt
         assert "Recetas" in prompt
+
+
+# --- Wave 3 (odd/tasks/executor-quality-wave-3.md, T1): S1-S3 content-quality bundle ---
+
+# --- S1: adaptive proofread tiers (rich polish pass when the budget allows it) ---
+
+def test_rich_budget_runs_an_extra_style_polish_pass(monkeypatch):
+    """S1 (wave-3): with remaining budget >= the rich threshold, after the proofread
+    returns a body ONE extra style-polish pass runs over it (flow/consistency/clarity,
+    recipe ids/structure/facts intact); the polished body is the section body."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        prompt = prompts[-1]
+        if prompt.startswith("Redacta"):
+            return "texto del borrador"
+        if prompt.startswith("Corregi"):
+            return "texto corregido"
+        return "texto pulido y fluido"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=3600)
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}},
+        config={"configurable": {"deadline_at": deadline}},
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto pulido y fluido"}]
+    assert result["errors"] == []
+    # borrado + proofread + pulido de estilo: tres pasadas con budget rico
+    assert len(prompts) == 3
+    assert prompts[2].startswith("Pule el estilo")
+    assert not any("budget" in w for w in result["warnings"])
+
+
+def test_rich_polish_failure_keeps_the_proofread_body_and_warns(monkeypatch):
+    """S1 (wave-3) best-effort: a failed polish pass keeps the previous (proofread)
+    body and merges a warning, like the existing proofread warnings; the run never
+    breaks and no content is fabricated."""
+    monkeypatch.setattr(
+        cg, "get_settings", lambda: _resilience_settings(EXECUTOR_CONTENT_MAX_ATTEMPTS=1)
+    )
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta"):
+            return "texto del borrador"
+        if prompt.startswith("Corregi"):
+            return "texto corregido"
+        raise ValueError("boom del pulido")
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=3600)
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}},
+        config={"configurable": {"deadline_at": deadline}},
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto corregido"}]
+    assert result["errors"] == []
+    assert any("pulido" in w and "Semana 1" in w for w in result["warnings"])
+
+
+def test_rich_polish_rejected_when_it_perturbs_recipe_ids(monkeypatch):
+    """S1 (wave-3): the polish pass carries the SAME R-NN signature protection as
+    proofread: a pass that perturbs recipe ids is rejected and the previous body
+    is kept."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta"):
+            return "La receta R-01 queda lista"
+        if prompt.startswith("Corregi"):
+            return "La receta R-01 queda lista"
+        return "La receta R-99 queda lista"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=3600)
+    result = cg.content_generator(
+        {"spec": {"outline": ["Recetas"], "title": "t", "audience": "a"}},
+        config={"configurable": {"deadline_at": deadline}},
+    )
+
+    assert result["sections"][0]["body"] == "La receta R-01 queda lista"
+    assert "R-99" not in result["sections"][0]["body"]
+
+
+def test_middle_tier_without_deadline_runs_plain_proofread_only(monkeypatch):
+    """S1 (wave-3) PRESERVE/middle tier: absent deadline signal -> plain proofread
+    only (draft + proofread, two calls); no polish pass ever runs."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        prompt = prompts[-1]
+        return "texto del borrador" if prompt.startswith("Redacta") else "texto corregido"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto corregido"}]
+    assert len(prompts) == 2
+    assert not any(p.startswith("Pule") for p in prompts)
+
+
+def test_budget_between_thresholds_runs_plain_proofread_only(monkeypatch):
+    """S1 (wave-3): remaining budget above the low skip threshold but below the rich
+    threshold stays in the middle tier: proofread runs, no polish pass."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        prompt = prompts[-1]
+        return "texto del borrador" if prompt.startswith("Redacta") else "texto corregido"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    # 300s remaining: >= 120 (no skip), < 600 (no rich pass).
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=300)
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}},
+        config={"configurable": {"deadline_at": deadline}},
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto corregido"}]
+    assert len(prompts) == 2
+    assert not any("budget" in w for w in result["warnings"])
+
+
+def test_rich_polish_is_skipped_when_proofread_is_disabled(monkeypatch):
+    """S1 (wave-3) boundary: the rich polish pass runs AFTER the existing proofread
+    returns a body; with EXECUTOR_PROOFREAD_ENABLED=false there is no proofread
+    pass, so no polish pass either (A/B switch keeps halving the calls)."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(EXECUTOR_PROOFREAD_ENABLED=False),
+    )
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompts.append(messages[0]["content"])
+        return "texto del borrador"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=3600)
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}},
+        config={"configurable": {"deadline_at": deadline}},
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto del borrador"}]
+    assert len(prompts) == 1
+    assert prompts[0].startswith("Redacta")
+
+
+# --- S2: running glossary between section waves ---
+
+def test_sections_run_in_waves_and_glossary_feeds_the_next_wave(monkeypatch):
+    """S2 (wave-3): sections run in waves of EXECUTOR_GLOSSARY_WAVE_SIZE; within a
+    wave they draft in parallel as before; between waves ONE extra LLM call
+    (response_format json_object) extracts key facts from the completed sections'
+    bodies, and the glossary is injected into the NEXT wave's draft prompts
+    alongside the static S4 context. Wave 1 sees only the static context."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_GLOSSARY_WAVE_SIZE=2, EXECUTOR_PROOFREAD_ENABLED=False
+        ),
+    )
+    prompts = []
+    formats = []
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        prompts.append(prompt)
+        formats.append(response_format)
+        if prompt.startswith("De las siguientes"):
+            return (
+                '{"ingredientes": ["harina 500 g"], "nombres_propios": ["Chivito"], '
+                '"promesas": ["20 recetas"]}'
+            )
+        return "texto de la seccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    outline = ["S1", "S2", "S3", "S4"]
+    result = cg.content_generator(
+        {"spec": {"outline": outline, "title": "t", "audience": "a"}}
+    )
+
+    assert [s["title"] for s in result["sections"]] == outline
+    assert result["errors"] == []
+    # 4 drafts + 1 extraction between the two waves, in that order.
+    assert len(prompts) == 5
+    assert prompts[2].startswith("De las siguientes")
+    assert formats[2] == {"type": "json_object"}
+    # Wave 2 drafts carry the extracted facts; wave 1 drafts do not.
+    for prompt in prompts[3:]:
+        assert "harina 500 g" in prompt
+        assert "Chivito" in prompt
+        assert "20 recetas" in prompt
+    for prompt in prompts[:2]:
+        assert "harina" not in prompt
+        assert "De las siguientes" not in prompt
+
+
+def test_glossary_extraction_failure_falls_back_to_static_context(monkeypatch):
+    """S2 (wave-3) best-effort: an extraction that raises (timeout/outage) never
+    breaks the run: the next wave drafts with the static context only, no warning
+    required, no section lost."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_GLOSSARY_WAVE_SIZE=2, EXECUTOR_PROOFREAD_ENABLED=False
+        ),
+    )
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        prompts.append(prompt)
+        if prompt.startswith("De las siguientes"):
+            raise ServiceUnavailableError("El servicio de IA tardó demasiado en responder.")
+        return "texto de la seccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    outline = ["S1", "S2", "S3", "S4"]
+    result = cg.content_generator(
+        {"spec": {"outline": outline, "title": "t", "audience": "a"}}
+    )
+
+    assert [s["title"] for s in result["sections"]] == outline
+    assert result["errors"] == []
+    # The next wave still drafted; no glossary facts leaked into its prompts.
+    assert len(prompts) == 5
+    assert prompts[2].startswith("De las siguientes")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "no-es-json",
+        '["lista", "no-dict"]',
+        '{"otro": "clave desconocida"}',
+        '{"ingredientes": [], "nombres_propios": [], "promesas": []}',
+    ],
+)
+def test_unusable_glossary_payload_falls_back_to_static_context(monkeypatch, payload):
+    """S2 (wave-3): an unusable extraction payload (non-JSON, non-dict, no known
+    keys, empty facts) degrades to the static wave-2 S4 context; the run completes
+    and the next wave still drafts."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_GLOSSARY_WAVE_SIZE=2, EXECUTOR_PROOFREAD_ENABLED=False
+        ),
+    )
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        prompts.append(prompt)
+        if prompt.startswith("De las siguientes"):
+            return payload
+        return "texto de la seccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["S1", "S2", "S3", "S4"], "title": "t", "audience": "a"}}
+    )
+
+    assert [s["title"] for s in result["sections"]] == ["S1", "S2", "S3", "S4"]
+    assert result["errors"] == []
+    assert len(prompts) == 5
+
+
+def test_single_wave_outline_performs_no_extraction(monkeypatch):
+    """S2 (wave-3): an outline that fits in one wave (or exactly fills it) performs
+    no glossary extraction at all."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_GLOSSARY_WAVE_SIZE=4, EXECUTOR_PROOFREAD_ENABLED=False
+        ),
+    )
+
+    for outline in (["S1", "S2", "S3"], ["S1", "S2", "S3", "S4"]):
+        prompts = []
+
+        def call(messages, response_format=None):
+            prompts.append(messages[0]["content"])
+            return "texto de la seccion"
+
+        monkeypatch.setattr(cg, "call_executor_model", call)
+
+        result = cg.content_generator(
+            {"spec": {"outline": outline, "title": "t", "audience": "a"}}
+        )
+
+        assert [s["title"] for s in result["sections"]] == outline
+        assert len(prompts) == len(outline)
+        assert not any(p.startswith("De las siguientes") for p in prompts)
+
+
+def test_wave_chunking_extracts_between_every_wave(monkeypatch):
+    """S2 (wave-3) chunking: 5 sections with wave size 2 -> 3 waves (2+2+1) and
+    exactly TWO between-wave extractions; every section still lands, in order."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_GLOSSARY_WAVE_SIZE=2, EXECUTOR_PROOFREAD_ENABLED=False
+        ),
+    )
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        prompts.append(prompt)
+        if prompt.startswith("De las siguientes"):
+            return '{"ingredientes": ["azucar 100 g"], "nombres_propios": [], "promesas": []}'
+        return "texto de la seccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    outline = ["S1", "S2", "S3", "S4", "S5"]
+    result = cg.content_generator(
+        {"spec": {"outline": outline, "title": "t", "audience": "a"}}
+    )
+
+    assert [s["title"] for s in result["sections"]] == outline
+    assert result["errors"] == []
+    extraction_prompts = [p for p in prompts if p.startswith("De las siguientes")]
+    assert len(extraction_prompts) == 2
+
+
+def test_lifecycle_stop_inside_a_wave_does_not_resurrect_items(monkeypatch):
+    """S2 (wave-3) PRESERVE T2/S2: the lifecycle check still runs before EACH item
+    of every wave; a stop inside a wave skips the remaining items of that wave and
+    of later waves (no LLM call, no section, no error)."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_GLOSSARY_WAVE_SIZE=2, EXECUTOR_PROOFREAD_ENABLED=False
+        ),
+    )
+    checks = {"count": 0}
+
+    def fake_call(messages, response_format=None):
+        return "texto de la seccion"
+
+    def lifecycle_check():
+        checks["count"] += 1
+        return "cancelled" if checks["count"] > 1 else None
+
+    monkeypatch.setattr(cg, "call_executor_model", fake_call)
+
+    result = cg.content_generator(
+        {
+            "spec": {
+                "outline": ["S1", "S2", "S3", "S4"],
+                "title": "t",
+                "audience": "a",
+            }
+        },
+        config={"configurable": {"lifecycle_check": lifecycle_check}},
+    )
+
+    # Only the first section's boundary proceeded before the stop; the rest of
+    # wave 1 and all of wave 2 were never started.
+    assert [s["title"] for s in result["sections"]] == ["S1"]
+    assert result["errors"] == []
+
+
+def test_format_elements_join_the_wave_sequence(monkeypatch):
+    """S2 (wave-3): planned format elements participate in the same wave sequence
+    (outline first, then elements); with wave size 2 and 2 sections + 1 element the
+    element is drafted in wave 2, after the between-wave extraction, and renders
+    as a content block after the sections (order preserved)."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_GLOSSARY_WAVE_SIZE=2, EXECUTOR_PROOFREAD_ENABLED=False
+        ),
+    )
+    prompts = []
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        prompts.append(prompt)
+        if prompt.startswith("De las siguientes"):
+            return '{"ingredientes": [], "nombres_propios": [], "promesas": []}'
+        return "contenido del bloque" if "checklists" in prompt else "texto de la seccion"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator({
+        "spec": {
+            "outline": ["Introduccion", "Recetas"],
+            "title": "Curso de guitarra",
+            "audience": "principiantes",
+            "format_elements": [{"type": "checklists", "topic": "organizacion"}],
+        }
+    })
+
+    assert [s["title"] for s in result["sections"]] == [
+        "Introduccion",
+        "Recetas",
+        "checklists: organizacion",
+    ]
+    assert result["errors"] == []
+    # The element drafts after the extraction (wave 2) and sees the static context.
+    element_prompts = [p for p in prompts if p.startswith("Redacta") and "checklists" in p]
+    assert element_prompts
+    assert prompts.index(element_prompts[0]) > prompts.index(
+        next(p for p in prompts if p.startswith("De las siguientes"))
+    )
+
+
+# --- S3: structured output per section ({"body": "..."} via json_object) ---
+
+def test_structured_draft_requests_json_and_parses_the_body(monkeypatch):
+    """S3 (wave-3): with the flag on, the draft call requests response_format
+    json_object and the model must return {"body": "..."}; the validated body
+    flows through the existing sanitize/proofread path unchanged."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(EXECUTOR_SECTION_STRUCTURED_OUTPUT=True),
+    )
+    calls = []
+
+    def call(messages, response_format=None):
+        calls.append((messages[0]["content"], response_format))
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta"):
+            return json.dumps({"body": "cuerpo estructurado de la seccion"})
+        return "cuerpo pulido"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "cuerpo pulido"}]
+    assert result["errors"] == []
+    # El draft pide json_object; el proofread (texto plano) no.
+    assert calls[0][1] == {"type": "json_object"}
+    assert calls[1][1] is None
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "no-es-json",          # payload ilegible como JSON
+        '["lista", "no-dict"]',  # JSON valido pero no es un objeto
+        '{"body": 42}',          # body no-string
+        '{"body": ""}',          # body vacio
+        '{"body": "   "}',       # body solo blancos
+        '{}',                    # sin campo body
+    ],
+)
+def test_structured_malformed_payload_is_retried_as_transient(monkeypatch, malformed):
+    """S3 (wave-3): a malformed structured payload is treated as transient and
+    retried (same backoff policy as ServiceUnavailableError); while it keeps being
+    malformed the attempts are consumed."""
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings(
+        EXECUTOR_SECTION_STRUCTURED_OUTPUT=True
+    ))
+    calls = {"count": 0}
+
+    def call(messages, response_format=None):
+        calls["count"] += 1
+        return malformed
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == []
+    assert len(result["errors"]) == 1
+    assert "Semana 1" in result["errors"][0]
+    # Con retry: el payload malformed se reintenta hasta agotar los intentos.
+    assert calls["count"] == 3
+
+
+def test_structured_malformed_then_valid_payload_recovers(monkeypatch):
+    """S3 (wave-3): a malformed payload followed by a valid one recovers: the
+    section succeeds with the validated body (retry works like other transients)."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(EXECUTOR_SECTION_STRUCTURED_OUTPUT=True),
+    )
+    calls = {"count": 0}
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta"):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return "no-es-json"
+            return json.dumps({"body": "cuerpo recuperado de la seccion"})
+        return "cuerpo pulido"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "cuerpo pulido"}]
+    assert result["errors"] == []
+    assert calls["count"] == 2
+
+
+def test_structured_exhaustion_reports_section_error_with_detail(monkeypatch):
+    """S3 (wave-3): when every attempt returns a malformed payload, the section
+    fails with its detail (same reporting shape as the wave-2 _InsufficientContent
+    error: 'no se pudo redactar la seccion <titulo>: <detalle>'), never silently."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_SECTION_STRUCTURED_OUTPUT=True, EXECUTOR_CONTENT_MAX_ATTEMPTS=2
+        ),
+    )
+
+    def call(messages, response_format=None):
+        return '{"body": ""}'
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == []
+    assert len(result["errors"]) == 1
+    assert result["errors"][0].startswith("no se pudo redactar la seccion 'Semana 1'")
+    assert "body" in result["errors"][0]
+
+
+def test_structured_body_below_minimum_still_fails_the_sanity_check(monkeypatch):
+    """S3 (wave-3) interop with wave-2 S3: the VALIDATED body still goes through
+    the min-chars sanity check; a short valid body is a section error with its
+    detail (contenido insuficiente), not a silent success."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_SECTION_STRUCTURED_OUTPUT=True,
+            EXECUTOR_CONTENT_MIN_SECTION_CHARS=50,
+            EXECUTOR_CONTENT_MAX_ATTEMPTS=1,
+        ),
+    )
+
+    def call(messages, response_format=None):
+        return json.dumps({"body": "corto"})
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == []
+    assert len(result["errors"]) == 1
+    assert "contenido insuficiente" in result["errors"][0]
+    assert "minimo 50" in result["errors"][0]
+
+
+def test_structured_flag_off_pins_the_plain_text_path(monkeypatch):
+    """S3 (wave-3) PRESERVE: with the flag off the draft keeps today's plain-text
+    path — no response_format is requested and the plain string IS the body."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(EXECUTOR_SECTION_STRUCTURED_OUTPUT=False),
+    )
+    calls = []
+
+    def call(messages, response_format=None):
+        calls.append((messages[0]["content"], response_format))
+        prompt = messages[0]["content"]
+        return "texto del borrador" if prompt.startswith("Redacta") else "texto corregido"
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1"], "title": "t", "audience": "a"}}
+    )
+
+    assert result["sections"] == [{"title": "Semana 1", "body": "texto corregido"}]
+    assert result["errors"] == []
+    # Ninguna llamada pide response_format en la ruta plana.
+    assert all(fmt is None for _prompt, fmt in calls)
+
+
+

@@ -18,6 +18,7 @@ Uses an in-memory fake store mirroring ExecutorExecutionStore's worker surface
 -> DEADLINE_EXCEEDED mapping).
 """
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -61,6 +62,29 @@ BRIEF = {
     },
     "warnings": [],
 }
+
+# Wave-3 (odd/tasks/executor-quality-wave-3.md, S3): the real Settings enable structured
+# drafts ({"body": ...} via response_format json_object), so the content_generator fake
+# must return a JSON payload for draft prompts; the proofread pass stays plain text.
+# Discriminating by prompt prefix keeps every assertion's intent intact (progress order,
+# lifecycle stop counts, finalize states).
+WORKER_CONTENT_BODY = (
+    "La base se prepara cociendo la cebolla con aceite a fuego medio hasta que "
+    "transparente, agregando el ajo picado y cocinando un minuto mas. Se incorpora "
+    "el tomate rallado y se cocina hasta que espese, salpimentando al gusto. "
+    "Finalmente se mezcla con los demas ingredientes y se reserva hasta el armado "
+    "final del plato, revisando la consistencia y ajustando la sal si es necesario "
+    "antes de servir."
+)
+
+
+def _structured_aware_fake(body):
+    def fake(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta"):
+            return json.dumps({"body": body})
+        return body
+    return fake
 
 
 class FakeWorkerStore:
@@ -191,7 +215,7 @@ def test_worker_finalizes_cancelled_without_running_when_cancelled_at_claim():
     assert store.finalize_calls[0]["error_code"] is None
 
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=("La base se prepara cociendo la cebolla con aceite a fuego medio hasta que transparente, agregando el ajo picado y cocinando un minuto mas. Se incorpora el tomate rallado y se cocina hasta que espese, salpimentando al gusto. Finalmente se mezcla con los demas ingredientes y se reserva hasta el armado final del plato, revisando la consistencia y ajustando la sal si es necesario antes de servir."))
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(WORKER_CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_worker_persists_progress_across_graph_nodes(_planner, _generator):
     """S3 (odd/tasks/executor-high-impact.md): the worker injects a progress_reporter
@@ -210,7 +234,7 @@ def test_worker_persists_progress_across_graph_nodes(_planner, _generator):
     assert all(call["fencing_token"] == "fence-token" for call in store.progress_calls)
 
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=("La base se prepara cociendo la cebolla con aceite a fuego medio hasta que transparente, agregando el ajo picado y cocinando un minuto mas. Se incorpora el tomate rallado y se cocina hasta que espese, salpimentando al gusto. Finalmente se mezcla con los demas ingredientes y se reserva hasta el armado final del plato, revisando la consistencia y ajustando la sal si es necesario antes de servir."))
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(WORKER_CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_worker_progress_failure_does_not_break_execution(_planner, _generator):
     """S3 best-effort contract: a progress write that raises must never break the run."""
@@ -230,7 +254,7 @@ def test_worker_progress_failure_does_not_break_execution(_planner, _generator):
     assert store.finalize_calls[0]["state"] == "succeeded"
 
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=("La base se prepara cociendo la cebolla con aceite a fuego medio hasta que transparente, agregando el ajo picado y cocinando un minuto mas. Se incorpora el tomate rallado y se cocina hasta que espese, salpimentando al gusto. Finalmente se mezcla con los demas ingredientes y se reserva hasta el armado final del plato, revisando la consistencia y ajustando la sal si es necesario antes de servir."))
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(WORKER_CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_worker_finalizes_cancelled_when_cancellation_mid_loop(_planner, _generator, monkeypatch):
     """S2(b): cancellation_requested observed at a section boundary inside the content
@@ -245,6 +269,10 @@ def test_worker_finalizes_cancelled_when_cancellation_mid_loop(_planner, _genera
             EXECUTOR_CONTENT_MAX_ATTEMPTS=3,
             EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS=0.0,
             EXECUTOR_PROOFREAD_ENABLED=False,
+            # Wave-3 S3: the fake returns a plain string, so this lifecycle test pins
+            # the plain-text draft path (intent is the lifecycle stop, not the output
+            # format).
+            EXECUTOR_SECTION_STRUCTURED_OUTPUT=False,
         ),
     )
 
@@ -274,7 +302,7 @@ def test_worker_finalizes_cancelled_when_cancellation_mid_loop(_planner, _genera
     assert store.row["state"] == "cancelled"
 
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=("La base se prepara cociendo la cebolla con aceite a fuego medio hasta que transparente, agregando el ajo picado y cocinando un minuto mas. Se incorpora el tomate rallado y se cocina hasta que espese, salpimentando al gusto. Finalmente se mezcla con los demas ingredientes y se reserva hasta el armado final del plato, revisando la consistencia y ajustando la sal si es necesario antes de servir."))
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(WORKER_CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_worker_finalizes_deadline_exceeded_when_deadline_passed_mid_loop(_planner, _generator, monkeypatch):
     """S2(c): deadline_at passed observed at a section boundary stops NEW sections; the
@@ -288,6 +316,10 @@ def test_worker_finalizes_deadline_exceeded_when_deadline_passed_mid_loop(_plann
             EXECUTOR_CONTENT_MAX_ATTEMPTS=3,
             EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS=0.0,
             EXECUTOR_PROOFREAD_ENABLED=False,
+            # Wave-3 S3: the fake returns a plain string, so this lifecycle test pins
+            # the plain-text draft path (intent is the lifecycle stop, not the output
+            # format).
+            EXECUTOR_SECTION_STRUCTURED_OUTPUT=False,
         ),
     )
 

@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 from app.core.exceptions import ServiceUnavailableError
@@ -55,8 +56,28 @@ CONTENT_BODY = (
     "antes de servir."
 )
 
+ANEXO_BODY = (
+    "Anexo con R-28 y R-01: las recetas fuera del conteo prometido se listan aqui "
+    "como referencia adicional para el comprador, junto con su costo estimado y el "
+    "precio de venta sugerido de cada una, de modo que pueda ampliar el recetario "
+    "por su cuenta si lo desea."
+)
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=CONTENT_BODY)
+# Wave-3 (odd/tasks/executor-quality-wave-3.md, S3): the real Settings enable structured
+# drafts ({"body": ...} via response_format json_object), so the draft call must return a
+# JSON payload; the proofread pass stays plain text. Discriminating by prompt prefix
+# keeps every assertion's intent intact (body equality, section counts, warnings,
+# progress order, R-NN flagging).
+def _structured_aware_fake(body):
+    def fake(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta"):
+            return json.dumps({"body": body})
+        return body
+    return fake
+
+
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_executor_graph_nodes_report_progress_via_config(_planner, _generator):
     """S3 (odd/tasks/executor-high-impact.md): each node records itself as current_node
@@ -76,7 +97,7 @@ def test_executor_graph_nodes_report_progress_via_config(_planner, _generator):
     ]
 
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=CONTENT_BODY)
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_executor_graph_progress_failure_does_not_break_execution(_planner, _generator):
     """S3 best-effort contract: a failing progress write (e.g. fencing mismatch surfacing
@@ -95,7 +116,7 @@ def test_executor_graph_progress_failure_does_not_break_execution(_planner, _gen
     assert len(result["product"]["content"]) == 3
 
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=CONTENT_BODY)
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_executor_graph_happy_path(_planner, _generator):
     graph = build_executor_graph()
@@ -110,7 +131,7 @@ def test_executor_graph_happy_path(_planner, _generator):
     assert product["content"][0]["body"] == CONTENT_BODY
 
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=CONTENT_BODY)
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_executor_graph_artifact_carries_media_and_bonus_plan(_planner, _generator):
     """S1/T1: media_plan y bonus_plan sobreviven intactos al artefacto ensamblado."""
@@ -136,7 +157,7 @@ def test_executor_graph_invalid_brief_fails():
     assert any("brief" in error.lower() for error in result["errors"])
 
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=CONTENT_BODY)
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
 def test_executor_graph_carries_brief_warnings_to_product(_planner, _generator):
     """Los warnings del brief deben llegar intactos al artefacto (herencia brief -> producto)."""
@@ -148,12 +169,7 @@ def test_executor_graph_carries_brief_warnings_to_product(_planner, _generator):
     assert "los puntajes de vendabilidad no miden demanda comercial real" in result["product"]["warnings"]
 
 
-@patch("app.nodes.executor.content_generator.call_executor_model", return_value=(
-    "Anexo con R-28 y R-01: las recetas fuera del conteo prometido se listan aqui "
-    "como referencia adicional para el comprador, junto con su costo estimado y el "
-    "precio de venta sugerido de cada una, de modo que pueda ampliar el recetario "
-    "por su cuenta si lo desea."
-))
+@patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(ANEXO_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Anexos"]}')
 def test_graph_flags_recipe_ids_outside_promised_count(_planner, _generator):
     """S2/T2: a 25-recipe promise with R-28 cited in content surfaces as a warning."""

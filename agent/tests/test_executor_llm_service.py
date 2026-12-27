@@ -84,3 +84,23 @@ def test_executor_http_error_raises_unavailable(mock_post, _get_settings):
     assert str(exc_info.value) == (
         "El servicio de IA respondió con un error."
     )
+
+
+@patch.object(executor_llm_service, "get_settings", return_value=_settings())
+@patch("app.services.executor_llm_service.requests.post")
+def test_response_format_is_forwarded_to_the_request(mock_post, _get_settings):
+    """S3 (odd/tasks/executor-quality-wave-3.md): the structured-output plumbing —
+    a response_format dict reaches the OpenAI-compatible request payload unchanged
+    (the channel product_planner.py already uses for json_object drafts)."""
+    mock_post.return_value.json.return_value = {
+        "choices": [{"message": {"content": '{"body": "hola"}'}}]
+    }
+
+    result = call_executor_model(
+        [{"role": "user", "content": "ping"}],
+        response_format={"type": "json_object"},
+    )
+
+    assert result == '{"body": "hola"}'
+    _args, kwargs = mock_post.call_args
+    assert kwargs["json"]["response_format"] == {"type": "json_object"}

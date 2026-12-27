@@ -41,11 +41,30 @@ class Settings(BaseSettings):
     # menor que este umbral, el generador omite el proofread de las secciones restantes
     # (conserva el borrador) y emite un warning honesto; nunca rompe la corrida.
     EXECUTOR_PROOFREAD_MIN_REMAINING_SECONDS: float = 120.0
+    # S1 (odd/tasks/executor-quality-wave-3.md): tier "rico" del presupuesto de proofread
+    # (mas presupuesto cuando hay margen). Con tiempo restante >= este umbral, tras el
+    # proofread corre UNA pasada extra de pulido de estilo sobre el body (misma proteccion
+    # de tokens R-NN, best-effort: una pasada fallida conserva el body anterior + warning).
+    # Sin deadline = tier medio (proofread simple, comportamiento ola 2).
+    EXECUTOR_PROOFREAD_RICH_MIN_REMAINING_SECONDS: float = 600.0
     # S3 (odd/tasks/executor-quality-wave-2.md): sanity-check del draft. Un draft vacio o por
     # debajo de este minimo de caracteres no cuenta como exito: se registra como error de
     # seccion con su detalle. Los errores transitorios (ServiceUnavailableError) conservan
     # el backoff existente.
     EXECUTOR_CONTENT_MIN_SECTION_CHARS: int = 200
+    # S2 (odd/tasks/executor-quality-wave-3.md): tamano de oleada para el glossary
+    # incremental entre secciones. Dentro de una oleada las secciones se redactan en
+    # paralelo como siempre; entre oleadas una llamada LLM corta extrae hechos clave
+    # (ingredientes con cantidades, nombres propios, promesas estructurales) de las
+    # secciones terminadas y se inyectan en el prompt de draft de la oleada siguiente
+    # (best-effort: falla o payload unusable -> solo contexto estatico de ola 2 S4).
+    EXECUTOR_GLOSSARY_WAVE_SIZE: int = 4
+    # S3 (odd/tasks/executor-quality-wave-3.md): salida estructurada real por seccion.
+    # El draft pide response_format json_object y el modelo debe devolver {"body": "..."};
+    # un payload malformed es transitorio (retry con el backoff existente) y agotado se
+    # registra como error de seccion con su detalle. False conserva la ruta de texto
+    # plano historica.
+    EXECUTOR_SECTION_STRUCTURED_OUTPUT: bool = True
     # Maximo de secciones del outline. Cada seccion cuesta ~85s en Strata (hasta ~250s
     # bajo carga); sin tope, un outline de 18-23 secciones no entra en el deadline de 15 min.
     EXECUTOR_MAX_OUTLINE_SECTIONS: int = 10
