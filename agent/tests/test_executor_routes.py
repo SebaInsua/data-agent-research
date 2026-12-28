@@ -179,28 +179,30 @@ def test_executor_route_rejects_past_deadline(client):
     assert response.status_code == 400
 
 
-def test_executor_route_accepts_deadline_up_to_60_minutes(client):
+def test_executor_route_accepts_deadline_up_to_90_minutes(client):
     """E2E finding (job daec5951): a full recipe book needs ~28 min of content;
     the backend's 40-min deadline was rejected at claim time by the agent-side
-    30-min cap (400 Bad Request, job never started). The cap rises to 60."""
+    30-min cap (400 Bad Request, job never started). The cap rose to 60, then
+    to 90 for the stabilization feature (S4, odd/tasks/
+    executor-quality-stabilization.md): speed no longer matters, only margin."""
     body = _valid_body()
-    body["deadline_at"] = (datetime.now(timezone.utc) + timedelta(minutes=40)).isoformat()
+    body["deadline_at"] = (datetime.now(timezone.utc) + timedelta(minutes=85)).isoformat()
     response = client.post(
         "/v1/executor-executions",
         json=body,
-        headers=_auth() | {"Idempotency-Key": "key-40min"},
+        headers=_auth() | {"Idempotency-Key": "key-85min"},
     )
     assert response.status_code == 202
 
 
-def test_executor_route_rejects_deadline_over_60_minutes(client):
-    """The 60-min cap still rejects a runaway deadline."""
+def test_executor_route_rejects_deadline_over_90_minutes(client):
+    """The 90-min cap still rejects a runaway deadline."""
     body = _valid_body()
-    body["deadline_at"] = (datetime.now(timezone.utc) + timedelta(minutes=61)).isoformat()
+    body["deadline_at"] = (datetime.now(timezone.utc) + timedelta(minutes=91)).isoformat()
     response = client.post(
         "/v1/executor-executions",
         json=body,
-        headers=_auth() | {"Idempotency-Key": "key-61min"},
+        headers=_auth() | {"Idempotency-Key": "key-91min"},
     )
     assert response.status_code == 400
     assert response.json()["detail"]["code"] == "INVALID_REQUEST"

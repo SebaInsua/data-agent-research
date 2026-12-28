@@ -28,7 +28,7 @@ MAX_REQUEST_BYTES = 64 * 1024
 # E2E finding (job daec5951): a full recipe book needs ~28 min of content; the
 # 30-min cap rejected the backend's 40-min deadline at claim time. 60 min keeps
 # the runaway guard while leaving room for local-model throughput.
-MAX_DEADLINE_MINUTES = 60
+MAX_DEADLINE_MINUTES = 90
 
 
 def _http_error(status_code: int, code: str, title: str, detail: str, instance: str, retryable: bool = False, **extra):
