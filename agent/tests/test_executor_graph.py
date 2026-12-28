@@ -47,21 +47,64 @@ CONFIG = {"configurable": {"thread_id": "t-test"}}
 # (default 200) are section errors, so the fake LLM content here must be realistic
 # (>= 200 chars). Every assertion's intent is preserved (happy-path body equality,
 # 3-section checks, R-28 flagging).
+#
+# S6 (odd/tasks/executor-quality-stabilization.md, T6): both bodies are paddpearo'd to
+# the spec's support-section minimum (1500, active by default under the REAL Settings —
+# same precedent as the wave-2 paddpearo to >= 200): the per-type density check must not
+# fire here (no retries/backoff, exact body equality and warning assertions). No recipe
+# headers in either body, sanitize-identity (single spaces, no adjacent duplicate
+# words); ANEXO_BODY keeps its R-28/R-01 mentions (inline tokens, not headers).
 CONTENT_BODY = (
     "La base se prepara cociendo la cebolla con aceite a fuego medio hasta que "
     "transparente, agregando el ajo picado y cocinando un minuto mas. Se incorpora "
     "el tomate rallado y se cocina hasta que espese, salpimentando al gusto. "
     "Finalmente se mezcla con los demas ingredientes y se reserva hasta el armado "
     "final del plato, revisando la consistencia y ajustando la sal si es necesario "
-    "antes de servir."
+    "antes de servir. El plato se completa con una guarnicion de vegetales asados "
+    "que se preparan mientras reposa la base: se cortan en cubos parejos, se "
+    "condimentan con aceite de oliva y sal, y se hornean a fuego alto hasta que "
+    "quedan dorados por fuera y tiernos por dentro. Se sirve caliente, con la "
+    "base reservada y la guarnicion distribuida de forma pareja entre los platos, "
+    "acompanada con una ensalada fresca de hojas verdes y un hilo de aceite crudo "
+    "que aporta frescor y contraste de texturas al conjunto. Para el registro "
+    "del comprador, cada paso incluye tiempos de coccion y temperaturas de horno "
+    "verificadas, de modo que el resultado sea reproducible en cualquier cocina "
+    "casera. Las cantidades porcion son para cuatro personas y pueden ajustarse "
+    "con la escala indicada en las notas de la seccion, sin alterar los tiempos "
+    "de coccion ni la metodologia de trabajo. Las evidencias de esta etapa se "
+    "documentan con fotos de cada paso clave y un cronograma sugerido de compra "
+    "y organizacion para que el comprador avance con calma sin perder el hilo de "
+    "la preparacion. El resultado final se degusta caliente y se conserva en la "
+    "nevera hasta dos dias en un recipiente cerrado."
 )
+assert len(CONTENT_BODY) >= 1500  # pin S6: fake body over the support minimum
 
 ANEXO_BODY = (
     "Anexo con R-28 y R-01: las recetas fuera del conteo prometido se listan aqui "
     "como referencia adicional para el comprador, junto con su costo estimado y el "
     "precio de venta sugerido de cada una, de modo que pueda ampliar el recetario "
-    "por su cuenta si lo desea."
+    "por su cuenta si lo desea. El plato se completa con una guarnicion de vegetales "
+    "asados que se preparan mientras reposa la base: se cortan en cubos parejos, se "
+    "condimentan con aceite de oliva y sal, y se hornean a fuego alto hasta que "
+    "quedan dorados por fuera y tiernos por dentro. Se sirve caliente, con la "
+    "base reservada y la guarnicion distribuida de forma pareja entre los platos, "
+    "acompanada con una ensalada fresca de hojas verdes y un hilo de aceite crudo "
+    "que aporta frescor y contraste de texturas al conjunto. Para el registro "
+    "del comprador, cada paso incluye tiempos de coccion y temperaturas de horno "
+    "verificadas, de modo que el resultado sea reproducible en cualquier cocina "
+    "casera. Las cantidades porcion son para cuatro personas y pueden ajustarse "
+    "con la escala indicada en las notas de la seccion, sin alterar los tiempos "
+    "de coccion ni la metodologia de trabajo. Las evidencias de esta etapa se "
+    "documentan con fotos de cada paso clave y un cronograma sugerido de compra "
+    "y organizacion para que el comprador avance con calma sin perder el hilo de "
+    "la preparacion. El resultado final se degusta caliente y se conserva en la "
+    "nevera hasta dos dias en un recipiente cerrado. El comprador puede duplicar "
+    "las cantidades de esta seccion para obtener dos lotes y congelar el excedente "
+    "en porciones individuales, ajustando el tiempo de coccion segun el volumen "
+    "preparado y registrando las evidencias de cada batch en la plantilla de "
+    "seguimiento incluida en el anexo del recetario."
 )
+assert len(ANEXO_BODY) >= 1500  # pin S6: fake body over the support minimum
 
 # Wave-3 (odd/tasks/executor-quality-wave-3.md, S3): the real Settings enable structured
 # drafts ({"body": ...} via response_format json_object), so the draft call must return a

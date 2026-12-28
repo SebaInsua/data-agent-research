@@ -62,12 +62,22 @@ class SalvageFakeStore(FakeWorkerStore):
 def _plain_settings():
     """content_generator settings stand-in mirroring the lifecycle tests in
     tests/test_executor_worker.py (plain-text draft path; the intent is the
-    deadline latch, not the output format)."""
+    deadline latch, not the output format). Imported by test_probe_wave1_verifier.py,
+    so its probes inherit the same pins.
+
+    S6 (odd/tasks/executor-quality-stabilization.md, T6) fields: the per-type density
+    minimums pinned to 0 — the intent of these tests (and of the probes that import
+    this settings) is salvage/gating, not density; the fake bodies here are short,
+    so a 200 floor would inflate the call counts. The S6 density tests live in
+    tests/test_executor_section_density.py with honest thresholds.
+    """
     return SimpleNamespace(
         EXECUTOR_CONTENT_CONCURRENCY=2,
         EXECUTOR_CONTENT_MAX_ATTEMPTS=3,
         EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS=0.0,
         EXECUTOR_PROOFREAD_ENABLED=False,
+        EXECUTOR_CONTENT_MIN_RECIPE_SECTION_CHARS=0,
+        EXECUTOR_CONTENT_MIN_SUPPORT_SECTION_CHARS=0,
         EXECUTOR_SECTION_STRUCTURED_OUTPUT=False,
     )
 

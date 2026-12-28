@@ -25,6 +25,12 @@ def _gate_settings(**overrides):
     EXECUTOR_ENFORCE_RECIPE_COUNT is deliberately NOT part of the base: getattr default
     True keeps these tests working while the field is absent (the sibling wave adds it to
     config.py); tests that pin the flag do so explicitly.
+
+    S6 (odd/tasks/executor-quality-stabilization.md, T6) fields: the per-type density
+    minimums pinned to 0 — the intent of this file is the count gate, not density; the
+    support bodies here are 19-43 chars, so a 200 floor would inflate the call-count
+    assertions (the gate re-drafts would pay density retries). The S6 density tests
+    live in tests/test_executor_section_density.py with honest thresholds.
     """
     base = dict(
         EXECUTOR_CONTENT_CONCURRENCY=2,
@@ -32,6 +38,8 @@ def _gate_settings(**overrides):
         EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS=0.0,
         EXECUTOR_PROOFREAD_ENABLED=False,
         EXECUTOR_CONTENT_MIN_SECTION_CHARS=1,
+        EXECUTOR_CONTENT_MIN_RECIPE_SECTION_CHARS=0,
+        EXECUTOR_CONTENT_MIN_SUPPORT_SECTION_CHARS=0,
         EXECUTOR_PROOFREAD_RICH_MIN_REMAINING_SECONDS=600.0,
         EXECUTOR_GLOSSARY_WAVE_SIZE=4,
         EXECUTOR_SECTION_STRUCTURED_OUTPUT=False,

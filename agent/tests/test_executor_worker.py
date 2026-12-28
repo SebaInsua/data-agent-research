@@ -68,14 +68,37 @@ BRIEF = {
 # must return a JSON payload for draft prompts; the proofread pass stays plain text.
 # Discriminating by prompt prefix keeps every assertion's intent intact (progress order,
 # lifecycle stop counts, finalize states).
+#
+# S6 (odd/tasks/executor-quality-stabilization.md, T6): the body is paddpearo'd to the
+# spec's support-section minimum (1500, active by default under the REAL Settings — same
+# precedent as wave-2 paddpearo'd to >= 200): the per-type density check must not fire
+# here (no retries/backoff, exact lifecycle call counts). Imported by
+# test_executor_salvage.py, so the pad covers both files. No R-NN tokens, no recipe
+# headers, sanitize-identity (single spaces, no adjacent duplicate words).
 WORKER_CONTENT_BODY = (
     "La base se prepara cociendo la cebolla con aceite a fuego medio hasta que "
     "transparente, agregando el ajo picado y cocinando un minuto mas. Se incorpora "
     "el tomate rallado y se cocina hasta que espese, salpimentando al gusto. "
     "Finalmente se mezcla con los demas ingredientes y se reserva hasta el armado "
     "final del plato, revisando la consistencia y ajustando la sal si es necesario "
-    "antes de servir."
+    "antes de servir. El plato se completa con una guarnicion de vegetales asados "
+    "que se preparan mientras reposa la base: se cortan en cubos parejos, se "
+    "condimentan con aceite de oliva y sal, y se hornean a fuego alto hasta que "
+    "quedan dorados por fuera y tiernos por dentro. Se sirve caliente, con la "
+    "base reservada y la guarnicion distribuida de forma pareja entre los platos, "
+    "acompanada con una ensalada fresca de hojas verdes y un hilo de aceite crudo "
+    "que aporta frescor y contraste de texturas al conjunto. Para el registro "
+    "del comprador, cada paso incluye tiempos de coccion y temperaturas de horno "
+    "verificadas, de modo que el resultado sea reproducible en cualquier cocina "
+    "casera. Las cantidades porcion son para cuatro personas y pueden ajustarse "
+    "con la escala indicada en las notas de la seccion, sin alterar los tiempos "
+    "de coccion ni la metodologia de trabajo. Las evidencias de esta etapa se "
+    "documentan con fotos de cada paso clave y un cronograma sugerido de compra "
+    "y organizacion para que el comprador avance con calma sin perder el hilo de "
+    "la preparacion. El resultado final se degusta caliente y se conserva en la "
+    "nevera hasta dos dias en un recipiente cerrado."
 )
+assert len(WORKER_CONTENT_BODY) >= 1500  # pin S6: fake body over the support minimum
 
 
 def _structured_aware_fake(body):
@@ -273,6 +296,12 @@ def test_worker_finalizes_cancelled_when_cancellation_mid_loop(_planner, _genera
             # the plain-text draft path (intent is the lifecycle stop, not the output
             # format).
             EXECUTOR_SECTION_STRUCTURED_OUTPUT=False,
+            # S6 (odd/tasks/executor-quality-stabilization.md, T6): per-type density
+            # minimums pinned to 0 — the intent is the lifecycle stop, not density;
+            # without the pin the JSON-wrapped body pays density retries (call_count
+            # would inflate past the assertion's 1).
+            EXECUTOR_CONTENT_MIN_RECIPE_SECTION_CHARS=0,
+            EXECUTOR_CONTENT_MIN_SUPPORT_SECTION_CHARS=0,
         ),
     )
 
@@ -324,6 +353,12 @@ def test_worker_salvages_partial_product_when_deadline_passed_mid_loop(_planner,
             # the plain-text draft path (intent is the lifecycle stop, not the output
             # format).
             EXECUTOR_SECTION_STRUCTURED_OUTPUT=False,
+            # S6 (odd/tasks/executor-quality-stabilization.md, T6): per-type density
+            # minimums pinned to 0 — the intent is the deadline salvage, not density;
+            # without the pin the JSON-wrapped body pays density retries (call_count
+            # would inflate past the assertion's 1).
+            EXECUTOR_CONTENT_MIN_RECIPE_SECTION_CHARS=0,
+            EXECUTOR_CONTENT_MIN_SUPPORT_SECTION_CHARS=0,
         ),
     )
 

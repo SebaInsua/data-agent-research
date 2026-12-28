@@ -23,6 +23,12 @@ def _resilience_settings(**overrides):
     pinned OFF here: the historical fakes return plain strings, so these tests pin
     the plain-text draft path (PRESERVE); the wave-3 S3 tests opt in explicitly
     with honest JSON-returning doubles.
+
+    S6 (odd/tasks/executor-quality-stabilization.md, T6) fields: the per-type density
+    minimums (recipe chapter / support section). Pinned to 1 here — the intent of these
+    tests is the retry/sanitize/prompt behavior, not density, and the historical fake
+    bodies are short; the S6 density tests in tests/test_executor_section_density.py
+    opt in explicitly with honest thresholds (3000/1500).
     """
     base = dict(
         EXECUTOR_CONTENT_CONCURRENCY=2,
@@ -31,6 +37,8 @@ def _resilience_settings(**overrides):
         EXECUTOR_PROOFREAD_ENABLED=True,
         EXECUTOR_PROOFREAD_MIN_REMAINING_SECONDS=120.0,
         EXECUTOR_CONTENT_MIN_SECTION_CHARS=1,
+        EXECUTOR_CONTENT_MIN_RECIPE_SECTION_CHARS=1,
+        EXECUTOR_CONTENT_MIN_SUPPORT_SECTION_CHARS=1,
         EXECUTOR_PROOFREAD_RICH_MIN_REMAINING_SECONDS=600.0,
         EXECUTOR_GLOSSARY_WAVE_SIZE=4,
         EXECUTOR_SECTION_STRUCTURED_OUTPUT=False,
@@ -185,6 +193,11 @@ def test_content_generator_drafts_sections_concurrently(monkeypatch):
     default), asi que el fake distingue: el draft devuelve el payload JSON {"body": ...}
     y la pasada de proofreading texto plano. El paralelismo y el orden conservan su
     intencion original.
+
+    S6 (odd/tasks/executor-quality-stabilization.md, T6): el body del fake se paddpear
+    al umbral de apoyo del spec (1500, default activo del Settings REAL — mismo
+    precedente que el paddpear a >= 200 de wave-2): el chequeo de densidad por tipo no
+    debe dispararse aqui, porque la intencion del test es el paralelismo y el orden.
     """
     lock = threading.Lock()
     inflight = {"current": 0, "max": 0}
@@ -203,8 +216,23 @@ def test_content_generator_drafts_sections_concurrently(monkeypatch):
             "el tomate rallado y se cocina hasta que espese, salpimentando al gusto. "
             "Finalmente se mezcla con los demas ingredientes y se reserva hasta el armado "
             "final del plato, revisando la consistencia y ajustando la sal si es necesario "
-            "antes de servir."
+            "antes de servir. El plato se completa con una guarnicion de vegetales asados "
+            "que se preparan mientras reposa la base: se cortan en cubos parejos, se "
+            "condimentan con aceite de oliva y sal, y se hornean a fuego alto hasta que "
+            "quedan dorados por fuera y tiernos por dentro. Se sirve caliente, con la "
+            "base reservada y la guarnicion distribuida de forma pareja entre los platos, "
+            "acompanada con una ensalada fresca de hojas verdes y un hilo de aceite crudo "
+            "que aporta frescor y contraste de texturas al conjunto. Para el registro "
+            "del comprador, cada paso incluye tiempos de coccion y temperaturas de horno "
+            "verificadas, de modo que el resultado sea reproducible en cualquier cocina "
+            "casera. Las cantidades porcion son para cuatro personas y pueden ajustarse "
+            "con la escala indicada en las notas de la seccion, sin alterar los tiempos "
+            "de coccion ni la metodologia de trabajo de la base. Las evidencias de este "
+            "plato se documentan con fotos de cada etapa clave y un cronograma sugerido "
+            "de compra y organizacion para que el comprador avance con calma sin perder "
+            "el hilo de la preparacion ni de los ingredientes principales del plato."
         )
+        assert len(body) >= 1500  # pin S6: body del fake sobre el umbral de apoyo
         if prompt.startswith("Redacta"):
             return json.dumps({"body": body})
         return body
@@ -1539,12 +1567,14 @@ def test_malformed_payload_retry_appends_shape_reminder(monkeypatch):
     monkeypatch.setattr(cg, "call_executor_model", wrong_then_right)
 
     spec = {"first_version": "Recetario: 25 recetas", "outline": ["Seccion"]}
-    ok, chapter, value = cg._draft_with_retry(
+    ok, chapter, value, warning = cg._draft_with_retry(
         spec, "Seccion", _resilience_settings(), structured=True,
     )
 
     assert ok is True
     assert value.startswith("Cuerpo valido")
+    # S6: un body sobre el umbral no produce warning de densidad (capa inerte).
+    assert warning is None
     assert len(prompts) == 2
     assert "Recordatorio de formato" not in prompts[0]
     assert "Recordatorio de formato" in prompts[1]

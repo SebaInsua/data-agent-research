@@ -33,6 +33,13 @@ _DEFAULT_PROOFREAD_RICH_MIN_REMAINING_SECONDS = 600.0
 _DEFAULT_GLOSSARY_WAVE_SIZE = 4
 _DEFAULT_SECTION_STRUCTURED_OUTPUT = True
 
+# S6 (odd/tasks/executor-quality-stabilization.md, T6): per-type density minimums. The
+# code defaults ARE the spec values (3000/1500) and are read with getattr so the fields
+# can be configured from config.py by a sibling wave without this file needing it; an
+# absent attribute means the spec default applies (enforcement is active by default).
+_DEFAULT_MIN_RECIPE_SECTION_CHARS = 3000
+_DEFAULT_MIN_SUPPORT_SECTION_CHARS = 1500
+
 # Caps bounding the between-wave glossary extraction prompt (up to one wave of section
 # bodies could be long; the extraction is a short auxiliary call, not a full re-read).
 _GLOSSARY_BODY_CHAR_LIMIT = 1200
@@ -47,6 +54,14 @@ class _InsufficientContentError(Exception):
     section's error with its detail — never a silent success."""
 
 
+class _DensityInsufficientError(_InsufficientContentError):
+    """S6 (odd/tasks/executor-quality-stabilization.md, T6): a draft came back below the
+    PER-TYPE density minimum (recipe chapter 3000 / support section 1500). It is a
+    subclass of _InsufficientContentError so the existing retry policy catches it
+    without touching the transient tuple; exhaustion degrades differently: the section
+    SURVIVES with its content and an honest warning (the route of today), never lost."""
+
+
 class _SectionOutputError(Exception):
     """S3 (odd/tasks/executor-quality-wave-3.md): a structured draft payload that is not
     a dict with a non-empty string 'body'. It is retried like a transient failure (the
@@ -58,6 +73,23 @@ class _SectionOutputError(Exception):
 def _min_section_chars(settings):
     """Configurable draft minimum (S3); getattr fallback keeps pre-wave-2 doubles working."""
     return getattr(settings, "EXECUTOR_CONTENT_MIN_SECTION_CHARS", _DEFAULT_MIN_SECTION_CHARS)
+
+
+def _min_recipe_section_chars(settings):
+    """S6 (odd/tasks/executor-quality-stabilization.md, T6): minimum chars of a recipe
+    chapter (a section declaring recipe headers). getattr fallback = spec default 3000:
+    enforcement is active by default while config.py does not carry the field yet."""
+    return getattr(
+        settings, "EXECUTOR_CONTENT_MIN_RECIPE_SECTION_CHARS", _DEFAULT_MIN_RECIPE_SECTION_CHARS
+    )
+
+
+def _min_support_section_chars(settings):
+    """S6 (T6): minimum chars of a support section (no recipe headers: intro, lists,
+    guides, cover, format elements). getattr fallback = spec default 1500."""
+    return getattr(
+        settings, "EXECUTOR_CONTENT_MIN_SUPPORT_SECTION_CHARS", _DEFAULT_MIN_SUPPORT_SECTION_CHARS
+    )
 
 
 def _proofread_min_remaining_seconds(settings):
@@ -162,7 +194,7 @@ def _error_detail(exc):
     return f"{type(exc).__name__}: {exc}"
 
 
-def _draft_section_prompt(spec, chapter_title, element=None, glossary=None, recipe_hint=None):
+def _draft_section_prompt(spec, chapter_title, element=None, glossary=None, recipe_hint=None, density_hint=None):
     """Build the drafting prompt with coherence (S2) and language (S4) guardrails.
 
     When ``element`` is given the section is a planned format element (purpose-aware
@@ -181,6 +213,10 @@ def _draft_section_prompt(spec, chapter_title, element=None, glossary=None, reci
     S2 (odd/tasks/executor-quality-stabilization.md): ``recipe_hint`` is the corrective
     hint of the ONE targeted recipe-completeness re-draft pass (demands declaring the
     exact recipe count with recipe headers); None = no hint (every other draft).
+
+    S6 (odd/tasks/executor-quality-stabilization.md, T6): ``density_hint`` is the
+    corrective density hint carried by EVERY retry after a per-type density failure
+    (demands extending the section to the type's minimum); None = no hint.
     """
     parts = [
         f"Redacta la seccion '{chapter_title}' del producto digital "
@@ -239,6 +275,8 @@ def _draft_section_prompt(spec, chapter_title, element=None, glossary=None, reci
         )
     if recipe_hint:
         parts.append(recipe_hint)
+    if density_hint:
+        parts.append(density_hint)
     return " ".join(parts)
 
 
@@ -268,8 +306,8 @@ def _structured_body(content):
     return body
 
 
-def _draft_section(spec, chapter_title, element=None, min_chars=0, structured=False, glossary=None, corrective=False, recipe_hint=None):
-    prompt = _draft_section_prompt(spec, chapter_title, element, glossary=glossary, recipe_hint=recipe_hint)
+def _draft_section(spec, chapter_title, element=None, min_chars=0, structured=False, glossary=None, corrective=False, recipe_hint=None, density_hint=None):
+    prompt = _draft_section_prompt(spec, chapter_title, element, glossary=glossary, recipe_hint=recipe_hint, density_hint=density_hint)
     if corrective:
         # S2 (odd/tasks/executor-e2e-hardening.md): after a failed attempt the retry
         # carries an explicit shape reminder. E2E run 13 re-sent the identical prompt
@@ -308,6 +346,33 @@ def _draft_section(spec, chapter_title, element=None, min_chars=0, structured=Fa
     return content
 
 
+def _density_requirement(settings, body):
+    """S6 (odd/tasks/executor-quality-stabilization.md, T6): the per-type density
+    requirement of a drafted body — (threshold, label).
+
+    Classification reuses _recipe_header_ids (assemble_product._RECIPE_HEADER_ID_RE):
+    a section declaring recipe headers is a RECIPE CHAPTER (default minimum 3000);
+    every other section (intro, lists, guides, cover, format elements) is a SUPPORT
+    section (default minimum 1500). Inline R-NN mentions are NOT headers, so a guide
+    citing recipes stays in the support tier."""
+    if _recipe_header_ids(body):
+        return _min_recipe_section_chars(settings), "capitulo de recetas"
+    return _min_support_section_chars(settings), "seccion de apoyo"
+
+
+def _density_corrective_hint(threshold, label):
+    """Corrective hint of the density retry (S6, T6): demands extending the section to
+    the type's minimum with real substance (no filler). Rides on EVERY attempt after
+    the first density failure, like the recipe-completeness hint rides its pass."""
+    return (
+        f"Hint correctivo de densidad: la redaccion anterior de esta seccion fue "
+        f"demasiado corta para un '{label}' (minimo {threshold} caracteres). "
+        f"Extendela a al menos {threshold} caracteres con contenido util y sustancial: "
+        "desarrollo completo, detalles reales y contexto; no rellenes con texto "
+        "repetido ni vacio."
+    )
+
+
 def _draft_with_retry(spec, chapter_title, settings, element=None, structured=False, glossary=None, recipe_hint=None):
     """Draft one section, retrying transient model failures with exponential backoff.
 
@@ -334,20 +399,49 @@ def _draft_with_retry(spec, chapter_title, settings, element=None, structured=Fa
     recipe-completeness hint of the one targeted re-draft pass; it rides on EVERY
     attempt of that pass (the hint is the point of the pass), alongside the existing
     per-attempt shape reminder.
+
+    S6 (odd/tasks/executor-quality-stabilization.md, T6): every drafted body is checked
+    against the PER-TYPE density minimum (recipe chapter 3000 / support 1500, getattr
+    spec defaults); below it the body raises _DensityInsufficientError (an
+    _InsufficientContentError subclass — the existing retry policy catches it) and the
+    retry carries the corrective density hint. The same attempts/backoff budget applies.
+    Exhaustion degrades differently from the global minimum: the section SURVIVES with
+    its drafted content and an honest warning (the route of today), never lost.
+
+    Returns (ok, chapter, value, warning): ``warning`` is None except for the S6 density
+    exhaustion survival path, where ``value`` is the kept thin draft and ``warning``
+    explains it (ok True, the section is not dropped).
     """
     # S2 (odd/tasks/executor-e2e-hardening.md): the retry carries a corrective shape
     # reminder from the second attempt onward (the first attempt may fail on payload
     # shape; re-sending the identical prompt repeats the same miss).
-    attempt_box = {"n": 0}
+    # S6: the attempt box also tracks the density failures of the CURRENT attempt
+    # (last_density/last_body) and the density hint for the following ones.
+    attempt_box = {"n": 0, "last_density": False, "last_body": None, "density_hint": None}
 
     def _attempt():
         corrective = attempt_box["n"] >= 1
         attempt_box["n"] += 1
-        return _draft_section(
+        attempt_box["last_density"] = False
+        text = _draft_section(
             spec, chapter_title, element, min_chars=_min_section_chars(settings),
             structured=structured, glossary=glossary, corrective=corrective,
-            recipe_hint=recipe_hint,
+            recipe_hint=recipe_hint, density_hint=attempt_box["density_hint"],
         )
+        # S6 (T6): per-type density check AFTER the global minimum (the global flag
+        # stays the base check; both layers are independent). Bodies above the type
+        # threshold flow on byte-identically — the check adds no calls of its own.
+        threshold, label = _density_requirement(settings, text)
+        length = len(str(text).strip())
+        if length < threshold:
+            attempt_box["last_density"] = True
+            attempt_box["last_body"] = text
+            attempt_box["density_hint"] = _density_corrective_hint(threshold, label)
+            raise _DensityInsufficientError(
+                f"densidad insuficiente: {length} caracteres (minimo {threshold} "
+                f"para '{label}')"
+            )
+        return text
 
     ok, value, error, _kind = retry_with_backoff(
         _attempt,
@@ -358,8 +452,16 @@ def _draft_with_retry(spec, chapter_title, settings, element=None, structured=Fa
         ),
     )
     if not ok:
-        return (False, chapter_title, error)
-    return (True, chapter_title, value)
+        if attempt_box["last_density"] and attempt_box["last_body"] is not None:
+            # S6 (T6): density exhaustion never loses the section (the route of today):
+            # it survives with its drafted content and an honest warning.
+            warning = (
+                f"la seccion '{chapter_title}' no alcanzo la densidad minima por tipo "
+                f"({error}); se conservo su contenido"
+            )
+            return (True, chapter_title, attempt_box["last_body"], warning)
+        return (False, chapter_title, error, None)
+    return (True, chapter_title, value, None)
 
 
 # Recipe-id tokens must survive proofreading untouched: the assembler validates them
@@ -589,11 +691,16 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_a
     prompt of this section (the targeted recipe-completeness re-draft pass); the
     re-drafted body flows through this same sanitize/proofread path unchanged.
 
+    S6 (odd/tasks/executor-quality-stabilization.md, T6): the draft is checked against
+    the per-type density minimum; when the retries stay thin the section survives with
+    its content and the draft warning is merged with this section's other warnings.
+
     Returns (ok, chapter, payload, warnings): ``warnings`` is the list of this section's
-    warnings — proofread skipped for budget (wave-2 S1), proofread failure that kept the
-    draft (T1/S1), or style-polish failure that kept the proofread body (wave-3 S1).
+    warnings — density kept-thin (S6), proofread skipped for budget (wave-2 S1),
+    proofread failure that kept the draft (T1/S1), or style-polish failure that kept the
+    proofread body (wave-3 S1).
     """
-    ok, chapter, payload = _draft_with_retry(
+    ok, chapter, payload, draft_warning = _draft_with_retry(
         spec, chapter_title, settings, element,
         structured=_structured_output_enabled(settings), glossary=glossary,
         recipe_hint=recipe_hint,
@@ -601,8 +708,10 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_a
     if not ok:
         return (False, chapter, payload, [])
     cleaned = _sanitize_body(payload)
+    # S6: the density exhaustion warning (when present) rides every exit path.
+    warnings = [draft_warning] if draft_warning else []
     if not settings.EXECUTOR_PROOFREAD_ENABLED:
-        return (True, chapter, cleaned, [])
+        return (True, chapter, cleaned, warnings)
     if deadline_at is not None:
         remaining = (deadline_at - datetime.now(timezone.utc)).total_seconds()
         if remaining < _proofread_min_remaining_seconds(settings):
@@ -610,9 +719,10 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_a
                 f"el budget de tiempo restante (~{max(0, int(remaining))}s) no alcanza "
                 f"para el proofread de la seccion '{chapter_title}'; se conservo el borrador"
             )
-            return (True, chapter, cleaned, [warning])
+            return (True, chapter, cleaned, warnings + [warning])
     body, warning = _proofread_body(chapter_title, cleaned, settings)
-    warnings = [warning] if warning else []
+    if warning:
+        warnings.append(warning)
     if deadline_at is not None:
         # S1 (wave-3): rich tier, re-checked here per section at proofread time.
         remaining = (deadline_at - datetime.now(timezone.utc)).total_seconds()
@@ -756,6 +866,12 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
     demanding the exact count (EXECUTOR_ENFORCE_RECIPE_COUNT, default true); any
     remaining shortfall degrades honestly through the assembler's existing warning.
     Never a loop; the inert path is byte-identical to the pre-gate behaviour.
+
+    S6 (odd/tasks/executor-quality-stabilization.md, T6): every section body is checked
+    against the per-type density minimum (recipe chapter 3000 / support 1500, getattr
+    spec defaults); below it the draft retries with a corrective hint and, when the
+    attempts stay thin, the section survives with its content and an honest warning —
+    sections are never lost to density. Bodies above the threshold are untouched.
     """
     report_node_progress(config, "content_generator")
     lifecycle_check = None
