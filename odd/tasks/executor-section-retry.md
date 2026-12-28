@@ -65,8 +65,8 @@ ServiceUnavailableError; `declared_recipe_count: null`).
 
 | ID | Spec | Route | Commit |
 |----|------|-------|--------|
-| T1 | S1 | worker A (content_generator.py, config.py, tests/test_executor_section_retry.py) | |
-| T2 | S2 | worker B (assemble_product.py, tests/test_executor_assemble_product.py, re-pins test_executor_content_generator.py) | |
+| T1 | S1 | worker A (content_generator.py, config.py, tests/test_executor_section_retry.py) | `04ccd70` |
+| T2 | S2 | worker B (assemble_product.py, tests/test_executor_assemble_product.py, re-pins test_executor_content_generator.py) | (pendiente) |
 
 Workers do not commit; the parent commits per task after verification.
 

@@ -9,11 +9,23 @@ from app.graph.executor.state import ExecutorState, report_node_progress
 # S6 (odd/tasks/executor-quality-wave-2.md): detection and rewrite share one
 # digit range (1-4) so the R- namespace is consistent end to end.
 _RECIPE_ID_RE = re.compile(r"\bR-(\d{1,4})\b")
-# Recipe headers: '##'/'###' headings, or bold '**R-NN' headers formatted as
-# recipe headers ('**R-NN. Name**', '**R-NN · Name**', ...). Bare bold headers
-# without a separator ('**R-NN Name**') are base preparations (see below).
+# Recipe headers: '##'/'###' headings, bold '**R-NN' headers formatted as
+# recipe headers ('**R-NN. Name**', '**R-NN · Name**', ...), or plain-text
+# header lines at line start ('R-NN - Name', 'R-NN: Name', optionally with a
+# RECETA/RECETAS prefix, case-insensitive; S2 of
+# odd/tasks/executor-section-retry.md — run 17 wrote plain headers none of
+# the old alternatives matched, so declared_recipe_count came out null).
+# Bare bold headers without a separator ('**R-NN Name**') are base
+# preparations (see below). The dot separator refuses '..' so an ellipsis
+# range placeholder ('R-06 ... R-25') is not a header. Heading/bold forms
+# stay case-sensitive; only the plain-text branch is case-insensitive, via a
+# scoped (?i:...) group and re.M for the line anchor. Ids land in group 1
+# (heading) or group 2 (bold/plain), the two groups _recipe_header_ids and
+# content_generator's gate read.
 _RECIPE_HEADER_ID_RE = re.compile(
-    r"#{2,3}\s*R-(\d{1,4})|\*\*\s*R-(\d{1,4})\s*[.:·—–-]"
+    r"#{2,3}\s*R-(\d{1,4})"
+    r"|(?:\*\*\s*R-|(?i:^\s*(?:recetas?\s+)?R-))\s*(\d{1,4})\s*(?:(?!\.\.)[.:·—–-])",
+    re.M,
 )
 _RECIPE_TOKEN_RE = re.compile(r"\bR-(\d{1,4})\b")
 _METHOD_HEADER_RE = re.compile(r"\*\*R-(\d{1,4})")
@@ -45,8 +57,10 @@ def promised_recipe_count(spec):
 
 
 def _recipe_header_ids(body):
-    """Distinct recipe-header ids in document order (##/### headings or bold
-    recipe headers, S6), via the detection regex with one digit range."""
+    """Distinct recipe-header ids in document order (##/### headings, bold
+    recipe headers, or plain-text header lines; S6/S2 of
+    odd/tasks/executor-section-retry.md), via the detection regex with one
+    digit range."""
     ids = []
     for match in _RECIPE_HEADER_ID_RE.finditer(body):
         value = match.group(1) or match.group(2)
