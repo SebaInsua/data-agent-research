@@ -8,7 +8,7 @@ from langchain_core.runnables import RunnableConfig
 from app.core.config import get_settings
 from app.core.exceptions import ServiceUnavailableError
 from app.graph.executor.state import ExecutorState, report_node_progress
-from app.nodes.executor.assemble_product import promised_recipe_count
+from app.nodes.executor.assemble_product import _RECIPE_HEADER_ID_RE, promised_recipe_count
 from app.services.backoff import KIND_DETERMINISTIC, retry_with_backoff
 from app.services.executor_llm_service import call_executor_model
 
@@ -162,7 +162,7 @@ def _error_detail(exc):
     return f"{type(exc).__name__}: {exc}"
 
 
-def _draft_section_prompt(spec, chapter_title, element=None, glossary=None):
+def _draft_section_prompt(spec, chapter_title, element=None, glossary=None, recipe_hint=None):
     """Build the drafting prompt with coherence (S2) and language (S4) guardrails.
 
     When ``element`` is given the section is a planned format element (purpose-aware
@@ -177,6 +177,10 @@ def _draft_section_prompt(spec, chapter_title, element=None, glossary=None):
     glossary extracted from the previous wave's completed sections; when present it is
     injected alongside the static outline+spec context so later waves do not contradict
     earlier facts (ingredients, names, structural promises). None = static context only.
+
+    S2 (odd/tasks/executor-quality-stabilization.md): ``recipe_hint`` is the corrective
+    hint of the ONE targeted recipe-completeness re-draft pass (demands declaring the
+    exact recipe count with recipe headers); None = no hint (every other draft).
     """
     parts = [
         f"Redacta la seccion '{chapter_title}' del producto digital "
@@ -233,6 +237,8 @@ def _draft_section_prompt(spec, chapter_title, element=None, glossary=None):
             f"como R-01 hasta R-{promised:0{width}d}, consecutivas y sin saltos, y no "
             "menciones nunca un numero de receta fuera de ese rango."
         )
+    if recipe_hint:
+        parts.append(recipe_hint)
     return " ".join(parts)
 
 
@@ -262,8 +268,8 @@ def _structured_body(content):
     return body
 
 
-def _draft_section(spec, chapter_title, element=None, min_chars=0, structured=False, glossary=None, corrective=False):
-    prompt = _draft_section_prompt(spec, chapter_title, element, glossary=glossary)
+def _draft_section(spec, chapter_title, element=None, min_chars=0, structured=False, glossary=None, corrective=False, recipe_hint=None):
+    prompt = _draft_section_prompt(spec, chapter_title, element, glossary=glossary, recipe_hint=recipe_hint)
     if corrective:
         # S2 (odd/tasks/executor-e2e-hardening.md): after a failed attempt the retry
         # carries an explicit shape reminder. E2E run 13 re-sent the identical prompt
@@ -302,7 +308,7 @@ def _draft_section(spec, chapter_title, element=None, min_chars=0, structured=Fa
     return content
 
 
-def _draft_with_retry(spec, chapter_title, settings, element=None, structured=False, glossary=None):
+def _draft_with_retry(spec, chapter_title, settings, element=None, structured=False, glossary=None, recipe_hint=None):
     """Draft one section, retrying transient model failures with exponential backoff.
 
     S1/T1 (odd/tasks/executor-quality-hardening.md): a single Strata timeout must not
@@ -323,6 +329,11 @@ def _draft_with_retry(spec, chapter_title, settings, element=None, structured=Fa
     S3 (odd/tasks/executor-quality-wave-3.md): a malformed structured payload raises
     _SectionOutputError and joins the same transient retry policy; exhaustion records
     it as the section's error with its detail.
+
+    S2 (odd/tasks/executor-quality-stabilization.md): ``recipe_hint`` is the corrective
+    recipe-completeness hint of the one targeted re-draft pass; it rides on EVERY
+    attempt of that pass (the hint is the point of the pass), alongside the existing
+    per-attempt shape reminder.
     """
     # S2 (odd/tasks/executor-e2e-hardening.md): the retry carries a corrective shape
     # reminder from the second attempt onward (the first attempt may fail on payload
@@ -335,6 +346,7 @@ def _draft_with_retry(spec, chapter_title, settings, element=None, structured=Fa
         return _draft_section(
             spec, chapter_title, element, min_chars=_min_section_chars(settings),
             structured=structured, glossary=glossary, corrective=corrective,
+            recipe_hint=recipe_hint,
         )
 
     ok, value, error, _kind = retry_with_backoff(
@@ -548,7 +560,7 @@ def _extract_wave_glossary(wave, wave_results):
     return _glossary_text_from_payload(data)
 
 
-def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_at=None, glossary=None):
+def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_at=None, glossary=None, recipe_hint=None):
     """Draft one section, sanitize it, then proofread it. Both stages degrade honestly.
 
     When EXECUTOR_PROOFREAD_ENABLED is false the correction pass is skipped entirely and the
@@ -573,6 +585,10 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_a
     is on, the draft requests a JSON object and validates {"body": "..."}; the
     validated body flows through this same sanitize/proofread path unchanged.
 
+    S2 (odd/tasks/executor-quality-stabilization.md): ``recipe_hint`` rides the draft
+    prompt of this section (the targeted recipe-completeness re-draft pass); the
+    re-drafted body flows through this same sanitize/proofread path unchanged.
+
     Returns (ok, chapter, payload, warnings): ``warnings`` is the list of this section's
     warnings — proofread skipped for budget (wave-2 S1), proofread failure that kept the
     draft (T1/S1), or style-polish failure that kept the proofread body (wave-3 S1).
@@ -580,6 +596,7 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_a
     ok, chapter, payload = _draft_with_retry(
         spec, chapter_title, settings, element,
         structured=_structured_output_enabled(settings), glossary=glossary,
+        recipe_hint=recipe_hint,
     )
     if not ok:
         return (False, chapter, payload, [])
@@ -611,6 +628,88 @@ def _element_block_title(element):
     element_type = " ".join(str(element.get("type") or "").split())
     topic = " ".join(str(element.get("topic") or "").split())
     return f"{element_type}: {topic}" if topic else element_type
+
+
+def _recipe_count_enforcement_enabled(settings):
+    """S2 (odd/tasks/executor-quality-stabilization.md): toggle of the recipe-count
+    completeness gate. The getattr default True matches the spec (the flag defaults to
+    true) and keeps working while EXECUTOR_ENFORCE_RECIPE_COUNT is still absent from
+    settings (the sibling wave adds it to config.py).
+    """
+    return bool(getattr(settings, "EXECUTOR_ENFORCE_RECIPE_COUNT", True))
+
+
+def _recipe_header_ids(body):
+    """Distinct recipe-header ids in document order ('## R-NN', '### R-NN' headings or
+    bold '**R-NN.' recipe headers), via assemble_product._RECIPE_HEADER_ID_RE so the
+    gate and the assembler's declared-count validation agree on the same headers."""
+    ids = []
+    for match in _RECIPE_HEADER_ID_RE.finditer(body or ""):
+        ids.append(int(match.group(1) or match.group(2)))
+    return list(dict.fromkeys(ids))
+
+
+def _recipe_completeness_hint(promised):
+    """Corrective hint of the ONE targeted re-draft pass (S2,
+    odd/tasks/executor-quality-stabilization.md): demands declaring the exact recipe
+    count with recipe headers, inside the promised R-01..R-NN range."""
+    width = max(2, len(str(promised)))
+    return (
+        f"Hint correctivo de completitud: el producto promete {promised} recetas y la "
+        "redaccion anterior declaro menos headers de receta de los necesarios. Declara "
+        "el conteo exacto de las recetas de esta seccion con headers de receta "
+        "('## R-NN', '### R-NN' o '**R-NN. Nombre**'), numeradas consecutivas sin "
+        f"saltos dentro del rango R-01 hasta R-{promised:0{width}d}."
+    )
+
+
+def _run_recipe_completeness_gate(spec, sections, section_metas, settings,
+                                  glossary=None, deadline_at=None):
+    """S2 (odd/tasks/executor-quality-stabilization.md): recipe-count completeness gate.
+
+    After the generation waves, when the product promises N recipes
+    (promised_recipe_count) and the generated sections declare fewer recipe headers
+    than N, ONE targeted re-draft pass runs over the recipe sections — the sections
+    that declare recipe headers and should declare more — carrying a corrective hint
+    demanding the exact count. The re-drafted sections go through the same
+    sanitize/proofread path (via _draft_and_proofread) and respect the running
+    glossary. Headers are recounted implicitly by the replacement: there is exactly
+    ONE pass, never a loop. Any remaining shortfall degrades honestly downstream —
+    assemble_product._validate_content already warns about a declared-vs-promised
+    mismatch. A failed re-draft keeps the ORIGINAL section (never fabricates).
+
+    Inert (sections returned untouched, byte-identical path) when the flag is off,
+    when nothing is promised (non-recipe products), when the declared count already
+    meets the promise, or when no section declares recipe headers.
+
+    Returns (sections, warnings) with the re-draft pass's proofread/polish warnings.
+    """
+    if not _recipe_count_enforcement_enabled(settings):
+        return sections, []
+    promised = promised_recipe_count(spec)
+    if not promised:
+        return sections, []
+    header_ids_per_section = [_recipe_header_ids(section.get("body")) for section in sections]
+    targets = [index for index, ids in enumerate(header_ids_per_section) if ids]
+    declared = sum(len(ids) for ids in header_ids_per_section)
+    if declared >= promised:
+        return sections, []
+    hint = _recipe_completeness_hint(promised)
+    warnings = []
+    for index in targets:
+        kind, payload = section_metas[index]
+        title = payload if kind == "section" else _element_block_title(payload)
+        ok, chapter, body, section_warnings = _draft_and_proofread(
+            spec, title, settings,
+            element=payload if kind == "element" else None,
+            deadline_at=deadline_at, glossary=glossary, recipe_hint=hint,
+        )
+        warnings.extend(section_warnings or [])
+        if ok:
+            # The re-drafted body replaces the previous one through the same sanitize
+            # path; a failed re-draft keeps the original section (honest degradation).
+            sections[index] = {"title": chapter, "body": _sanitize_body(body)}
+    return sections, warnings
 
 
 def content_generator(state: ExecutorState, config: RunnableConfig | None = None) -> dict:
@@ -650,6 +749,13 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
     injected between waves, and structured {"body": ...} draft output (toggle
     EXECUTOR_SECTION_STRUCTURED_OUTPUT). All three degrade honestly and never break the
     run; lifecycle_check/_SKIPPED semantics are preserved per item inside every wave.
+
+    S2 (odd/tasks/executor-quality-stabilization.md, T2): after the waves, when the
+    product promises N recipes and the generated sections declare fewer recipe headers,
+    ONE targeted re-draft pass runs over the recipe sections with a corrective hint
+    demanding the exact count (EXECUTOR_ENFORCE_RECIPE_COUNT, default true); any
+    remaining shortfall degrades honestly through the assembler's existing warning.
+    Never a loop; the inert path is byte-identical to the pre-gate behaviour.
     """
     report_node_progress(config, "content_generator")
     lifecycle_check = None
@@ -719,20 +825,34 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
             glossary_box["text"] = _extract_wave_glossary(wave, wave_results)
 
     sections = []
+    section_metas = []
     errors = []
     # 'warnings' has no state reducer: return the pre-existing warnings (brief
     # inheritance) plus this node's new proofread/polish warnings, never overwrite them.
     warnings = list(state.get("warnings") or [])
-    for (kind, _payload), (ok, chapter, payload, section_warnings) in zip(jobs, results):
+    for job, (ok, chapter, payload, section_warnings) in zip(jobs, results):
+        kind, job_payload = job
         if ok == _SKIPPED:
             # T2/S2: lifecycle stopped before this section started; not a section error.
             continue
         if ok:
             sections.append({"title": chapter, "body": _sanitize_body(payload)})
+            section_metas.append((kind, job_payload))
             for warning in section_warnings or []:
                 warnings.append(warning)
         else:
             what = "la seccion" if kind == "section" else "el bloque de formato"
             errors.append(f"no se pudo redactar {what} '{chapter}': {payload}")
+
+    # S2 (odd/tasks/executor-quality-stabilization.md): recipe-count completeness gate —
+    # ONE targeted re-draft pass over the recipe sections when the declared recipe
+    # headers fall short of the promised count, with a corrective hint demanding the
+    # exact count; any remaining shortfall degrades honestly through the assembler's
+    # existing _validate_content warning. Inert path: byte-identical to before.
+    sections, gate_warnings = _run_recipe_completeness_gate(
+        spec, sections, section_metas, settings,
+        glossary=glossary_box["text"], deadline_at=deadline_at,
+    )
+    warnings.extend(gate_warnings)
 
     return {"sections": sections, "errors": errors, "warnings": warnings}
