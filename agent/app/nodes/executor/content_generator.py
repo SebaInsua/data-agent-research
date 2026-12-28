@@ -30,6 +30,7 @@ _FOREIGN_SCRIPT_RE = re.compile(
 _DEFAULT_MIN_SECTION_CHARS = 200
 _DEFAULT_PROOFREAD_MIN_REMAINING_SECONDS = 120.0
 _DEFAULT_PROOFREAD_RICH_MIN_REMAINING_SECONDS = 600.0
+_DEFAULT_PROOFREAD_BUDGET_PER_SECTION = 240.0
 _DEFAULT_GLOSSARY_WAVE_SIZE = 4
 _DEFAULT_SECTION_STRUCTURED_OUTPUT = True
 
@@ -107,6 +108,17 @@ def _proofread_rich_min_remaining_seconds(settings):
         settings, "EXECUTOR_PROOFREAD_RICH_MIN_REMAINING_SECONDS",
         _DEFAULT_PROOFREAD_RICH_MIN_REMAINING_SECONDS,
     )
+
+
+def _proofread_budget_per_section(settings):
+    """S7 (odd/tasks/executor-quality-stabilization.md, T7): the proofread budget
+    ALLOCATED per section (seconds). The tier decision (skip/basic/rich) comes from this
+    allocation, not from the raw clock at the moment the section arrives. Same getattr
+    fallback rationale: the fallback mirrors the config.py default (240.0)."""
+    return float(getattr(
+        settings, "EXECUTOR_PROOFREAD_BUDGET_PER_SECTION",
+        _DEFAULT_PROOFREAD_BUDGET_PER_SECTION,
+    ))
 
 
 def _glossary_wave_size(settings):
@@ -669,15 +681,26 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_a
     sanitized draft is returned as-is (A/B switch: halves the generator's LLM calls).
 
     S1 (odd/tasks/executor-quality-wave-2.md): when a deadline budget signal is present
-    (``deadline_at``) and the remaining time cannot justify a second full LLM call, the
-    proofread is skipped (draft only) with an honest warning; the run never breaks.
+    (``deadline_at``) and the section's budget allocation cannot justify a second full
+    LLM call, the proofread is skipped (draft only) with an honest warning; the run never
+    breaks.
 
-    S1 (odd/tasks/executor-quality-wave-3.md): budget tiers are checked per section at
-    proofread time (the budget can shrink mid-run). With remaining time at or above
+    S1 (odd/tasks/executor-quality-wave-3.md): when the budget allocation reaches
     EXECUTOR_PROOFREAD_RICH_MIN_REMAINING_SECONDS, ONE extra style-polish pass runs over
     the already-proofread body (same R-NN signature protection, best-effort: a failed
-    pass keeps the previous body + warning). No deadline = middle tier (plain
-    proofread, wave-2 behavior).
+    pass keeps the previous body + warning).
+
+    S7 (odd/tasks/executor-quality-stabilization.md, T7): the tier decision (skip/basic/
+    rich) is DETERMINISTIC — it comes from the section's allocation, not from the raw
+    remaining at the moment the section arrives. Allocation =
+    EXECUTOR_PROOFREAD_BUDGET_PER_SECTION (default 240.0), capped by the real remaining
+    when the deadline is shorter (the clock is the floor, the allocation the ceiling);
+    no deadline = the allocation itself (the middle tier of today: 240 < 600 rich). The
+    skip stays honest: when the effective budget does not reach the basic threshold the
+    draft is kept with the existing warning, whose number is now the BINDING budget
+    (min between allocation and remaining), not the raw remaining. One clock read drives
+    all three outcomes — the rich tier is no longer re-checked after the proofread
+    against a fresher (lower) remaining.
 
     S2 (odd/tasks/executor-quality-wave-3.md): ``glossary`` is the best-effort
     between-wave glossary extracted from previous waves' completed sections; it is
@@ -712,24 +735,35 @@ def _draft_and_proofread(spec, chapter_title, settings, element=None, deadline_a
     warnings = [draft_warning] if draft_warning else []
     if not settings.EXECUTOR_PROOFREAD_ENABLED:
         return (True, chapter, cleaned, warnings)
+    # S7 (T7): deterministic per-section budget allocation. The tier (skip/basic/rich)
+    # is decided by the allocation, not by the raw clock at this moment: allocation =
+    # EXECUTOR_PROOFREAD_BUDGET_PER_SECTION, capped by the real remaining when the
+    # deadline is shorter (the clock is the floor, the allocation the ceiling); no
+    # deadline = the allocation itself. One clock read drives skip and rich alike.
+    budget = _proofread_budget_per_section(settings)
     if deadline_at is not None:
         remaining = (deadline_at - datetime.now(timezone.utc)).total_seconds()
-        if remaining < _proofread_min_remaining_seconds(settings):
-            warning = (
-                f"el budget de tiempo restante (~{max(0, int(remaining))}s) no alcanza "
-                f"para el proofread de la seccion '{chapter_title}'; se conservo el borrador"
-            )
-            return (True, chapter, cleaned, warnings + [warning])
+        effective_budget = min(budget, remaining)
+    else:
+        effective_budget = budget
+    if effective_budget < _proofread_min_remaining_seconds(settings):
+        # Honest skip (today's mechanism, today's warning text): the number is the
+        # binding budget — the raw remaining when the clock is the floor (the run-16
+        # case), the allocation when it is the ceiling.
+        warning = (
+            f"el budget de tiempo restante (~{max(0, int(effective_budget))}s) no alcanza "
+            f"para el proofread de la seccion '{chapter_title}'; se conservo el borrador"
+        )
+        return (True, chapter, cleaned, warnings + [warning])
     body, warning = _proofread_body(chapter_title, cleaned, settings)
     if warning:
         warnings.append(warning)
-    if deadline_at is not None:
-        # S1 (wave-3): rich tier, re-checked here per section at proofread time.
-        remaining = (deadline_at - datetime.now(timezone.utc)).total_seconds()
-        if remaining >= _proofread_rich_min_remaining_seconds(settings):
-            body, polish_warning = _polish_body(chapter_title, body, settings)
-            if polish_warning:
-                warnings.append(polish_warning)
+    # S7: rich tier from the SAME allocation (no second clock read): when the allocation
+    # reaches the rich threshold, ONE style-polish pass runs over the proofread body.
+    if effective_budget >= _proofread_rich_min_remaining_seconds(settings):
+        body, polish_warning = _polish_body(chapter_title, body, settings)
+        if polish_warning:
+            warnings.append(polish_warning)
     return (True, chapter, body, warnings)
 
 

@@ -942,8 +942,16 @@ def test_draft_prompt_includes_spec_context_and_element_blocks_see_the_outline(m
 def test_rich_budget_runs_an_extra_style_polish_pass(monkeypatch):
     """S1 (wave-3): with remaining budget >= the rich threshold, after the proofread
     returns a body ONE extra style-polish pass runs over it (flow/consistency/clarity,
-    recipe ids/structure/facts intact); the polished body is the section body."""
-    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    recipe ids/structure/facts intact); the polished body is the section body.
+
+    S7 (odd/tasks/executor-quality-stabilization.md, T7) update: the tier is now decided
+    by the per-section ALLOCATION (EXECUTOR_PROOFREAD_BUDGET_PER_SECTION), not by the raw
+    clock at proofread time; the allocation is pinned >= the rich threshold so the intent
+    (rich tier when the budget allows it) is preserved under the deterministic tier."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(EXECUTOR_PROOFREAD_BUDGET_PER_SECTION=3600.0),
+    )
     prompts = []
 
     def call(messages, response_format=None):
@@ -974,9 +982,18 @@ def test_rich_budget_runs_an_extra_style_polish_pass(monkeypatch):
 def test_rich_polish_failure_keeps_the_proofread_body_and_warns(monkeypatch):
     """S1 (wave-3) best-effort: a failed polish pass keeps the previous (proofread)
     body and merges a warning, like the existing proofread warnings; the run never
-    breaks and no content is fabricated."""
+    breaks and no content is fabricated.
+
+    S7 (odd/tasks/executor-quality-stabilization.md, T7) update: the rich tier now comes
+    from the per-section ALLOCATION, not the raw clock; the allocation is pinned >= the
+    rich threshold so the polish pass still runs (and its failure is what this test
+    pins) under the deterministic tier."""
     monkeypatch.setattr(
-        cg, "get_settings", lambda: _resilience_settings(EXECUTOR_CONTENT_MAX_ATTEMPTS=1)
+        cg, "get_settings",
+        lambda: _resilience_settings(
+            EXECUTOR_CONTENT_MAX_ATTEMPTS=1,
+            EXECUTOR_PROOFREAD_BUDGET_PER_SECTION=3600.0,
+        ),
     )
 
     def call(messages, response_format=None):
@@ -1003,8 +1020,16 @@ def test_rich_polish_failure_keeps_the_proofread_body_and_warns(monkeypatch):
 def test_rich_polish_rejected_when_it_perturbs_recipe_ids(monkeypatch):
     """S1 (wave-3): the polish pass carries the SAME R-NN signature protection as
     proofread: a pass that perturbs recipe ids is rejected and the previous body
-    is kept."""
-    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    is kept.
+
+    S7 (odd/tasks/executor-quality-stabilization.md, T7) update: the rich tier now comes
+    from the per-section ALLOCATION, not the raw clock; the allocation is pinned >= the
+    rich threshold so the polish pass actually runs here (its R-NN rejection is the
+    intent) under the deterministic tier."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _resilience_settings(EXECUTOR_PROOFREAD_BUDGET_PER_SECTION=3600.0),
+    )
 
     def call(messages, response_format=None):
         prompt = messages[0]["content"]

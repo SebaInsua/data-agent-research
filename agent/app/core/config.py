@@ -56,6 +56,17 @@ class Settings(BaseSettings):
     # de tokens R-NN, best-effort: una pasada fallida conserva el body anterior + warning).
     # Sin deadline = tier medio (proofread simple, comportamiento ola 2).
     EXECUTOR_PROOFREAD_RICH_MIN_REMAINING_SECONDS: float = 600.0
+    # S7 (odd/tasks/executor-quality-stabilization.md): presupuesto de proofread
+    # ASIGNADO por seccion (segundos). La decision de tier (skip/basico/rico) sale de
+    # esta asignacion, no del reloj al momento de la seccion: asignacion >= umbral rico
+    # -> proofread + pulido; entre el umbral basico y el rico -> proofread; por debajo
+    # del basico -> skip honesto (conserva el borrador + warning). El remaining real
+    # capela la asignacion cuando el deadline es mas corto (el reloj es el piso, la
+    # asignacion el techo). Default 240s: cubre una pasada de proofread completa
+    # (Strata ~85s por llamada, hasta ~250s bajo carga) con margen, el doble del umbral
+    # basico (120s), y 14 secciones x 240s = 3360s entran holgados en el deadline de
+    # 90 min (5400s) — la forma del run 16 (10 outline + 4 elementos de formato).
+    EXECUTOR_PROOFREAD_BUDGET_PER_SECTION: float = 240.0
     # S3 (odd/tasks/executor-quality-wave-2.md): sanity-check del draft. Un draft vacio o por
     # debajo de este minimo de caracteres no cuenta como exito: se registra como error de
     # seccion con su detalle. Los errores transitorios (ServiceUnavailableError) conservan
