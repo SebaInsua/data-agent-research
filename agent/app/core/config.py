@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     # ~250s bajo carga en secciones largas; 600s da margen para que no expire
     # (odd/tasks/executor-quality-hardening.md S1/T1, antes 300s).
     EXECUTOR_LLM_TIMEOUT_SECONDS: int = 600
+    EXECUTOR_LLM_MAX_TOKENS: int = 6144
     # Cuantas secciones redacta en paralelo el generador de contenido. Paralelismo alto
     # contra una sola instancia Strata causa contencion y timeouts (job 2daa4c6f: 4 de 10
     # secciones fallaron con concurrency 6); se mantiene bajo (antes 6).
@@ -68,6 +69,7 @@ class Settings(BaseSettings):
     # Maximo de secciones del outline. Cada seccion cuesta ~85s en Strata (hasta ~250s
     # bajo carga); sin tope, un outline de 18-23 secciones no entra en el deadline de 15 min.
     EXECUTOR_MAX_OUTLINE_SECTIONS: int = 10
+    EXECUTOR_MAX_FORMAT_ELEMENTS: int = 4
     # Plan de medios del producto (imagenes stock + bonuses imprimibles) que el planner
     # adjunta al spec: media_plan (necesidad + query por seccion) y bonus_plan (tipos de
     # bonus). Las queries de imagen las emite el LLM del ejecutor por seccion (T10), con

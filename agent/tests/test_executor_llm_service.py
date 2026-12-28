@@ -15,6 +15,7 @@ def _settings(api_key="test-key"):
         EXECUTOR_LLM_API_KEY=api_key,
         EXECUTOR_LLM_MODEL="qwen4-35b-a3b-gsq-rco-iq3_xxs",
         EXECUTOR_LLM_TIMEOUT_SECONDS=300,
+        EXECUTOR_LLM_MAX_TOKENS=6144,
     )
 
 
@@ -104,3 +105,20 @@ def test_response_format_is_forwarded_to_the_request(mock_post, _get_settings):
     assert result == '{"body": "hola"}'
     _args, kwargs = mock_post.call_args
     assert kwargs["json"]["response_format"] == {"type": "json_object"}
+
+
+@patch.object(executor_llm_service, "get_settings", return_value=_settings())
+@patch("app.services.executor_llm_service.requests.post")
+def test_max_tokens_cap_is_forwarded_to_the_request(mock_post, _get_settings):
+    """E2E finding (job 2a9bf7dd): with no completion cap the local model
+    rambling up to the server default made one section take ~10 minutes
+    (~19k tokens at 32 tok/s). The client must send a configured max_tokens
+    cap on every executor call."""
+    mock_post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "ok"}}]
+    }
+
+    call_executor_model([{"role": "user", "content": "ping"}])
+
+    _args, kwargs = mock_post.call_args
+    assert kwargs["json"]["max_tokens"] == 6144

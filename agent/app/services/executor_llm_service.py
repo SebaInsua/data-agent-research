@@ -32,6 +32,10 @@ def call_executor_model(
         "model": settings.EXECUTOR_LLM_MODEL,
         "messages": messages,
         "stream": False,
+        # E2E finding: without a cap the local model rambles to the server
+        # default (~19k tokens/section ≈ 10 min at 32 tok/s). A recipe section
+        # needs ~2-3k tokens; the cap protects every executor call path.
+        "max_tokens": settings.EXECUTOR_LLM_MAX_TOKENS,
     }
     if response_format is not None:
         payload["response_format"] = response_format

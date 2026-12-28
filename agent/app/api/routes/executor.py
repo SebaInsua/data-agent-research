@@ -25,6 +25,10 @@ executor_execution_router = APIRouter()
 
 EXECUTOR_INSTANCE = "/v1/executor-executions"
 MAX_REQUEST_BYTES = 64 * 1024
+# E2E finding (job daec5951): a full recipe book needs ~28 min of content; the
+# 30-min cap rejected the backend's 40-min deadline at claim time. 60 min keeps
+# the runaway guard while leaving room for local-model throughput.
+MAX_DEADLINE_MINUTES = 60
 
 
 def _http_error(status_code: int, code: str, title: str, detail: str, instance: str, retryable: bool = False, **extra):
@@ -96,10 +100,10 @@ def _parse_deadline(deadline_at_str: str, instance: str) -> datetime:
         )
 
     deadline_minutes = time_diff.total_seconds() / 60
-    if deadline_minutes > 30:
+    if deadline_minutes > MAX_DEADLINE_MINUTES:
         _http_error(
             status.HTTP_400_BAD_REQUEST, "INVALID_REQUEST", "Invalid Request",
-            f"Deadline exceeds maximum of 30 minutes (requested {deadline_minutes:.0f})", instance,
+            f"Deadline exceeds maximum of {MAX_DEADLINE_MINUTES} minutes (requested {deadline_minutes:.0f})", instance,
         )
     return deadline_at
 

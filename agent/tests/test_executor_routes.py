@@ -179,6 +179,33 @@ def test_executor_route_rejects_past_deadline(client):
     assert response.status_code == 400
 
 
+def test_executor_route_accepts_deadline_up_to_60_minutes(client):
+    """E2E finding (job daec5951): a full recipe book needs ~28 min of content;
+    the backend's 40-min deadline was rejected at claim time by the agent-side
+    30-min cap (400 Bad Request, job never started). The cap rises to 60."""
+    body = _valid_body()
+    body["deadline_at"] = (datetime.now(timezone.utc) + timedelta(minutes=40)).isoformat()
+    response = client.post(
+        "/v1/executor-executions",
+        json=body,
+        headers=_auth() | {"Idempotency-Key": "key-40min"},
+    )
+    assert response.status_code == 202
+
+
+def test_executor_route_rejects_deadline_over_60_minutes(client):
+    """The 60-min cap still rejects a runaway deadline."""
+    body = _valid_body()
+    body["deadline_at"] = (datetime.now(timezone.utc) + timedelta(minutes=61)).isoformat()
+    response = client.post(
+        "/v1/executor-executions",
+        json=body,
+        headers=_auth() | {"Idempotency-Key": "key-61min"},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "INVALID_REQUEST"
+
+
 def test_executor_route_idempotent_replay(client):
     headers = _auth() | {"Idempotency-Key": "key-1"}
     body = _valid_body()
