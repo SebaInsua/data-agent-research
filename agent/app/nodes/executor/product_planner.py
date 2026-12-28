@@ -139,9 +139,16 @@ def _guide_elements(purpose):
 
 
 def _sanitize_format_elements(raw):
-    """Keep only usable {type, topic} entries from the model payload; drop junk."""
+    """Keep only usable {type, topic} entries from the model payload; drop junk.
+
+    E2E finding (job 3c73675c): uncapped, the model proposed 11 elements and the
+    content phase ran 17 drafts (~34 min at concurrency 2), blowing the job
+    deadline. The cap keeps the workload inside the time budget (order preserved,
+    junk dropped before capping).
+    """
     if not isinstance(raw, list):
         return []
+    max_elements = max(1, get_settings().EXECUTOR_MAX_FORMAT_ELEMENTS)
     elements = []
     for item in raw:
         if not isinstance(item, dict):
@@ -151,7 +158,7 @@ def _sanitize_format_elements(raw):
             continue
         topic = " ".join(str(item.get("topic") or "").split())
         elements.append({"type": element_type, "topic": topic})
-    return elements
+    return elements[:max_elements]
 
 
 def _derive_spec(brief):
@@ -230,8 +237,20 @@ def _propose_outline(brief, purpose):
     prompt = (
         f"Propone un outline de como maximo {max_sections} capitulos para este producto digital. "
         f"La finalidad del producto es '{purpose}'. "
+        # S1 (odd/tasks/executor-e2e-hardening.md): E2E run 13 showed a recipe-book
+        # outline collapsing into 4 book-level sections with all 25 recipes in one
+        # (a 10k+ token draft blowing the output cap). The cap above is not a target:
+        # distribute a promised recipe/unit count into small recipe chapters.
+        "Si el producto promete una cantidad de recetas o unidades (por ejemplo "
+        "'25 recetas'), distribui el contenido principal en capitulos de recetas de "
+        "aproximadamente 3 a 4 recetas cada uno (25 recetas -> unos 7 u 8 capitulos "
+        "de recetas), ademas de las secciones de apoyo (intro, lista de compras, "
+        "como usar, precio); cada capitulo debe poder generarse en una sola "
+        "respuesta JSON. "
         f"Guia de elementos de formato candidatos para esa finalidad: "
         f"{json.dumps(guide_types, ensure_ascii=False)}. "
+        f"Propone como maximo {max(1, get_settings().EXECUTOR_MAX_FORMAT_ELEMENTS)} "
+        "elementos de formato, priorizando los que mas sumen al producto. "
         "Puedes agregar o quitar elementos segun el producto; cada elemento indica su "
         "tipo y un topic breve. "
         'Responde SOLO con JSON: {"outline": ["titulo", ...], ' 

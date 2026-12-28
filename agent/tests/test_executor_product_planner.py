@@ -333,6 +333,7 @@ def test_media_plan_disabled_emits_empty_lists(monkeypatch):
         "get_settings",
         lambda: SimpleNamespace(
             EXECUTOR_MAX_OUTLINE_SECTIONS=10,
+            EXECUTOR_MAX_FORMAT_ELEMENTS=4,
             EXECUTOR_MEDIA_PLAN_ENABLED=False,
         ),
     )
@@ -464,6 +465,26 @@ def test_format_elements_llm_discretion_and_sanitization(monkeypatch):
     assert elements[1]["topic"] == "rutina diaria"
 
 
+def test_format_elements_are_capped(monkeypatch):
+    """E2E finding (job 3c73675c): the model proposed 11 format elements, so the
+    content phase ran 17 LLM drafts (~34 min wall at concurrency 2) and blew the
+    job deadline. EXECUTOR_MAX_FORMAT_ELEMENTS keeps the content workload inside
+    the job's time budget; sanitization keeps order and drops junk before capping."""
+    elements = [{"type": f"tipo-{i}", "topic": f"tema {i}"} for i in range(11)]
+    payload = json.dumps(
+        {"outline": ["Introduccion"], "format_elements": elements},
+        ensure_ascii=False,
+    )
+    monkeypatch.setattr(
+        pp, "call_executor_model", lambda messages, response_format=None: payload
+    )
+
+    spec = pp.product_planner({"brief": TEACH_BRIEF})["spec"]
+
+    assert len(spec["format_elements"]) == 4
+    assert [e["type"] for e in spec["format_elements"]] == ["tipo-0", "tipo-1", "tipo-2", "tipo-3"]
+
+
 def test_format_elements_survive_model_failure(monkeypatch):
     """S1: con el modelo caido el outline se deriva y los elementos caen a la guia."""
     def unavailable(messages, response_format=None):
@@ -531,3 +552,27 @@ def test_image_queries_malformed_values_fall_back_to_deterministic(monkeypatch):
     assert by_section["Como usar el producto"] == "persona cocinando"
     assert by_section["Recetas"] == pp._build_image_query("Recetas", spec)
     assert by_section["Introduccion"] == pp._build_image_query("Introduccion", spec)
+
+
+def test_outline_prompt_distributes_promised_recipes(monkeypatch):
+    """E2E run 13 (job 696389dc, odd/tasks/executor-e2e-hardening.md S1): the
+    planner proposed a 4-section book outline ('como maximo 10 capitulos' is a
+    cap, not a target) and put ALL 25 recipes in one section -> a 10k+ token
+    draft that blew the output cap (502 structured_output_failed). The prompt
+    must instruct the model to distribute a promised recipe count into
+    ~3-4-recipe chapters so each section's structured JSON fits the budget."""
+    prompts = []
+
+    def capture(messages, response_format=None):
+        prompts.append(messages[-1]["content"])
+        return json.dumps({"outline": ["Introduccion", "Recetas"], "format_elements": []})
+
+    monkeypatch.setattr(pp, "call_executor_model", capture)
+
+    pp._propose_outline({"concept": "Recetario low carb con 25 recetas"}, "recetario")
+
+    assert prompts, "the outline prompt must be sent"
+    prompt = prompts[0]
+    assert "3 a 4 recetas" in prompt
+    assert "capitulos de recetas" in prompt
+    assert "una sola respuesta" in prompt
