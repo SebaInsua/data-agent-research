@@ -1516,3 +1516,36 @@ def test_structured_flag_off_pins_the_plain_text_path(monkeypatch):
 
 
 
+
+
+def test_malformed_payload_retry_appends_shape_reminder(monkeypatch):
+    """E2E run 13 (job 696389dc, odd/tasks/executor-e2e-hardening.md S2): three
+    sections returned valid JSON without the 'body' key and retry_with_backoff
+    re-sent the identical prompt, missing the shape 3x. After the first failed
+    attempt the retry must carry an explicit shape reminder so the model can
+    correct the envelope; the first attempt must not carry it."""
+    prompts = []
+
+    def wrong_then_right(messages, response_format=None):
+        prompts.append(messages[-1]["content"])
+        if len(prompts) == 1:
+            return json.dumps({"contenido": "texto sin la clave body"}, ensure_ascii=False)
+        return json.dumps(
+            {"body": "Cuerpo valido de la seccion con suficientemente largo. " * 8},
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(cg, "get_settings", lambda: _resilience_settings())
+    monkeypatch.setattr(cg, "call_executor_model", wrong_then_right)
+
+    spec = {"first_version": "Recetario: 25 recetas", "outline": ["Seccion"]}
+    ok, chapter, value = cg._draft_with_retry(
+        spec, "Seccion", _resilience_settings(), structured=True,
+    )
+
+    assert ok is True
+    assert value.startswith("Cuerpo valido")
+    assert len(prompts) == 2
+    assert "Recordatorio de formato" not in prompts[0]
+    assert "Recordatorio de formato" in prompts[1]
+    assert '"body"' in prompts[1]

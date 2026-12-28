@@ -262,8 +262,20 @@ def _structured_body(content):
     return body
 
 
-def _draft_section(spec, chapter_title, element=None, min_chars=0, structured=False, glossary=None):
+def _draft_section(spec, chapter_title, element=None, min_chars=0, structured=False, glossary=None, corrective=False):
     prompt = _draft_section_prompt(spec, chapter_title, element, glossary=glossary)
+    if corrective:
+        # S2 (odd/tasks/executor-e2e-hardening.md): after a failed attempt the retry
+        # carries an explicit shape reminder. E2E run 13 re-sent the identical prompt
+        # after a wrong-shape payload and missed the shape 3x; the model needs the
+        # exact envelope spelled out to correct it.
+        prompt = (
+            prompt
+            + "\n\nRecordatorio de formato obligatorio: la respuesta debe ser un unico "
+            'objeto JSON {"body": "<texto completo de la seccion>"} con la clave exacta '
+            '"body". No uses otras claves, no envuelvas el texto en markdown de codigo '
+            "ni devuelvas el texto suelto."
+        )
     if structured:
         # S3 (odd/tasks/executor-quality-wave-3.md): request a JSON object and validate
         # {"body": "..."}; a malformed payload raises _SectionOutputError, retried like
@@ -312,11 +324,21 @@ def _draft_with_retry(spec, chapter_title, settings, element=None, structured=Fa
     _SectionOutputError and joins the same transient retry policy; exhaustion records
     it as the section's error with its detail.
     """
-    ok, value, error, _kind = retry_with_backoff(
-        lambda: _draft_section(
+    # S2 (odd/tasks/executor-e2e-hardening.md): the retry carries a corrective shape
+    # reminder from the second attempt onward (the first attempt may fail on payload
+    # shape; re-sending the identical prompt repeats the same miss).
+    attempt_box = {"n": 0}
+
+    def _attempt():
+        corrective = attempt_box["n"] >= 1
+        attempt_box["n"] += 1
+        return _draft_section(
             spec, chapter_title, element, min_chars=_min_section_chars(settings),
-            structured=structured, glossary=glossary,
-        ),
+            structured=structured, glossary=glossary, corrective=corrective,
+        )
+
+    ok, value, error, _kind = retry_with_backoff(
+        _attempt,
         attempts=max(1, settings.EXECUTOR_CONTENT_MAX_ATTEMPTS),
         backoff_base=settings.EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS,
         transient_errors=(
