@@ -76,3 +76,17 @@ sections failed fast). Pace: 3.04 min/job at conc 2.
 L4 — Run 15 (`fb927d82`): one variable — backend `EXECUTOR_JOB_DEADLINE_MINUTES=55`
 (agent unchanged: pc2, cap 8192, conc 2, outline default 10). Levers held in reserve:
 outline cap 8 (12 jobs), conc 3, cap 6144.
+
+L5 — Run 15 (`fb927d82`, deadline 55): **SUCCEEDED in 43.3 min of content** — the
+first executor run to complete after 15 attempts. Product verified against the brief:
+14 sections (Portada + 9 capitulos + 4 elements), 93,544 chars, **25 unique recipes
+R-01..R-25** (= promised_recipe_count), warnings [] errors [], sections_ok 14 /
+failed 0, provenance outline=llm. Recipe cards carry porciones/tiempo/dificultad/
+ingredientes en medidas caseras/pasos; voseo rioplatense; 0 CJK artifacts;
+supermercado x34, barrio x20. spec: marketplace=hotmart, format=PDF, price_band=None;
+bonus_plan [weekly_planner, checklist]; media_plan needed for Portada. Backend:
+`review_required`, version 1, 1 attempt succeeded. Gaps for the publish verdict:
+no price/launch section in the book (price_band None), weekly_planner bonus derived
+but no matching section, proofread was disabled for the run (deep proofread of the
+25 recipes pending), and the brief-derivation contamination (title_stem "academia
+digital de ventas") still needs a manual correction upstream.
