@@ -222,6 +222,166 @@ def _sanitize_outline(raw, max_sections):
     return [title for title in titles if title][:max_sections]
 
 
+# --- Outline contract (S5, odd/tasks/executor-quality-stabilization.md) ---
+# The outline used to depend on each run's luck: run 15 proposed a thematic outline
+# with Portada (25/25 recipes, best product) and run 16 proposed «Recetas 1-4/5-8/...»
+# ranges without Portada (23/25). Nothing validated it. The S1 prompt hint is the
+# first line of defense; these invariants are the net. Titles are free text, so the
+# parsing is best-effort ("parse with what there is"): an outline that declares no
+# parseable counts simply skips the count invariants.
+
+# Cover/presentation section presence (invariant 3): a title matching any of these
+# (accent-free, numbering stripped) is a presentation section.
+_COVER_HINTS = ("portada", "cover", "presentacion")
+# A chapter reads as a recipe chapter when its title carries these keywords and is
+# not a support section that merely mentions recipes.
+_RECIPE_CHAPTER_KEYWORDS = ("recetas", "recipes")
+_RECIPE_SUPPORT_HINTS = (
+    "como usar", "lista de compras", "lista de la compra", "precio", "lanzamiento",
+    "introduccion", "presentacion", "portada", "conclusion", "bienvenida", "aviso",
+)
+# Declared ranges («Recetas 5-8») and counts («25 recetas») inside chapter titles.
+_TITLE_RANGE_RE = re.compile(r"\b(\d{1,3})\s*[-–—]\s*(\d{1,3})\b")
+_TITLE_COUNT_RE = re.compile(r"\b(\d{1,3})\s*(?:recetas?|recipes?)\b")
+
+
+def _title_declared_recipe_count(title):
+    """Best-effort parse of a recipe count declared in a chapter title.
+
+    «Recetas 5-8» -> 4 (inclusive range), «25 recetas» -> 25; None when the title
+    declares nothing parseable (thematic titles like «Cap. 2 Desayunos»).
+    """
+    normalized = _normalize_for_matching(title)
+    range_match = _TITLE_RANGE_RE.search(normalized)
+    if range_match:
+        low, high = int(range_match.group(1)), int(range_match.group(2))
+        return high - low + 1 if low <= high else None
+    count_match = _TITLE_COUNT_RE.search(normalized)
+    return int(count_match.group(1)) if count_match else None
+
+
+def _is_recipe_chapter(title):
+    """Whether the title reads as a recipe chapter (not a support section)."""
+    normalized = _normalize_for_matching(_strip_numbering(title))
+    if not any(keyword in normalized for keyword in _RECIPE_CHAPTER_KEYWORDS):
+        return False
+    return not any(hint in normalized for hint in _RECIPE_SUPPORT_HINTS)
+
+
+def _has_presentation_section(outline):
+    """Whether the outline contains a Portada/presentation section."""
+    for title in outline:
+        normalized = _normalize_for_matching(_strip_numbering(title))
+        if any(hint in normalized for hint in _COVER_HINTS):
+            return True
+    return False
+
+
+def _outline_contract_violations(outline, promised, max_sections):
+    """Validate an LLM-proposed outline against the product's invariants (S5).
+
+    Returns a list of violation descriptions (empty = contract satisfied):
+    1. recipe chapters of 3-4 recipes when the product promises N
+       (25 -> 7-8 recipe chapters);
+    2. the declared recipe sum equals N, when the outline declares ranges/counts;
+    3. a Portada/presentation section when the media plan asks for section images
+       — _build_media_plan marks every non-skip section needed=True, so a plan with
+       needed entries requires a cover/presentation section (run 15 had one and was
+       the best product; run 16 lacked it and regressed);
+    4. the section cap — EXECUTOR_MAX_OUTLINE_SECTIONS is reused (sanitization
+       already truncates, so this is a contract backstop, never a new limit).
+    Titles are free text, so the count invariants only apply to what parses; a
+    product without a promised count applies only invariants 3 and 4.
+    """
+    violations = []
+    if len(outline) > max_sections:
+        violations.append(f"el outline excede el cap de {max_sections} capitulos")
+    recipe_titles = [title for title in outline if _is_recipe_chapter(title)]
+    declared_counts = [
+        count
+        for count in (_title_declared_recipe_count(title) for title in recipe_titles)
+        if count
+    ]
+    if promised:
+        oversized = [
+            title for title in recipe_titles
+            if (count := _title_declared_recipe_count(title)) and not 3 <= count <= 4
+        ]
+        if oversized:
+            violations.append(
+                "los capitulos de recetas deben declarar de 3 a 4 recetas cada uno: "
+                + ", ".join(oversized)
+            )
+        if recipe_titles and promised >= 3:
+            low = -(-promised // 4)
+            high = promised // 3
+            if not low <= len(recipe_titles) <= high:
+                violations.append(
+                    f"las {promised} recetas prometidas exigen de {low} a {high} capitulos "
+                    f"de recetas de 3 a 4; el outline tiene {len(recipe_titles)}"
+                )
+        if declared_counts and sum(declared_counts) != promised:
+            violations.append(
+                f"los capitulos de recetas declaran {sum(declared_counts)} recetas en total; "
+                f"el brief promete {promised}"
+            )
+    if (
+        get_settings().EXECUTOR_MEDIA_PLAN_ENABLED
+        and any(_section_needs_image(title) for title in outline)
+        and not _has_presentation_section(outline)
+    ):
+        violations.append(
+            "el plan de media pide imagenes para las secciones del producto: "
+            "el outline debe incluir una seccion de Portada/presentacion"
+        )
+    return violations
+
+
+def _outline_contract_hint(violations, promised, max_sections):
+    """Corrective hint for the ONE re-proposal: it states the violated invariants.
+
+    Same pattern as e2e-hardening S2 (corrective hint rides the retry prompt;
+    proven in run 15): the model needs to be told what failed explicitly.
+    """
+    parts = [
+        "El outline anterior no cumple el contrato de este producto; "
+        "corregi obligatoriamente esas violaciones:",
+    ]
+    parts.extend(f"- {violation}" for violation in violations)
+    if promised:
+        low = -(-promised // 4)
+        high = promised // 3
+        parts.append(
+            f"Distribui las {promised} recetas en de {low} a {high} capitulos de "
+            "recetas de 3 a 4 recetas, declarando rangos explicitos en los titulos "
+            "(ej. 'Recetas 1-4', 'Recetas 5-8') que sumen exactamente "
+            f"{promised} recetas."
+        )
+    parts.append(f"El outline no puede exceder {max_sections} capitulos en total.")
+    return " ".join(parts)
+
+
+def _repropose_outline(prompt, hint, promised, max_sections):
+    """S5: the ONE corrective re-proposal — the hint states the violated invariants.
+
+    Returns (outline, violations), or (None, None) when the model is unavailable
+    or the payload is unusable, so the caller keeps the original proposal.
+    """
+    try:
+        raw = call_executor_model(
+            [{"role": "user", "content": prompt + " " + hint}],
+            response_format={"type": "json_object"},
+        )
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            outline = _sanitize_outline(data.get("outline"), max_sections)
+            if outline:
+                return outline, _outline_contract_violations(outline, promised, max_sections)
+    except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return None, None
+
+
 def _propose_outline(brief, purpose):
     """Ask the model for an outline and the format elements for the product's purpose.
 
@@ -231,6 +391,13 @@ def _propose_outline(brief, purpose):
     S9 (odd/tasks/executor-quality-wave-2.md): the payload is validated
     structurally — a non-object JSON response is a schema violation that falls
     back to the derived outline, and non-string outline entries are dropped.
+    S5 (odd/tasks/executor-quality-stabilization.md): the proposed outline is
+    validated against the product contract; on violation ONE corrective re-proposal
+    rides a hint stating the violated invariants. When the re-proposal also
+    violates, the proposal with fewer violations wins (tie goes to the original)
+    and a warning surfaces — never a loop. The derived fallback is not a proposal
+    to contract-check. Returns (outline, source, format_elements, warnings); the
+    untouched path returns [] warnings so callers keep their previous shape.
     """
     max_sections = max(1, get_settings().EXECUTOR_MAX_OUTLINE_SECTIONS)
     guide_types = PURPOSE_ELEMENTS.get(purpose, [])
@@ -269,13 +436,32 @@ def _propose_outline(brief, purpose):
                 elements = _sanitize_format_elements(data.get("format_elements"))
                 if not elements:
                     elements = _guide_elements(purpose)
-                return outline, "llm", elements
+                promised = promised_recipe_count({
+                    "first_version": (brief.get("mvp_scope") or {}).get("first_version"),
+                })
+                violations = _outline_contract_violations(outline, promised, max_sections)
+                warnings = []
+                if violations:
+                    hint = _outline_contract_hint(violations, promised, max_sections)
+                    retry_outline, retry_violations = _repropose_outline(
+                        prompt, hint, promised, max_sections
+                    )
+                    if retry_outline is not None and len(retry_violations) < len(violations):
+                        outline = retry_outline
+                        violations = retry_violations
+                    if violations:
+                        warnings.append(
+                            "el outline no cumple el contrato del producto tras una "
+                            "re-propuesta: " + "; ".join(violations)
+                        )
+                return outline, "llm", elements, warnings
     except (ServiceUnavailableError, json.JSONDecodeError, TypeError, ValueError):
         pass
     return (
         [_sanitize_title(item) for item in _fallback_outline(brief)][:max_sections],
         "derived",
         _guide_elements(purpose),
+        [],
     )
 
 
@@ -475,7 +661,7 @@ def product_planner(state: ExecutorState, config: RunnableConfig | None = None) 
     report_node_progress(config, "product_planner")
     brief = state.get("brief") or {}
     spec = _derive_spec(brief)
-    outline, source, format_elements = _propose_outline(brief, spec["purpose"])
+    outline, source, format_elements, warnings = _propose_outline(brief, spec["purpose"])
     spec["outline"] = outline
     spec["outline_source"] = source
     spec["format_elements"] = format_elements
@@ -485,4 +671,13 @@ def product_planner(state: ExecutorState, config: RunnableConfig | None = None) 
     else:
         spec["media_plan"] = []
         spec["bonus_plan"] = []
-    return {"spec": spec}
+    result = {"spec": spec}
+    # S5: 'warnings' has no state reducer — inherit the pre-existing state warnings
+    # (brief_loader's brief warnings) and append this node's contract warnings,
+    # never overwrite them (same pattern as content_generator). Absent on the
+    # untouched path so the result stays byte-identical for every valid outline
+    # (product_planner runs on every job).
+    merged_warnings = list(state.get("warnings") or []) + warnings
+    if merged_warnings:
+        result["warnings"] = merged_warnings
+    return result

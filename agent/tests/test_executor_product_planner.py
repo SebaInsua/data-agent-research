@@ -554,6 +554,207 @@ def test_image_queries_malformed_values_fall_back_to_deterministic(monkeypatch):
     assert by_section["Introduccion"] == pp._build_image_query("Introduccion", spec)
 
 
+# --- S5 (odd/tasks/executor-quality-stabilization.md): outline con contrato ---
+# Evidence: run 15 proposed a thematic outline with Portada (25/25 recipes, best
+# product); run 16 proposed «Recetas 1-4/5-8/...» ranges without Portada (23/25).
+# The S1 prompt hint is the first line of defense; the contract is the net: on
+# violation, ONE corrective re-proposal states the violated invariants (same
+# pattern as e2e-hardening S2), the best of two wins (tie -> original) and a
+# warning surfaces — never a loop.
+
+CONTRACT_HINT_MARKER = "no cumple el contrato"
+
+VALID_CONTRACT_OUTLINE = [
+    "Portada",
+    "Recetas 1-4: Desayunos y arranques del dia",
+    "Recetas 5-8: Entradas para compartir",
+    "Recetas 9-12: Ensaladas y bowls",
+    "Recetas 13-16: Platos principales",
+    "Recetas 17-19: Guisos y classicos",
+    "Recetas 20-22: Pescados y mariscos",
+    "Recetas 23-25: Postres y bebidas",
+    "Como usar el producto",
+    "Precio y lanzamiento",
+]  # 10 sections, 7 recipe chapters of 4/4/4/4/3/3/3 = 25, Portada present.
+
+# 7 recipe chapters, sizes 4/4/3/3/4/3/2 -> sum 23 (short of 25), one chapter
+# outside 3-4, and no Portada while the media plan needs section images.
+RANGE_OUTLINE_SHORT = [
+    "Recetas 1-4", "Recetas 5-8", "Recetas 9-11", "Recetas 12-14",
+    "Recetas 15-18", "Recetas 19-21", "Recetas 22-23",
+]
+
+# Portada present and ranges summing to 25, but one chapter declares 2 recipes
+# (outside 3-4): strictly fewer violations than RANGE_OUTLINE_SHORT.
+RANGE_OUTLINE_SIZE2 = [
+    "Portada", "Recetas 1-2", "Recetas 3-6", "Recetas 7-10",
+    "Recetas 11-14", "Recetas 15-18", "Recetas 19-22", "Recetas 23-25",
+]
+
+NO_COUNT_BRIEF = {
+    "concept": {"title_stem": "Recetario food trucks", "product_type": "guia_pdf"},
+    "mvp_scope": {"format": "pdf", "first_version": "variedad de sabores"},
+}
+
+
+def _stub_contract_model(monkeypatch, first_outline, retry_outline=None):
+    """Stub the model for contract tests: outline prompts answer `first_outline`,
+    or `retry_outline` when the prompt carries the corrective hint marker;
+    image-query prompts answer an empty queries payload. Returns the prompt log."""
+    prompts = []
+
+    def fake(messages, response_format=None):
+        prompt = messages[0]["content"]
+        prompts.append(prompt)
+        if '"queries"' in prompt:
+            return json.dumps({"queries": {}}, ensure_ascii=False)
+        if retry_outline is not None and CONTRACT_HINT_MARKER in prompt:
+            return json.dumps({"outline": retry_outline}, ensure_ascii=False)
+        return json.dumps({"outline": first_outline}, ensure_ascii=False)
+
+    monkeypatch.setattr(pp, "call_executor_model", fake)
+    return prompts
+
+
+def _outline_calls(prompts):
+    """Only the outline-proposal prompts (image-query calls excluded)."""
+    return [prompt for prompt in prompts if '"queries"' not in prompt]
+
+
+def test_valid_contract_outline_is_untouched(monkeypatch):
+    """S5 + risk item 3: an outline satisfying every invariant flows through
+    byte-identical — ONE outline call, no re-proposal, and the node result keeps
+    its exact previous shape ({"spec": ...}, no warnings key). product_planner
+    runs on EVERY job; the untouched path must not change."""
+    prompts = _stub_contract_model(monkeypatch, VALID_CONTRACT_OUTLINE)
+
+    result = pp.product_planner({"brief": BRIEF})
+
+    assert set(result) == {"spec"}
+    spec = result["spec"]
+    assert spec["outline"] == VALID_CONTRACT_OUTLINE
+    assert spec["outline_source"] == "llm"
+    assert len(_outline_calls(prompts)) == 1
+
+
+def test_thematic_outline_with_portada_stays_untouched(monkeypatch):
+    """Run 15's shape (thematic chapters + Portada): nothing parses as a recipe
+    count, so the chapter/sum invariants skip and the outline is not touched."""
+    prompts = _stub_contract_model(monkeypatch, [
+        "Portada", "Desayunos", "Almuerzos", "Cenas", "Postres",
+        "Como usar el producto", "Precio y lanzamiento",
+    ])
+
+    result = pp.product_planner({"brief": BRIEF})
+
+    assert set(result) == {"spec"}
+    assert len(_outline_calls(prompts)) == 1
+
+
+def test_ranges_not_summing_to_promised_repropose_with_hint(monkeypatch):
+    """S5: declared ranges summing short of the promise (23 vs 25) and a missing
+    Portada trigger ONE re-proposal carrying a hint that states what failed;
+    the corrected outline replaces it and no warning remains."""
+    prompts = _stub_contract_model(
+        monkeypatch, RANGE_OUTLINE_SHORT, VALID_CONTRACT_OUTLINE
+    )
+
+    result = pp.product_planner({"brief": BRIEF})
+
+    outline_calls = _outline_calls(prompts)
+    assert len(outline_calls) == 2
+    retry_prompt = outline_calls[1]
+    assert CONTRACT_HINT_MARKER in retry_prompt
+    # The hint states the violated invariants: the sum (23 vs 25) and the Portada.
+    assert "23" in retry_prompt and "25" in retry_prompt
+    assert "Portada" in retry_prompt
+    assert result["spec"]["outline"] == VALID_CONTRACT_OUTLINE
+    assert result["spec"]["outline_source"] == "llm"
+    assert set(result) == {"spec"}  # fully corrected -> no warning
+
+
+def test_second_invalid_proposal_keeps_best_of_two_with_warning(monkeypatch):
+    """S5: when the re-proposal violates fewer invariants (1 vs 3) it wins, and
+    the remaining violations surface as a warning (honest degradation)."""
+    _stub_contract_model(monkeypatch, RANGE_OUTLINE_SHORT, RANGE_OUTLINE_SIZE2)
+
+    result = pp.product_planner({"brief": BRIEF})
+
+    assert result["spec"]["outline"] == RANGE_OUTLINE_SIZE2
+    warnings = result["warnings"]
+    assert warnings and any("contrato" in warning for warning in warnings)
+
+
+def test_equal_violations_keep_original_with_warning(monkeypatch):
+    """S5: when the re-proposal violates no less than the original, the original
+    wins (tie-break) and a warning surfaces — exactly two calls, never a loop."""
+    prompts = _stub_contract_model(monkeypatch, RANGE_OUTLINE_SHORT)
+
+    result = pp.product_planner({"brief": BRIEF})
+
+    assert len(_outline_calls(prompts)) == 2  # original + one corrective, no loop
+    assert result["spec"]["outline"] == RANGE_OUTLINE_SHORT
+    assert result["warnings"]
+
+
+def test_without_promised_count_only_cover_and_cap_apply(monkeypatch):
+    """S5: a product that promises no recipe count skips the chapter/sum
+    invariants; the cover invariant still applies and its absence triggers the
+    ONE re-proposal (hint states the missing Portada, not recipe math)."""
+    prompts = _stub_contract_model(
+        monkeypatch,
+        ["Introduccion", "Recetas saladas", "Como usar el producto"],
+        ["Portada", "Recetas saladas", "Como usar el producto"],
+    )
+
+    result = pp.product_planner({"brief": NO_COUNT_BRIEF})
+
+    outline_calls = _outline_calls(prompts)
+    assert len(outline_calls) == 2
+    retry_prompt = outline_calls[1]
+    assert CONTRACT_HINT_MARKER in retry_prompt
+    assert "Portada" in retry_prompt
+    # No recipe-count invariant fired: the corrective guidance for distributing a
+    # promised count (and the 'prometidas' violation wording) is absent.
+    assert "prometidas" not in retry_prompt
+    assert "Distribui las" not in retry_prompt
+    assert result["spec"]["outline"] == [
+        "Portada", "Recetas saladas", "Como usar el producto",
+    ]
+
+
+def test_without_promised_count_cover_outline_untouched(monkeypatch):
+    """S5: with a Portada present and no promised count, the outline is valid
+    and flows through byte-identical (one call, no warnings)."""
+    prompts = _stub_contract_model(monkeypatch, [
+        "Portada", "Recetas saladas", "Como usar el producto",
+    ])
+
+    result = pp.product_planner({"brief": NO_COUNT_BRIEF})
+
+    assert set(result) == {"spec"}
+    assert len(_outline_calls(prompts)) == 1
+
+
+def test_derived_fallback_outline_skips_contract(monkeypatch):
+    """S5: the deterministic fallback is not a proposal to contract-check; with
+    the model down there is no corrective re-proposal and the result keeps its
+    previous shape (risk item 3: the untouched path stays byte-identical)."""
+    calls = []
+
+    def counting_unavailable(messages, response_format=None):
+        calls.append(messages[0]["content"])
+        raise ServiceUnavailableError("down")
+
+    monkeypatch.setattr(pp, "call_executor_model", counting_unavailable)
+
+    result = pp.product_planner({"brief": BRIEF})
+
+    assert set(result) == {"spec"}
+    assert result["spec"]["outline_source"] == "derived"
+    assert len(_outline_calls(calls)) == 1  # no corrective retry against a dead model
+
+
 def test_outline_prompt_distributes_promised_recipes(monkeypatch):
     """E2E run 13 (job 696389dc, odd/tasks/executor-e2e-hardening.md S1): the
     planner proposed a 4-section book outline ('como maximo 10 capitulos' is a
