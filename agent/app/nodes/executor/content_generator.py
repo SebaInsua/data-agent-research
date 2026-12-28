@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -33,6 +34,37 @@ _DEFAULT_PROOFREAD_RICH_MIN_REMAINING_SECONDS = 600.0
 _DEFAULT_PROOFREAD_BUDGET_PER_SECTION = 240.0
 _DEFAULT_GLOSSARY_WAVE_SIZE = 4
 _DEFAULT_SECTION_STRUCTURED_OUTPUT = True
+
+# S1 (odd/tasks/executor-section-retry.md): second pass for sections lost to transient
+# service errors. The REAL default (config.py) is enabled=True with a 60.0s cooldown;
+# the getattr fallback here is INERT (False) so settings doubles that predate the field
+# (the existing SimpleNamespace fakes) keep the pre-retry behavior byte-identically.
+_DEFAULT_SECTION_RETRY_ENABLED = False
+_DEFAULT_SECTION_RETRY_COOLDOWN_SECONDS = 60.0
+
+
+def _section_retry_enabled(settings):
+    """Toggle of the section retry pass (S1); inert fallback for pre-field doubles."""
+    return bool(getattr(settings, "EXECUTOR_SECTION_RETRY_ENABLED", _DEFAULT_SECTION_RETRY_ENABLED))
+
+
+def _section_retry_cooldown_seconds(settings):
+    """Cooldown slept ONCE before the retry pass (S1); mirrors the config.py default."""
+    return float(getattr(
+        settings, "EXECUTOR_SECTION_RETRY_COOLDOWN_SECONDS", _DEFAULT_SECTION_RETRY_COOLDOWN_SECONDS
+    ))
+
+
+def _lifecycle_stopped(lifecycle_check):
+    """True when the lifecycle check currently signals a stop (None/absent = proceed).
+
+    S1 (odd/tasks/executor-section-retry.md): the retry pass respects the lifecycle
+    through this check only — no new deadline math (the worker closure already stops
+    at the deadline).
+    """
+    if lifecycle_check is None:
+        return False
+    return bool(lifecycle_check())
 
 # S6 (odd/tasks/executor-quality-stabilization.md, T6): per-type density minimums. The
 # code defaults ARE the spec values (3000/1500) and are read with getattr so the fields
@@ -906,6 +938,14 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
     spec defaults); below it the draft retries with a corrective hint and, when the
     attempts stay thin, the section survives with its content and an honest warning —
     sections are never lost to density. Bodies above the threshold are untouched.
+
+    S1 (odd/tasks/executor-section-retry.md, T1): after the waves, jobs that failed
+    (ok == False) get ONE second pass — sequentially in outline order through the same
+    _run_job path, after a single EXECUTOR_SECTION_RETRY_COOLDOWN_SECONDS cooldown
+    (EXECUTOR_SECTION_RETRY_ENABLED, default true in config.py). A successful retry
+    replaces the failed result; a failed retry keeps the original error (final, never
+    a loop). The lifecycle check gates the whole pass and each retry: a stop suppresses
+    the retry (the job keeps its original error). Inert when nothing failed.
     """
     report_node_progress(config, "content_generator")
     lifecycle_check = None
@@ -973,6 +1013,28 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
         # extraction after the last wave.
         if wave_index < len(waves) - 1:
             glossary_box["text"] = _extract_wave_glossary(wave, wave_results)
+
+    # S1 (odd/tasks/executor-section-retry.md): ONE second pass over the jobs that
+    # failed after the waves (run 17 lost 2 sections to ServiceUnavailableError).
+    # When at least one failed, the flag is on and the lifecycle is not stopped: sleep
+    # the cooldown ONCE, then re-run each failed job ONCE, sequentially in outline
+    # order, through the same _run_job closure (glossary/sanitization/error handling
+    # shared). Before each retry the lifecycle is consulted: a stop suppresses that
+    # retry and the job keeps its original error. A successful retry replaces the
+    # failed result (the section enters `sections` with its warnings, the error
+    # disappears); a failed retry keeps the original error unchanged. Exactly one
+    # pass — never a loop. Inert path (no failures / flag off / already stopped):
+    # byte-identical to before — no sleep, no extra calls.
+    failed_indexes = [
+        index for index, result in enumerate(results) if result[0] is False
+    ]
+    if failed_indexes and _section_retry_enabled(settings) and not _lifecycle_stopped(lifecycle_check):
+        time.sleep(_section_retry_cooldown_seconds(settings))
+        for index in failed_indexes:
+            if _lifecycle_stopped(lifecycle_check):
+                # Stop suppresses this retry: the job keeps its original error.
+                continue
+            results[index] = _run_job(jobs[index])
 
     sections = []
     section_metas = []

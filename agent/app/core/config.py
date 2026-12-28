@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     EXECUTOR_CONTENT_MAX_ATTEMPTS: int = 3
     # Base del backoff (segundos); el delay del intento n es base * 2**(n-1).
     EXECUTOR_CONTENT_RETRY_BACKOFF_SECONDS: float = 2.0
+    # S1 (odd/tasks/executor-section-retry.md): segunda pasada para secciones perdidas
+    # por errores transitorios del servicio (run 17: 2 secciones perdidas por
+    # ServiceUnavailableError). Tras las oleadas, cada job fallido se re-ejecuta UNA
+    # vez en orden de outline, tras un cooldown de EXECUTOR_SECTION_RETRY_COOLDOWN_SECONDS
+    # (dormido una sola vez); un segundo fallo es final. El stop del lifecycle suprime
+    # el reintento (el job conserva su error original). Sin fallos: ruta inerte.
+    EXECUTOR_SECTION_RETRY_ENABLED: bool = True
+    EXECUTOR_SECTION_RETRY_COOLDOWN_SECONDS: float = 60.0
     # Pasada de proofreading (correccion de erratas) despues de redactar cada seccion.
     # Best-effort: degrada al borrador si el modelo falla o perturba tokens R-NN. Se puede
     # apagar para ahorrar ~la mitad de las llamadas LLM del generador (A/B calidad vs velocidad).
