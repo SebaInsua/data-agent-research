@@ -15,6 +15,7 @@ Mirrors the ResearchFlow job service, adapted to the executor domain:
 """
 
 import json
+import os
 import logging
 import threading
 import time
@@ -166,7 +167,11 @@ def create_executor_job_from_initial_request(
 
     attempt_id = uuid4()
     execution_id = uuid4()
-    deadline_at = datetime.now(timezone.utc) + timedelta(minutes=15)
+    # The agent accepts deadlines up to 60 minutes (MAX_DEADLINE_MINUTES);
+    # the default keeps the historical 15-minute budget when
+    # EXECUTOR_JOB_DEADLINE_MINUTES is unset.
+    deadline_minutes = int(os.getenv("EXECUTOR_JOB_DEADLINE_MINUTES", "15"))
+    deadline_at = datetime.now(timezone.utc) + timedelta(minutes=deadline_minutes)
     payload = {
         "contract_version": "1.0",
         "job_id": str(job["id"]),
