@@ -24,6 +24,14 @@ class Settings(BaseSettings):
     # (odd/tasks/executor-quality-hardening.md S1/T1, antes 300s).
     EXECUTOR_LLM_TIMEOUT_SECONDS: int = 600
     EXECUTOR_LLM_MAX_TOKENS: int = 6144
+    # S1 (odd/tasks/executor-quality-stabilization.md): temperatura y seed explicitos
+    # del ejecutor. Unset -> se OMITEN del payload (default del server, comportamiento
+    # historico; las corridas 15/16 variaron por sampling al default). Seteados ->
+    # viajan en el payload de cada llamada para estabilizar la calidad.
+    EXECUTOR_LLM_TEMPERATURE: float | None = None
+    EXECUTOR_LLM_SEED: int | None = None
+    # S2, odd/tasks/executor-quality-stabilization.md: gate de completitud de recetas en el assembler
+    EXECUTOR_ENFORCE_RECIPE_COUNT: bool = True
     # Cuantas secciones redacta en paralelo el generador de contenido. Paralelismo alto
     # contra una sola instancia Strata causa contencion y timeouts (job 2daa4c6f: 4 de 10
     # secciones fallaron con concurrency 6); se mantiene bajo (antes 6).

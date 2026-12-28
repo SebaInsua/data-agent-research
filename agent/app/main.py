@@ -29,6 +29,7 @@ from app.services.research_execution_store import (
 )
 from app.api.routes.executor import executor_execution_router
 from app.graph.executor.graph import build_executor_graph
+from app.nodes.executor.assemble_product import assemble_product
 from app.services.executor_execution_store import ExecutorExecutionStore
 
 # Populate os.environ from agent/.env at import time: the research routes read
@@ -750,6 +751,60 @@ async def _bounded_executor_worker_task(store, executor_graph, execution_id: str
                 )
                 return True, 'cancelled', None
             if stop_reason == 'deadline_exceeded':
+                # S3 (odd/tasks/executor-quality-stabilization.md): partial salvage.
+                # The deadline latch used to discard everything generated so far
+                # (run 14 lost 10 finished sections at 42.5 min with a NULL product).
+                # When sections exist, assemble the partial product with
+                # assemble_product (reused as-is; its honest outline-completeness
+                # validation emits one warning per outline section without content)
+                # and finalize the job as succeeded with metadata["salvaged"] = True.
+                # With nothing to salvage — or a salvage failure — the current
+                # behavior is intact (failed via the store's deadline_exceeded
+                # mechanism). Cancellation is untouched: it carries no product.
+                partial_sections = final_state.get('sections') or []
+                salvaged_product = None
+                if partial_sections:
+                    try:
+                        salvaged = assemble_product({
+                            "executor_id": graph_input.get("executor_id"),
+                            "spec": final_state.get("spec") or {},
+                            "sections": partial_sections,
+                            "errors": final_state.get("errors") or [],
+                            "warnings": final_state.get("warnings") or [],
+                        })
+                        salvaged_product = salvaged.get("product")
+                        if salvaged_product is not None:
+                            salvaged_product.setdefault("metadata", {})["salvaged"] = True
+                    except Exception as exc:
+                        logger.warning(
+                            f"Executor {execution_id}: partial salvage failed; discarding: {exc}"
+                        )
+                        salvaged_product = None
+
+                if salvaged_product is not None:
+                    print(f"[INFO] Executor {execution_id} deadline exceeded at section boundary; salvaged {len(partial_sections)} partial section(s); finalizing succeeded/salvaged")
+                    size_bytes = len(json.dumps(salvaged_product).encode('utf-8'))
+                    if size_bytes > MAX_RESULT_SIZE_MIB * 1024 * 1024:
+                        print(f"[ERROR] Salvaged result size {size_bytes} exceeds {MAX_RESULT_SIZE_MIB} MiB limit")
+                        await _run_sync_call_to_completion(
+                            store.finalize_execution,
+                            execution_id=execution_id,
+                            state='failed',
+                            error_code='RESULT_TOO_LARGE',
+                            error_detail=f"Salvaged result size {size_bytes} bytes exceeds {MAX_RESULT_SIZE_MIB} MiB limit",
+                            fencing_token=fencing_token
+                        )
+                        return False, 'failed', {'error': 'RESULT_TOO_LARGE'}
+
+                    await _run_sync_call_to_completion(
+                        store.finalize_execution,
+                        execution_id=execution_id,
+                        state='succeeded',
+                        result_body=salvaged_product,
+                        fencing_token=fencing_token
+                    )
+                    return True, 'succeeded', salvaged_product
+
                 print(f"[INFO] Executor {execution_id} deadline exceeded at section boundary; finalizing failed/deadline_exceeded")
                 await _run_sync_call_to_completion(
                     store.finalize_execution,

@@ -39,6 +39,14 @@ def call_executor_model(
     }
     if response_format is not None:
         payload["response_format"] = response_format
+    # S1 (odd/tasks/executor-quality-stabilization.md): explicit temperature/seed.
+    # Unset -> omitted from the payload (server default, historical behavior
+    # preserved exactly); set -> travel in the payload of every executor call so
+    # sampling stops varying run to run.
+    if settings.EXECUTOR_LLM_TEMPERATURE is not None:
+        payload["temperature"] = settings.EXECUTOR_LLM_TEMPERATURE
+    if settings.EXECUTOR_LLM_SEED is not None:
+        payload["seed"] = settings.EXECUTOR_LLM_SEED
 
     try:
         response = requests.post(

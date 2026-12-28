@@ -9,13 +9,15 @@ from app.services import executor_llm_service
 from app.services.executor_llm_service import call_executor_model
 
 
-def _settings(api_key="test-key"):
+def _settings(api_key="test-key", temperature=None, seed=None):
     return SimpleNamespace(
         EXECUTOR_LLM_BASE_URL="http://127.0.0.1:8080/v1",
         EXECUTOR_LLM_API_KEY=api_key,
         EXECUTOR_LLM_MODEL="qwen4-35b-a3b-gsq-rco-iq3_xxs",
         EXECUTOR_LLM_TIMEOUT_SECONDS=300,
         EXECUTOR_LLM_MAX_TOKENS=6144,
+        EXECUTOR_LLM_TEMPERATURE=temperature,
+        EXECUTOR_LLM_SEED=seed,
     )
 
 
@@ -105,6 +107,42 @@ def test_response_format_is_forwarded_to_the_request(mock_post, _get_settings):
     assert result == '{"body": "hola"}'
     _args, kwargs = mock_post.call_args
     assert kwargs["json"]["response_format"] == {"type": "json_object"}
+
+
+@patch.object(executor_llm_service, "get_settings", return_value=_settings())
+@patch("app.services.executor_llm_service.requests.post")
+def test_temperature_and_seed_omitted_from_payload_when_unset(mock_post, _get_settings):
+    """S1 (odd/tasks/executor-quality-stabilization.md): with EXECUTOR_LLM_TEMPERATURE
+    and EXECUTOR_LLM_SEED unset, both keys are OMITTED from the payload — the server
+    defaults apply and the pre-S1 behavior is preserved exactly (runs 15/16 varied
+    because sampling fell to server defaults)."""
+    mock_post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "ok"}}]
+    }
+
+    call_executor_model([{"role": "user", "content": "ping"}])
+
+    _args, kwargs = mock_post.call_args
+    assert "temperature" not in kwargs["json"]
+    assert "seed" not in kwargs["json"]
+
+
+@patch.object(executor_llm_service, "get_settings",
+              return_value=_settings(temperature=0.3, seed=1234))
+@patch("app.services.executor_llm_service.requests.post")
+def test_temperature_and_seed_forwarded_to_payload_when_set(mock_post, _get_settings):
+    """S1 (odd/tasks/executor-quality-stabilization.md): when both envs are set,
+    temperature and seed travel in the payload of every executor call so sampling
+    stops varying run to run."""
+    mock_post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "ok"}}]
+    }
+
+    call_executor_model([{"role": "user", "content": "ping"}])
+
+    _args, kwargs = mock_post.call_args
+    assert kwargs["json"]["temperature"] == 0.3
+    assert kwargs["json"]["seed"] == 1234
 
 
 @patch.object(executor_llm_service, "get_settings", return_value=_settings())

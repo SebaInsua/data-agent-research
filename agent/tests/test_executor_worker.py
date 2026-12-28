@@ -304,9 +304,13 @@ def test_worker_finalizes_cancelled_when_cancellation_mid_loop(_planner, _genera
 
 @patch("app.nodes.executor.content_generator.call_executor_model", side_effect=_structured_aware_fake(WORKER_CONTENT_BODY))
 @patch("app.nodes.executor.product_planner.call_executor_model", return_value='{"outline": ["Introduccion", "Recetas", "Lanzamiento"]}')
-def test_worker_finalizes_deadline_exceeded_when_deadline_passed_mid_loop(_planner, _generator, monkeypatch):
-    """S2(c): deadline_at passed observed at a section boundary stops NEW sections; the
-    execution finalizes failed with the store's DEADLINE_EXCEEDED mechanism."""
+def test_worker_salvages_partial_product_when_deadline_passed_mid_loop(_planner, _generator, monkeypatch):
+    """S2(c) + S3 (odd/tasks/executor-quality-stabilization.md): deadline_at passed
+    observed at a section boundary stops NEW sections; when at least one section
+    exists the partial product is salvaged and the execution finalizes succeeded
+    with metadata["salvaged"] = True. (Pre-S3 this test pinned failed/
+    DEADLINE_EXCEEDED with the sections discarded; agent/tests/
+    test_executor_salvage.py pins the no-sections path.)"""
     from app.nodes.executor import content_generator as cg
 
     monkeypatch.setattr(
@@ -339,13 +343,14 @@ def test_worker_finalizes_deadline_exceeded_when_deadline_passed_mid_loop(_plann
 
     ok, state, result = _run_worker(store, graph)
 
-    assert ok is False
-    assert state == "failed"
+    assert ok is True
+    assert state == "succeeded"
     assert _generator.call_count == 1
     assert len(store.finalize_calls) == 1
-    assert store.finalize_calls[0]["state"] == "failed"
-    assert store.finalize_calls[0]["deadline_exceeded"] is True
-    assert store.finalize_calls[0]["error_code"] == "DEADLINE_EXCEEDED"
+    assert store.finalize_calls[0]["state"] == "succeeded"
+    salvaged = result
+    assert salvaged["metadata"]["salvaged"] is True
+    assert len(salvaged["content"]) == 1
 
 
 def _run_worker(store, graph):
