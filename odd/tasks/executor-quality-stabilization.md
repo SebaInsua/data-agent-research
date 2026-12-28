@@ -74,9 +74,9 @@ la decisión es determinística, no depende del reloj.
 | T2 | S2 | worker B | `c11fe5b` |
 | T3 | S3 | worker A (E2+E3) | `8e5438a` |
 | T4 | S4 | inline (parent) | `7494ef4` |
-| T5 | S5 | worker ola 2 | — |
-| T6 | S6 | worker ola 2 | — |
-| T7 | S7 | ola 3 | — |
+| T5 | S5 | worker ola 2 | `0d52ce3` |
+| T6 | S6 | worker ola 2 | `dfc7fab` |
+| T7 | S7 | worker ola 3 | `82785ee` |
 
 Olas: 1 = T1+T3+T4+T2 (mayor impacto observable); 2 = T5+T6; 3 = T7.
 
@@ -86,3 +86,34 @@ L1 — Solicitud original del usuario (verbatim): «Entonces fue una cuestion de
 necesito que podamos estabilizar un poco el resultado en cuanto a calidad, la
 velocidad realmente no es tan importante». Decisión de alcance (formulario): «Los 6,
 en 3 olas (recomendado)» y deadline «90 min (subir el cap)».
+
+L4 — Olas 2+3 ejecutadas y verificadas (2026-12-28):
+T5 `0d52ce3` (worker A): contrato de outline con 4 invariantes (capítulos 3-4
+recetas; suma = prometidas; Portada cuando media_plan pide imágenes; cap de
+secciones), UNA re-propuesta con hint, best-of-two con desempate por original +
+warning; outline válido/temático/derivado intocado (pins); herencia de warnings del
+brief (corrigió regresión real: los warnings del planner pisaban los del estado).
+T6 `dfc7fab` (worker B): densidad por tipo 3000/1500 vía getattr (defaults en
+código), `_DensityInsufficientError(_InsufficientContentError)`, hint en reintentos,
+supervivencia con warning al agotar, flag global 200 intacto. El worker escaló
+`interaction_required` antes de editar: la cláusula getattr (enforcement activo en
+todo double sin los campos) quebraba 4 archivos de tests commiteados fuera de
+superficie → decisión del parent Opción 1 (spec intacta; pines 0/0 en dobles de
+recipe_gate/salvage/worker y paddles ≥1500 en graph/worker; regla de honor: cero
+aserciones de comportamiento tocadas — auditada por el verificador). T7 `82785ee`
+(worker C, único writer con config.py): `EXECUTOR_PROOFREAD_BUDGET_PER_SECTION=240.0`,
+tier = min(asignación, remaining) con UNA lectura de reloj, skip honesto con el
+budget vinculante; 3 tests rich moved con override 3600.0 (intención preservada).
+Verificación independiente (olas 2+3, `gentle-ai-verify`): **S5-S7 MET, 0 blockers,
+6 advisories** (cap S5 backstop muerto; títulos temáticos no verificables; rich pasa
+a opt-in vía env — deliberado; edge S6 mira solo el último intento; mutación de
+workspace por launches iniciales del verificador — git status idéntico). Suite
+candidata 957 passed 0 failed (952 writer + 5 probes; 12 errors DB = ambiental,
+idénticos en baseline 923). Probes de interacción volcados del scratch y commiteados
+como `agent/tests/test_probe_wave23_verifier.py` (5 passed): S5×S2 outline corregido
+→ gate UNA pasada; S7×S6 sección flaca sobrevive con 2 warnings; S6×S2 supervivencia
++ gate en una corrida; herencia de warnings; techo de asignación con piso de reloj.
+FEATURE CERRADA: S1-S7 implementados, 23 commits desde origin/main (slice 7227
+líneas autoradas — boundary registrado; forma de entrega a decidir por el usuario).
+Restante: run 17 de prueba E2E (EN PAUSA hasta que el usuario levante el modelo
+rápido en pc1).
