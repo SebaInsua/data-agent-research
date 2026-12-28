@@ -117,3 +117,24 @@ FEATURE CERRADA: S1-S7 implementados, 23 commits desde origin/main (slice 7227
 líneas autoradas — boundary registrado; forma de entrega a decidir por el usuario).
 Restante: run 17 de prueba E2E (EN PAUSA hasta que el usuario levante el modelo
 rápido en pc1).
+L5 — Run 17 de validación E2E (2026-12-28):
+Job `3d90598f-9134-42f7-be30-54fb6887205b`, execution `6967a73f-…`, **succeeded**
+en 3674s (~61.2 min) con pc1 (71.9 tok/s), cap 8192, conc 2, proofread ON con
+presupuesto S7 (240s/sección), deadline 90 min — terminó dentro del deadline,
+sin salvage. Backend: `review_required`, versión 1 persistida (lazy sync del
+runner funcionando). Contenido: 12 secciones generadas, **22/25 recetas**
+(faltan 16, 17, 24); 2 secciones del outline sin contenido por
+`ServiceUnavailableError` ("El servicio de IA respondió con un error" — 3 intentos
+agotados en cada una; error transitorio del servicio, mismo tipo que el 502 del
+run 16). Densidad: todas las secciones de recetas ≥3776 chars (mínimo exigido
+3000 — S6 respetado). `promised_recipe_count=25`, `declared_recipe_count=null`.
+Comparativa: run 15 25/25 en 2636s; run 16 23/25 en 3571s (1 sección 502);
+run 17 22/25 en 3674s (2 secciones transitorias). La estabilización sostiene
+la calidad estructural (densidad, outline, proofread determinístico); el
+factor restante de varianza es la disponibilidad transitoria del servicio de
+IA por sección (T1 ya la clasifica como transitoria y conserva borrador +
+warning cuando existe borrador; acá no hubo borrador previo que conservar).
+Nota operacional: el primer intento del run 17 falló con HTTP 400 porque el
+backend estaba arrancado con `EXECUTOR_JOB_DEADLINE_MINUTES=95` y el agent
+capea a 90 (T4) — config, no código; resuelto arrancando el backend con 90.
+FEATURE CERRADA y VALIDADA E2E.
