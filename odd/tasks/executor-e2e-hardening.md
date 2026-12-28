@@ -63,3 +63,16 @@ repro: node + assemble salvage verified (1 section -> `succeeded`). Root cause: 
 planner's outline prompt caps at 10 without a target and never distributes a promised
 recipe count; '25 recetas' landed in one section (10k+ tokens -> 502) and the shape
 errors never got a corrective hint.
+
+L3 — Run 14 (`facc60c5`, execution `8157a512`, pc2, cap 8192, conc 2, deadline 40):
+**S1 confirmed** — an offline probe of `_propose_outline` with the same brief returned
+a 10-section outline (llm source, 25s): 7 recipe chapters of 3-4 recipes each
+(4+4+4+3+3+3+4 = 25) + 3 support sections, plus 4 format elements (recipe_card,
+checklist, table, weekly_plan). 14 content jobs, **42.5 min of content then
+DEADLINE_EXCEEDED** (latch finalized; `result_body` NULL, `error_body` empty). First
+run where sections actually drafted end to end (run 13 was fast because most
+sections failed fast). Pace: 3.04 min/job at conc 2.
+
+L4 — Run 15 (`fb927d82`): one variable — backend `EXECUTOR_JOB_DEADLINE_MINUTES=55`
+(agent unchanged: pc2, cap 8192, conc 2, outline default 10). Levers held in reserve:
+outline cap 8 (12 jobs), conc 3, cap 6144.
