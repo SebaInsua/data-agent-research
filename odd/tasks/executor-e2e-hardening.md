@@ -90,3 +90,19 @@ no price/launch section in the book (price_band None), weekly_planner bonus deri
 but no matching section, proofread was disabled for the run (deep proofread of the
 25 recipes pending), and the brief-derivation contamination (title_stem "academia
 digital de ventas") still needs a manual correction upstream.
+
+L6 — Run 16 (`8fd91093`, pc1 light 72 tok/s, proofread ON, rich 3600, deadline 60):
+**succeeded in 59.5 min — margin 30s to the deadline.** Product: 13 sections,
+79,695 chars, **23/25 recipes** (R-06/R-07 lost), 1 section failed ("Recetas 5-8",
+"El servicio de IA respondio con un error" = 502 after 3 attempts), 2 warnings
+(last section proofread skipped at ~95s remaining — draft kept; failed section has no
+content). sections_ok 13/1. Backend reconciled only via lazy per-job GET:
+`poll_executor_execution_until_terminal` budget is 240x5s = 20 min with a stale
+"15-min Agent deadline" comment — it gives up long before a 60-min run ends; run 15
+reconciled because it happened to be GET, run 16 needed a manual GET.
+
+Comparison: run 15 (no proofread) = 25/25, 0 failures, 43.3 min. Proofread ON cost
++16 min and completeness regressed; the 28-31 min estimate was 2x short (rich
+proofread of large sections is expensive). Recommendations: poller budget =
+deadline + margin; salvage on deadline; 502 resilience for normal-size chapters;
+deadline 70-90 or outline cap 8 to regain margin.
