@@ -11,9 +11,12 @@ crawler job, so the observation stays honest («seeded from search; product
 page not yet extracted»).
 
 A best-effort page fetch (cheap requests + regex strip) may observe a visible
-title/price; any fetch failure keeps the seed item unchanged. SearXNG is
-queried directly with ``requests`` because TrailSearchAdapter is async-only
-(httpx.AsyncClient) while the worker calls ``provider.collect`` synchronously.
+title/price, and (T3 / S2.2) reviews/sales counts when the fetched page
+payload actually exposes them — real numbers only, nothing fabricated;
+absent markers stay None. Any fetch failure keeps the seed item unchanged.
+SearXNG is queried directly with ``requests`` because TrailSearchAdapter is
+async-only (httpx.AsyncClient) while the worker calls ``provider.collect``
+synchronously.
 """
 import os
 import re
@@ -31,6 +34,38 @@ MAX_ITEMS = 8
 _TIMEOUT = (5, 15)
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
 _PRICE_RE = re.compile(r"(US\$|USD|R\$|BRL|\$|€)\s*([0-9][0-9.,]*)")
+
+# T3 (S2.2): observed commercial counts in the fetched page payload. The
+# structured JSON fields win; visible count text is the fallback. Markers
+# are conservative so marketing prose never fabricates a number: bare
+# «ventas» (sales techniques) is excluded — only «ventas vendidas» counts.
+_REVIEWS_JSON_RE = re.compile(r'"(?:totalReviews|ratingCount|reviewCount)"\s*:\s*(\d+)')
+_SALES_JSON_RE = re.compile(r'"(?:salesCount|totalSales)"\s*:\s*(\d+)')
+_REVIEWS_TEXT_RE = re.compile(
+    r"(\d[\d.,]*)\s*(?:reviews?|valoraciones|evaluaciones|opiniones)", re.I
+)
+_SALES_TEXT_RE = re.compile(
+    r"(\d[\d.,]*)\s*(?:sales|sold|vendidos|ventas vendidas)", re.I
+)
+
+
+def _parse_count(raw):
+    """Normalize an observed count string ("1.204", "1,204", "495") to int;
+    None when nothing numeric is observed. Count separators are thousands
+    separators, so every non-digit is dropped."""
+    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+    return int(digits) if digits else None
+
+
+def _observed_count(json_match, text_match):
+    """Structured payload field first, visible text as fallback."""
+    if json_match:
+        value = _parse_count(json_match.group(1))
+        if value is not None:
+            return value
+    if text_match:
+        return _parse_count(text_match.group(1))
+    return None
 
 
 def _in_domain(url: str, domain: str) -> bool:
@@ -157,8 +192,9 @@ class HotmartConnector(EvidenceProvider):
         return data.get("results") or []
 
     def _fetch_product(self, url: str) -> dict:
-        """Cheap best-effort page fetch: visible title/price only (mockable
-        seam). Raises on failure; callers keep the seed item anyway."""
+        """Cheap best-effort page fetch: visible title/price plus observed
+        reviews/sales counts when the payload exposes them (T3 / S2.2;
+        mockable seam). Raises on failure; callers keep the seed item anyway."""
         response = requests.get(
             url,
             headers={
@@ -181,7 +217,21 @@ class HotmartConnector(EvidenceProvider):
             price = _parse_price(price_match.group(2))
             if price is not None:
                 currency = price_match.group(1).upper()
-        return {"title": title, "price": price, "currency": currency}
+        reviews_count = _observed_count(
+            _REVIEWS_JSON_RE.search(html_text),
+            _REVIEWS_TEXT_RE.search(html_text),
+        )
+        sales_count = _observed_count(
+            _SALES_JSON_RE.search(html_text),
+            _SALES_TEXT_RE.search(html_text),
+        )
+        return {
+            "title": title,
+            "price": price,
+            "currency": currency,
+            "sales_count": sales_count,
+            "reviews_count": reviews_count,
+        }
 
     def _to_evidence(self, area, query, hits, geography) -> list:
         items = []
@@ -195,6 +245,10 @@ class HotmartConnector(EvidenceProvider):
                 page = None  # best-effort: the seed item is emitted anyway
             price = page.get("price") if isinstance(page, dict) else None
             currency = page.get("currency") if isinstance(page, dict) else None
+            # T3 (S2.2): additive — legacy page dicts without the keys keep
+            # None (nothing fabricated).
+            sales_count = page.get("sales_count") if isinstance(page, dict) else None
+            reviews_count = page.get("reviews_count") if isinstance(page, dict) else None
             observation = (
                 f"Hotmart seed '{query}': '{title}' — seeded from search; "
                 f"product page not yet extracted"
@@ -204,6 +258,10 @@ class HotmartConnector(EvidenceProvider):
                     f"; best-effort page fetch observed {price}"
                     + (f" {currency}" if currency else "")
                 )
+            if reviews_count is not None:
+                observation += f"; {reviews_count} reviews observed on the page"
+            if sales_count is not None:
+                observation += f"; {sales_count} sales observed on the page"
             items.append(make_evidence(
                 area,
                 source=f"connector:{self.name}",
@@ -224,8 +282,8 @@ class HotmartConnector(EvidenceProvider):
                         "marketplace": self.marketplace,
                         "price": price,
                         "currency": currency,
-                        "sales_count": None,
-                        "reviews_count": None,
+                        "sales_count": sales_count,
+                        "reviews_count": reviews_count,
                     },
                     "page": page if isinstance(page, dict) else None,
                 },

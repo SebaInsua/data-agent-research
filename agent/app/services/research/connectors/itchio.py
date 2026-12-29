@@ -4,7 +4,9 @@ itch.io exposes a scrapeable keyword search (``https://itch.io/search?q=...``)
 and is scraping-friendly (live probe, 2026: HTTP 200, ``game_cell`` markup
 with ``game_title`` links, ``price_value`` and ``game_author``). Results are
 parsed into evidence items with title, URL, visible price and creator;
-anything not visible is None — never fabricated.
+anything not visible is None — never fabricated. T3 (S2.2): sales/ratings
+counts are parsed from the cell window when the search payload shows them;
+when it does not, they stay None.
 
 SearXNG is not involved: itch.io's own search is used directly.
 """
@@ -38,6 +40,23 @@ _AUTHOR_RE = re.compile(
     r'<div class="game_author"><a\b[^>]*>([^<]+)</a>', re.I
 )
 _PRICE_RE = re.compile(r'<div class="price_value">([^<]+)</div>', re.I)
+
+# T3 (S2.2): observed sales/ratings counts in the cell window. Conservative
+# markers only — no count is ever inferred from prose without these words.
+_SALES_TEXT_RE = re.compile(
+    r"(\d[\d.,]*)\s*(?:sales|sold|vendidos|ventas vendidas)", re.I
+)
+_REVIEWS_TEXT_RE = re.compile(
+    r"(\d[\d.,]*)\s*(?:ratings?|reviews?|valoraciones|opiniones)", re.I
+)
+
+
+def _parse_count(raw):
+    """Normalize an observed count string ("1.204", "87") to int; None when
+    nothing numeric is observed. Count separators are thousands separators,
+    so every non-digit is dropped."""
+    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+    return int(digits) if digits else None
 
 
 def _parse_price(raw: str):
@@ -147,6 +166,8 @@ class ItchioConnector(EvidenceProvider):
             window = html_text[match.end():end]
             author_match = _AUTHOR_RE.search(window)
             price_match = _PRICE_RE.search(window)
+            sales_match = _SALES_TEXT_RE.search(window)
+            reviews_match = _REVIEWS_TEXT_RE.search(window)
             products.append({
                 "title": title,
                 "url": url,
@@ -155,6 +176,8 @@ class ItchioConnector(EvidenceProvider):
                     if author_match else None
                 ),
                 "price": _parse_price(price_match.group(1)) if price_match else None,
+                "sales_count": _parse_count(sales_match.group(1)) if sales_match else None,
+                "reviews_count": _parse_count(reviews_match.group(1)) if reviews_match else None,
             })
             if len(products) >= MAX_ITEMS:
                 break
@@ -164,12 +187,18 @@ class ItchioConnector(EvidenceProvider):
         items = []
         for product in products:
             price = product["price"]
+            sales_count = product.get("sales_count")
+            reviews_count = product.get("reviews_count")
             price_text = f"{price}" if price is not None else "precio n/d"
             observation = (
                 f"itch.io '{query}': '{product['title']}' — {price_text}"
             )
             if product.get("creator"):
                 observation += f", creator {product['creator']}"
+            if sales_count is not None:
+                observation += f", {sales_count} sales observed"
+            if reviews_count is not None:
+                observation += f", {reviews_count} ratings observed"
             items.append(make_evidence(
                 area,
                 source=f"connector:{self.name}",
@@ -189,13 +218,15 @@ class ItchioConnector(EvidenceProvider):
                         "marketplace": "itch.io",
                         "price": price,
                         "currency": None,
-                        "sales_count": None,
-                        "reviews_count": None,
+                        "sales_count": sales_count,
+                        "reviews_count": reviews_count,
                     },
                     "product": {
                         "name": product["title"],
                         "price": price,
                         "creator": product.get("creator"),
+                        "sales_count": sales_count,
+                        "reviews_count": reviews_count,
                     },
                 },
             ))

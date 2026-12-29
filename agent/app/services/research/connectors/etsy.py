@@ -5,10 +5,11 @@ so this connector seeds via SearXNG: it queries ``site:etsy.com <terms>`` and,
 because the ``site:`` operator returned off-domain junk with the current
 engine configuration (live probe, 2026), falls back to the plain
 ``etsy.com <terms>`` query. Only partial hit coverage is expected — captcha
-blocks are the norm, not errors, so no direct page fetch is attempted here
-(product-page extraction is T3's crawler job). Items are marked as seeded and
-the observation stays honest («seeded from search; product page not yet
-extracted»).
+blocks are the norm, not errors, so no direct page fetch is attempted here.
+T3 audit (S2.2): Etsy stays seed-only — the scraper block is documented and
+no fetch infra fits, so price/sales/reviews remain documented-unavailable
+(None, never fabricated). Items are marked as seeded and the observation
+stays honest («seeded from search; product page not yet extracted»).
 
 SearXNG is queried directly with ``requests`` because TrailSearchAdapter is
 async-only (httpx.AsyncClient) while the worker calls ``provider.collect``

@@ -1,4 +1,6 @@
 
+from urllib.parse import urlparse
+
 from app.graph.research.state import ResearchState
 from app.schemas.research import RESEARCH_AREAS
 from app.services.research.url_dedup import normalized_url_key
@@ -12,6 +14,11 @@ from app.services.research.url_dedup import normalized_url_key
 # aggregator, before scoring: the graph runs worker -> aggregate_evidence ->
 # evaluate_opportunity.
 MAX_EVIDENCE_PER_AREA = 40
+
+# S2.4-cap (T3): best-N evidence per domain. The audited run concentrated
+# 30/117 URLs on www.hotmart.com; 10 keeps every realistically fed domain
+# intact while bounding single-domain noise (S2.4 target 8-10).
+MAX_EVIDENCE_PER_DOMAIN = 10
 
 _CONFIDENCE_RANK = {"high": 0, "medium": 1, "low": 2}
 
@@ -52,6 +59,49 @@ def _apply_area_cap(evidence: list, areas) -> list:
     return [item for i, item in enumerate(evidence) if i not in drop]
 
 
+def _domain_of(item: dict):
+    """Hostname of an evidence URL for the domain cap; None when no domain
+    exists (absent/unparseable URLs — e.g. degraded notes — are exempt).
+
+    Leading ``www.` is stripped, matching the normalized_url_key convention,
+    so hotmart.com and www.hotmart.com count as one domain.
+    """
+    url = item.get("url") or ""
+    if not url:
+        return None
+    try:
+        hostname = (urlparse(str(url)).hostname or "").lower()
+    except ValueError:
+        return None
+    if hostname.startswith("www."):
+        hostname = hostname[len("www."):]
+    return hostname or None
+
+
+def _apply_domain_cap(evidence: list) -> list:
+    """Keep the best MAX_EVIDENCE_PER_DOMAIN evidences per domain.
+
+    Same deterministic ranking as the area cap (_evidence_cap_key:
+    confidence high>medium>low, then search_score desc, then normalized url
+    key) — never truncation in arrival order. Items without a domain
+    (degraded notes and unparseable URLs) are exempt and never dropped.
+    """
+    by_domain: dict[str, list[int]] = {}
+    for index, item in enumerate(evidence):
+        domain = _domain_of(item)
+        if domain is None:
+            continue
+        by_domain.setdefault(domain, []).append(index)
+    drop: set[int] = set()
+    for indices in by_domain.values():
+        if len(indices) > MAX_EVIDENCE_PER_DOMAIN:
+            ranked = sorted(indices, key=lambda i: _evidence_cap_key(evidence[i]))
+            drop.update(ranked[MAX_EVIDENCE_PER_DOMAIN:])
+    if not drop:
+        return evidence
+    return [item for i, item in enumerate(evidence) if i not in drop]
+
+
 def aggregate_evidence(state: ResearchState) -> dict:
     unique: dict[str, dict] = {}
     content_seen: set[str] = set()
@@ -79,6 +129,9 @@ def aggregate_evidence(state: ResearchState) -> dict:
     # S4 (research-wave-3 T7): cap per area before scoring and before the
     # limitation counts, so downstream consumers see the bounded evidence.
     evidence = _apply_area_cap(evidence, areas)
+
+    # S2.4-cap (T3): domain cap AFTER the area cap, same best-N ranking.
+    evidence = _apply_domain_cap(evidence)
 
     limitations = []
 

@@ -9,7 +9,9 @@ because the ``site:`` operator returned off-domain junk with the current
 engine configuration (live probe, 2026), falls back to the plain
 ``payhip.com <terms>`` query. Results are filtered to payhip.com hostnames
 and become evidence items marked as seeded («seeded from search; product
-page not yet extracted»); product-page extraction is T3's crawler job.
+page not yet extracted»). T3 audit (S2.2): Payhip stays seed-only — the
+bot protection is documented and no fetch infra fits, so price/sales/reviews
+remain documented-unavailable (None, never fabricated).
 
 SearXNG is queried directly with ``requests`` because TrailSearchAdapter is
 async-only (httpx.AsyncClient) while the worker calls ``provider.collect``

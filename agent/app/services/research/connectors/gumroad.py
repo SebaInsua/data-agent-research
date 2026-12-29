@@ -5,7 +5,9 @@ as HTML-escaped JSON in the ``data-page`` attribute of ``<div id="app">``.
 ``/discover?query=<kw>`` is keyword-searchable and returns real product data
 in ``props.search_results``: ``name``, ``price_cents``, ``currency_code``,
 ``ratings{count,average}``, ``seller``, ``native_type``, ``url``, plus
-``total`` (competition count).
+``total`` (competition count). Ratings ``count`` maps to ``reviews_count``;
+``sales_count`` is mapped only when the payload actually exposes it (T3 /
+S2.2 — otherwise None, nothing fabricated).
 
 Real numbers only when actually observed; any failure degrades to a
 provenance-marked note (``EvidenceProvider.collect`` never raises into the
@@ -129,6 +131,15 @@ class GumroadProvider(EvidenceProvider):
             ratings = product.get("ratings") or {}
             rating_count = ratings.get("count")
             rating_average = ratings.get("average")
+            # T3 (S2.2): sales only when the discover payload exposes them;
+            # non-integer/negative values are not observed numbers.
+            sales_raw = product.get("sales_count")
+            sales_count = (
+                sales_raw
+                if isinstance(sales_raw, int) and not isinstance(sales_raw, bool)
+                and sales_raw >= 0
+                else None
+            )
             seller = (product.get("seller") or {}).get("name")
             url = product.get("url") or ""
 
@@ -144,6 +155,8 @@ class GumroadProvider(EvidenceProvider):
                 f"Gumroad '{query}': '{name}' — {price_text}, {rating_text}"
                 + (f", seller {seller}" if seller else "")
             )
+            if sales_count is not None:
+                observation += f", {sales_count} sales observed"
             if total is not None:
                 observation += f" | competition: {total} productos en Gumroad"
 
@@ -167,7 +180,7 @@ class GumroadProvider(EvidenceProvider):
                         "marketplace": "Gumroad",
                         "price": price,
                         "currency": currency,
-                        "sales_count": None,
+                        "sales_count": sales_count,
                         "reviews_count": rating_count,
                     },
                     "product": {
@@ -176,6 +189,7 @@ class GumroadProvider(EvidenceProvider):
                         "currency": currency,
                         "rating_count": rating_count,
                         "rating_average": rating_average,
+                        "sales_count": sales_count,
                         "seller": seller,
                         "native_type": product.get("native_type"),
                         "permalink": product.get("permalink"),
