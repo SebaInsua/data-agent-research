@@ -465,6 +465,19 @@ async def research_worker(state: ResearchState) -> dict:
             # connector or base.py change needed).
             item["search_query"] = str(task["queries"])
             item["niche_id"] = task.get("niche")
+            # S3 (research-followups): geo-tag connector evidence with the
+            # same matcher (accent-stripped, word-boundary, regional variants)
+            # and the same value shape as the SearXNG path above, so the
+            # evaluator's geographic coverage counts connector evidence too.
+            # Additive key; scoring is unchanged.
+            item["geo_relevance"] = (
+                "target_market"
+                if _is_geo_relevant(
+                    f"{item.get('title') or ''} {item.get('observation') or ''}",
+                    geography,
+                )
+                else None
+            )
             if item.get("data_mode") == "degraded":
                 # degraded notes carry no URL and must stay visible as evidence
                 evidence.append(item)

@@ -17,6 +17,14 @@ if sys.platform == "win32":
 
 import uvicorn
 
+# S2 (odd/tasks/research-followups.md): configure application logging for this
+# entry point too. Importing app.main runs the same guarded setup at import
+# time (root logger -> stdout at INFO), so worker INFO lines are visible under
+# `python run_dev.py` exactly as under `uvicorn app.main:app ...`.
+from app.main import configure_app_logging
+
+configure_app_logging()
+
 if __name__ == "__main__":
     config = uvicorn.Config("app.main:app", host="127.0.0.1", port=8001)
     server = uvicorn.Server(config)

@@ -43,6 +43,29 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
+
+def configure_app_logging() -> None:
+    """Route application loggers to stdout at INFO (S2 research-followups).
+
+    Under uvicorn the root logger stays at WARNING (uvicorn configures only
+    its own loggers), so app loggers — e.g. the research worker's per-path
+    survivors line — propagate into a WARNING root and their INFO records are
+    emitted but invisible in the job log. basicConfig installs a stdout
+    handler at INFO when the root has no handlers yet; an already-configured
+    root (another entry point, a test harness) wins. Called at import time
+    here and explicitly by run_dev.py so BOTH entry points surface INFO.
+    """
+    root = logging.getLogger()
+    if not root.handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            stream=sys.stdout,
+            format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        )
+
+
+configure_app_logging()
+
 # psycopg's async pool requires a SelectorEventLoop; on Windows uvicorn's
 # default ProactorEventLoop breaks it (PoolTimeout during startup). Pin the
 # selector policy on win32 before any event loop is created.
