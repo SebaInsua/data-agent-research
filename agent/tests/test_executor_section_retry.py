@@ -208,6 +208,51 @@ def test_retry_pass_does_not_rerun_already_ok_sections(monkeypatch):
     assert sleeps == [42.0]  # one cooldown for the whole pass, not per job
 
 
+def test_lifecycle_stop_during_retry_race_keeps_original_error(monkeypatch):
+    """S1 advisory P2b (independent verifier, 2026-12-28): when the lifecycle stop
+    fires BETWEEN the retry pass's per-job pre-check and _run_job's own boundary
+    check, _run_job returns _SKIPPED — the retry pass must NOT let that replace the
+    failed result: the job keeps its original error (a lifecycle skip is not a
+    section failure, and a silent loss is worse than a kept error)."""
+    monkeypatch.setattr(
+        cg, "get_settings",
+        lambda: _retry_settings(EXECUTOR_CONTENT_CONCURRENCY=1),
+    )
+    sleeps = []
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    checks = {"count": 0}
+    attempts = {"count": 0}
+
+    def call(messages, response_format=None):
+        prompt = messages[0]["content"]
+        if prompt.startswith("Redacta la seccion 'Semana 2'"):
+            attempts["count"] += 1
+            raise ServiceUnavailableError("El servicio de IA respondio con un error")
+        return "texto de la seccion"
+
+    def lifecycle_check():
+        checks["count"] += 1
+        # Consults 1-2: job boundaries of the waves (proceed). Consult 3: the
+        # retry-pass gate (proceed). Consult 4: the per-retry pre-check (proceed).
+        # Consult 5: _run_job's internal boundary check — the race window (stop).
+        return "cancelled" if checks["count"] > 4 else None
+
+    monkeypatch.setattr(cg, "call_executor_model", call)
+
+    result = cg.content_generator(
+        {"spec": {"outline": ["Semana 1", "Semana 2"], "title": "t", "audience": "a"}},
+        config={"configurable": {"lifecycle_check": lifecycle_check}},
+    )
+
+    assert [s["title"] for s in result["sections"]] == ["Semana 1"]
+    # The original error survives the _SKIPPED race instead of vanishing.
+    assert len(result["errors"]) == 1
+    assert "Semana 2" in result["errors"][0]
+    assert "El servicio de IA respondio con un error" in result["errors"][0]
+    assert attempts["count"] == 1  # _run_job stopped at its boundary: no LLM call
+    assert sleeps == [42.0]  # the cooldown was slept once, before the pass
+
+
 def test_inert_path_without_failures_never_sleeps_or_calls_extra(monkeypatch):
     """S1 inert path (rule 3): with no failed job the behavior is byte-identical to
     before — no cooldown sleep, no extra LLM calls (one draft per section)."""

@@ -1034,7 +1034,13 @@ def content_generator(state: ExecutorState, config: RunnableConfig | None = None
             if _lifecycle_stopped(lifecycle_check):
                 # Stop suppresses this retry: the job keeps its original error.
                 continue
-            results[index] = _run_job(jobs[index])
+            retry_result = _run_job(jobs[index])
+            if retry_result[0] is not _SKIPPED:
+                results[index] = retry_result
+            # Advisory P2b (independent verifier): the lifecycle may stop between the
+            # pre-check above and _run_job's own boundary check; _run_job then returns
+            # _SKIPPED. Keep the ORIGINAL failed result — a lifecycle skip is not a
+            # section failure, and the original error must not vanish silently.
 
     sections = []
     section_metas = []
