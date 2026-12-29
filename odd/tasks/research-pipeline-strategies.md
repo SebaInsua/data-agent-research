@@ -54,10 +54,10 @@ Constraint from discussion: market_validation must not regress. Domain cap prior
 | T3 | S2.2, S2.4-cap | worker W-2 (connectors/aggregator) | 7962e61 |
 | T4 | S1 ended_at | ~~inline~~ | dropped — audit artifact (L3) |
 | T5 | S4 | orchestrator (differential check) | pinned — GATE only-report (L5) |
-| T6 | S4 | gentle-ai-verify | — |
-| T7 | close | orchestrator | — |
+| T6 | S4 | gentle-ai-verify | green (static + differential + 616 suite) |
+| T7 | close | orchestrator | 71ddfd0+ (L6) |
 
-Risk: W-1 and W-2 both change code market_validation shares (item 3) → S4 differential check required.
+Risk: W-1 and W-2 both change code market_validation shares (item 3) → S4 differential check required. **Closed green.**
 
 ## Log
 
@@ -66,3 +66,4 @@ Risk: W-1 and W-2 both change code market_validation shares (item 3) → S4 diff
 - L3 (evidence): T4 DROPPED — `ended_at` correction: the audited attempt had `ended_at = 2026-12-28T23:53:26` (7m38s after start); the audit script printed `finished_at`/`completed_at`, keys that do not exist. Second audit artifact (after confidence). W-1 launched (my8n8vqx-3-33v4); W-2 serialized behind it (parallel-writer admission rejected overlapping `agent/tests/`); branch `feat/research-pipeline-strategies` created.
 - L4 (evidence): W-1 finished partial (environmental only): 574 passed + 1 pre-existing collection error (`trafilatura` declared requirements.txt:21, not installed; install authorized by parent). T2 committed `38e3c51` (9 files, +780/−45). Slice boundary note: the branch diff since origin/main counts 9093 lines / 30 commits (prior unmerged waves); this feature's own unit starts at `38e3c51` — delivery shape decided at publish. W-2 launched (my8nu4x6-4-c0gw).
 - L5 (evidence): job-3 suite clean **597 passed** with trafilatura installed. Differential harness built (`C:/tmp/diff_pipeline.py`, base worktree `C:/tmp/rd_base` at `38e3c51^`, deterministic market_validation state ×10 items): plan/aggregated/eval/candidates **IDENTICAL**, report differs only by additive `query_plan` (base null → populated). Rerun after W-2: same GATE only-report. W-2 finished completed (616 passed = 597 + 19 new; RED observed). T3 committed `7962e61` (8 files, +584/−18). etsy/payhip documented-unavailable (403+bot protection); hotmart/itchio extract observed markers only; gumroad sales wired for payload-exposed sales_count (observed-absent today).
+- L6 (evidence): gentle-ai-verify green — differential exactly 1 diff (`.report.query_plan`, additive); S2.1-S2.4, S3, S4 confirmed clause-by-clause in code; S4 test-edit matrix exact (T3 edited zero existing tests; T2 only the two intentional). Verifier's own suite job hung at task close → orchestrator reran on the committed tree: **616 passed, 2 skipped** (job-5, exit 0). Worktree `C:/tmp/rd_base` removed. Agent :8001 relaunched with new code (was down; job-4). FEATURE CLOSED.
