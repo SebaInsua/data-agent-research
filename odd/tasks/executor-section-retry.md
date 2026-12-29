@@ -66,7 +66,7 @@ ServiceUnavailableError; `declared_recipe_count: null`).
 | ID | Spec | Route | Commit |
 |----|------|-------|--------|
 | T1 | S1 | worker A (content_generator.py, config.py, tests/test_executor_section_retry.py) | `04ccd70` |
-| T2 | S2 | worker B (assemble_product.py, tests/test_executor_assemble_product.py, re-pins test_executor_content_generator.py) | (pendiente) |
+| T2 | S2 | worker B (assemble_product.py, tests/test_executor_assemble_product.py, re-pins test_executor_content_generator.py) | `778285d` |
 
 Workers do not commit; the parent commits per task after verification.
 
@@ -81,3 +81,22 @@ so the assembler warns "promised 25, delivered N" instead of
 "El servicio de IA respondió con un error", 17 real recipe headers, mixed
 header styles (`R-01 - `, `R-08: `, `R-12 – `, `RECETA R-05:`), none matched
 by the current `_RECIPE_HEADER_ID_RE`.
+
+L2 — Verificación independiente y cierre (2026-12-28): verifier `my7xcoat-t-6cjv`
+sobre `04ccd70` + `778285d` (scratch clone, read-only): **S1 MET, S2 MET, 0
+blockers, 1 advisory**. S2 diferencial contra el artefacto del run 17: regex
+viejo → 0 ids; regex nuevo → 17 ids y el warning "el contenido declara 17
+recetas numeradas; el brief promete 25". Advisory P2b: si el lifecycle para
+entre el pre-check del reintento y el check interno de `_run_job`, este
+devuelve `_SKIPPED` y reemplazaba el resultado fallido (error original perdido
+en silencio). **Fix inline** (parent): en el retry pass, un `_SKIPPED` conserva
+`results[index]` original; pin con test de race (`test_lifecycle_stop_during_
+retry_race_keeps_original_error`, RED→GREEN). Probes duraderos del verifier
+commiteados: `tests/test_executor_section_retry_probes.py` (P1/P2/P3) y
+`tests/test_executor_assemble_product_probes.py` (bordes del regex + contrato
+de grupos). 12 tests de store-integration quedan sin verificar (requieren Postgres
+de test 127.0.0.1:5433 — prerequisito ambiental, no del diff). Suite full de
+cierre: job-51. Slice: rama `feat/executor-high-impact` 29 commits desde
+origin/main (~8100 líneas autoradas); boundary de entrega registrado acá —
+forma de entrega (PRs encadenados vs squash) pendiente del usuario. Servicios
+E2E reiniciados tras el cierre para prueba manual del usuario.
