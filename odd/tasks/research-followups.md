@@ -39,8 +39,8 @@ rerun comparison (job `4d6bb2de` vs `e77dfc7a`), plus the closing rerun.
 | F1 | S1 | W-3 gentle-ai-worker (cap replacement) | 3a40fa2 |
 | F2 | S2 | W-4 gentle-ai-worker (logging + SearXNG diagnosis) | 81dc5ab + 76c9c63 |
 | F3 | S3 | W-4 gentle-ai-worker (geo tag, same unit) | 81dc5ab |
-| F4 | S1,S2 | orchestrator: differential harness rerun (expected deltas: capped aggregated evidence, geo tags) + commits | — |
-| F5 | S4 | orchestrator: restart services + rerun research + comparison report | — |
+| F4 | S1,S2 | orchestrator: differential harness rerun (expected deltas: capped aggregated evidence, geo tags) + commits | b8d08e9 |
+| F5 | S4 | orchestrator: restart services + rerun research + comparison report | b8d08e9+ |
 
 Risk: F1 changes reducer semantics shared with market_validation (item 3) → differential check.
 F3 adds an additive key consumed by both types (item 3, additive).
@@ -70,3 +70,17 @@ F3 adds an additive key consumed by both types (item 3, additive).
   `report.query_plan` added (pre-W-1 base artifact, same accepted delta as T5/T6). Synthetic
   items sit under the caps and bypass worker tagging, so cap replacement and geo tags are
   invisible at harness level by construction; suite 634 passed on the committed tree.
+- L5 (evidence): F5 closed — services restarted (job-12/13/14, health 201/200/200); rerun
+  verbatim job **`3f618ef1`** (7m12s, `review_required`, dump `C:/tmp/rerun_job.json`,
+  old dump preserved as `rerun_job_4d6bb2de.json`). Results vs `4d6bb2de`:
+  - **Caps effective**: evidence 119 → **42** (demand 106→24 ≤40; hotmart 30→**10** = domain
+    cap exact; areas demand 24 / competition 13 / commercial 5).
+  - **SearXNG alive**: type `search_result` 0→**3**; worker log shows **18 per-path lines**
+    `searxng=5/5 … errors=0` (logging fix visible in production); two results geo-tagged
+    `target_market` with confidence **high** (Calendarr AR, MercadoLibre AR).
+  - **Geo tags**: `geo_relevance` 0/119 → 2/42 (key on all items; 2 matched geography).
+  - Confidence mix shifted up: high 2 / medium 39 / low 1 (was medium 78 / low 41); demand
+    avg confidence 0.50→0.63, competencia 2.5→5.3, demanda 6.1→6.8.
+  - **Trade-offs (honest)**: candidates 16→**3** (domain cap prunes hotmart product evidence);
+    ranking spread 4.0/1.0/0.5/0.0/0.0 with #1 checklists ev=9; price null 3/3; sales 0/3.
+  Efficiency ~74 → ~86/100. Feature CLOSED.
