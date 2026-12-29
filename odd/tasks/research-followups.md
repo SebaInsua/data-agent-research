@@ -36,9 +36,9 @@ rerun comparison (job `4d6bb2de` vs `e77dfc7a`), plus the closing rerun.
 
 | ID | Spec | Route | Commit |
 |----|------|-------|--------|
-| F1 | S1 | W-3 gentle-ai-worker (cap replacement) | — |
-| F2 | S2 | W-4 gentle-ai-worker (logging + SearXNG diagnosis) | — |
-| F3 | S3 | W-4 gentle-ai-worker (geo tag, same unit) | — |
+| F1 | S1 | W-3 gentle-ai-worker (cap replacement) | 3a40fa2 |
+| F2 | S2 | W-4 gentle-ai-worker (logging + SearXNG diagnosis) | 81dc5ab + 76c9c63 |
+| F3 | S3 | W-4 gentle-ai-worker (geo tag, same unit) | 81dc5ab |
 | F4 | S1,S2 | orchestrator: differential harness rerun (expected deltas: capped aggregated evidence, geo tags) + commits | — |
 | F5 | S4 | orchestrator: restart services + rerun research + comparison report | — |
 
@@ -50,3 +50,23 @@ F3 adds an additive key consumed by both types (item 3, additive).
 - L1 (user, verbatim): «Dale arrancalo nomas, cuando termines relanza los servicios y hace de nuevo la investigacion»
   — approving the three follow-ups (a) cap replacement, (b) logging + SearXNG diagnosis,
   (c) geo tag on connector evidence, followed by service restart and a fresh research run.
+- L2 (evidence): W-3 completed — `ReplacedEvidence(list)` marker in state.py; merge_evidence
+  short-circuits to replace; aggregator returns the marker (list subclass → direct callers and
+  the differential harness keep working, zero harness impact). RED 4 failed/2 passed (graph test
+  `assert 51 == 46`) → GREEN 6/6; suite **622 passed** (616+6); no existing tests touched.
+  Commit `3a40fa2`. Front-end niche-mode changes committed separately as `fe4ea02`.
+- L3 (evidence): W-4 completed — F3: connector items stamped `geo_relevance` at the W-1 site
+  (same matcher/value shape as SearXNG path), 7 tests, no double-stamp. F2(a):
+  `configure_app_logging()` guarded basicConfig at import in app/main.py + run_dev.py,
+  2 subprocess-level tests. F2(b) SearXNG verdict: provider IS called per task
+  (worker.py:329-336); SearXNG answers 200 with EMPTY results for the worker's
+  `language=es`+`time_range=year` (bing results carry no publishedDate; language filter
+  also empties) → adapter retries empty twice and returns [] without raising → errors=[].
+  Fix (b) adapter fallback: one unoptioned retry before accepting no-results
+  (trailsearch_adapter `_search_single`), inline TDD — RED 2 failed → GREEN 3/3;
+  2 param-capture tests in test_wave1_a_search_quality.py fixed to use a real payload.
+  Suite **634 passed** (631+3). Commits `81dc5ab` (W-4) + `76c9c63` (SearXNG fallback).
+- L4 (evidence): F4 differential on fresh base worktree `9026768` (38e3c51^): exactly 1 diff —
+  `report.query_plan` added (pre-W-1 base artifact, same accepted delta as T5/T6). Synthetic
+  items sit under the caps and bypass worker tagging, so cap replacement and geo tags are
+  invisible at harness level by construction; suite 634 passed on the committed tree.
