@@ -50,10 +50,10 @@ Constraint from discussion: market_validation must not regress. Domain cap prior
 | ID | Specs | Route | Commit |
 |----|-------|-------|--------|
 | T1 | map | gentle-ai-explore | done |
-| T2 | S2.1, S2.3, S2.4-geo, S3 | worker W-1 (planner/worker/report/schemas) | — |
-| T3 | S2.2, S2.4-cap | worker W-2 (connectors/aggregator) | — |
+| T2 | S2.1, S2.3, S2.4-geo, S3 | worker W-1 (planner/worker/report/schemas) | 38e3c51 |
+| T3 | S2.2, S2.4-cap | worker W-2 (connectors/aggregator) | 7962e61 |
 | T4 | S1 ended_at | ~~inline~~ | dropped — audit artifact (L3) |
-| T5 | S4 | orchestrator (differential check) | — |
+| T5 | S4 | orchestrator (differential check) | pinned — GATE only-report (L5) |
 | T6 | S4 | gentle-ai-verify | — |
 | T7 | close | orchestrator | — |
 
@@ -64,3 +64,5 @@ Risk: W-1 and W-2 both change code market_validation shares (item 3) → S4 diff
 - L1 (user): «Dale dale hacelo asi podemos cerrar la parte de research» — approving S2+S3 package. Prior user messages: «Quiero que revises la investigacion y me digas que tan eficiente es» (→ S1 audit); «Si lo tuvises que mejorar que harias?» (→ S2); «Esto solo aplica a la investigacion de nichos?» and «No seria mejor ya que tienen objetivos diferentes, seria separar la logica de la investigacion de nicho a la de producto?» (→ S3); «Bien, los otros cambios no van a afectar la calidad de las investigaciones de productos no?» (→ S4 constraint).
 - L2 (evidence): T1 map + blob forensics → Root cause section above. Attempt query plan persistence via backend migration DROPPED in favor of `query_plan` inside the report blob (free-form, no migration); attempt-level plan deferred as future work. Confidence audit artifact; ended_at is a real current bug (T4 inline).
 - L3 (evidence): T4 DROPPED — `ended_at` correction: the audited attempt had `ended_at = 2026-12-28T23:53:26` (7m38s after start); the audit script printed `finished_at`/`completed_at`, keys that do not exist. Second audit artifact (after confidence). W-1 launched (my8n8vqx-3-33v4); W-2 serialized behind it (parallel-writer admission rejected overlapping `agent/tests/`); branch `feat/research-pipeline-strategies` created.
+- L4 (evidence): W-1 finished partial (environmental only): 574 passed + 1 pre-existing collection error (`trafilatura` declared requirements.txt:21, not installed; install authorized by parent). T2 committed `38e3c51` (9 files, +780/−45). Slice boundary note: the branch diff since origin/main counts 9093 lines / 30 commits (prior unmerged waves); this feature's own unit starts at `38e3c51` — delivery shape decided at publish. W-2 launched (my8nu4x6-4-c0gw).
+- L5 (evidence): job-3 suite clean **597 passed** with trafilatura installed. Differential harness built (`C:/tmp/diff_pipeline.py`, base worktree `C:/tmp/rd_base` at `38e3c51^`, deterministic market_validation state ×10 items): plan/aggregated/eval/candidates **IDENTICAL**, report differs only by additive `query_plan` (base null → populated). Rerun after W-2: same GATE only-report. W-2 finished completed (616 passed = 597 + 19 new; RED observed). T3 committed `7962e61` (8 files, +584/−18). etsy/payhip documented-unavailable (403+bot protection); hotmart/itchio extract observed markers only; gumroad sales wired for payload-exposed sales_count (observed-absent today).
