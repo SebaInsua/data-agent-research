@@ -208,28 +208,13 @@ def _append_variations_and_demand_signals(plan: list[dict], state: ResearchState
             )
 
 
-def build_research_plan(state: ResearchState) -> dict:
-    research_type = state.get("research_type") or "market_validation"
+def _market_validation_plan(state: ResearchState) -> dict:
+    """Market-validation strategy (S3): the demand/competitors/problems plan.
 
-    # research-wave-5 T2 (D12): LLM planner first when enabled. plan_with_llm
-    # returns None on ANY failure, so the deterministic path below runs
-    # unchanged as the fallback (niche_discovery early-return included).
-    llm_plan = plan_with_llm(state)
-    if llm_plan is not None:
-        _LOGGER.info("research planner mode: llm (research_type=%s)", research_type)
-        plan = llm_plan["research_plan"]
-        _append_variations_and_demand_signals(plan, state)
-        result = {"research_plan": plan, "status": "researching"}
-        if "niche_catalog" in llm_plan:
-            result["niche_catalog"] = llm_plan["niche_catalog"]
-        return result
-
-    _LOGGER.info(
-        "research planner mode: deterministic (research_type=%s)", research_type
-    )
-    if research_type == "niche_discovery":
-        return _build_niche_discovery_plan(state)
-
+    Extracted verbatim from ``build_research_plan`` — behavior-preserving;
+    the divergence between research modes lives behind named strategy
+    functions on one shared pipeline.
+    """
     market = state["market"]
     segment = state["target_segment"]
     geography = state.get("geography") or "Argentina"
@@ -313,3 +298,36 @@ def build_research_plan(state: ResearchState) -> dict:
         "research_plan": plan,
         "status": "researching",
     }
+
+
+# S3 (research-pipeline-strategies): named strategy functions behind the
+# existing seam — one shared pipeline, explicit divergence at the plan
+# decision point. Unknown research types fall back to market_validation
+# (fail-closed default, unchanged).
+STRATEGIES = {
+    "market_validation": _market_validation_plan,
+    "niche_discovery": _build_niche_discovery_plan,
+}
+
+
+def build_research_plan(state: ResearchState) -> dict:
+    research_type = state.get("research_type") or "market_validation"
+
+    # research-wave-5 T2 (D12): LLM planner first when enabled. plan_with_llm
+    # returns None on ANY failure, so the deterministic path below runs
+    # unchanged as the fallback (niche_discovery early-return included).
+    llm_plan = plan_with_llm(state)
+    if llm_plan is not None:
+        _LOGGER.info("research planner mode: llm (research_type=%s)", research_type)
+        plan = llm_plan["research_plan"]
+        _append_variations_and_demand_signals(plan, state)
+        result = {"research_plan": plan, "status": "researching"}
+        if "niche_catalog" in llm_plan:
+            result["niche_catalog"] = llm_plan["niche_catalog"]
+        return result
+
+    _LOGGER.info(
+        "research planner mode: deterministic (research_type=%s)", research_type
+    )
+    strategy = STRATEGIES.get(research_type, _market_validation_plan)
+    return strategy(state)

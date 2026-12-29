@@ -236,6 +236,26 @@ def _validate_catalog(catalog) -> bool:
     return True
 
 
+def _scope_niche_queries(queries, entry, area):
+    """Weave the catalog niche — and its suggested product in the commercial
+    area — into every LLM query (research-pipeline-strategies S2.1).
+
+    The audited LLM path shared the SAME area queries across every catalog
+    entry, so attribution by query repr was ambiguous. Scoping per niche
+    keeps the LLM's phrasing as the query prefix (order preserved) and makes
+    each niche's task list distinct.
+    """
+    niche = entry["niche"].strip()
+    product = (entry.get("suggested_product") or "").strip()
+    scoped = []
+    for query in queries:
+        text = f'{str(query).strip()} "{niche}"'
+        if area == "commercial" and product:
+            text = f'{text} "{product}"'
+        scoped.append(text)
+    return scoped
+
+
 def _validate_plan(data, research_type: str) -> dict | None:
     """Strict validation of the model output. Returns the plan dict in the
     shape ``build_research_plan`` produces, or None on any violation."""
@@ -269,14 +289,17 @@ def _validate_plan(data, research_type: str) -> dict | None:
             return None
         plan_tasks = []
         # Same shape as the deterministic niche plan: one task per
-        # (catalog entry x area), so per-niche attribution (S3) and the
-        # report's niche ranking keep working.
+        # (catalog entry x area), so per-niche attribution (S2.1/S3) and the
+        # report's niche ranking keep working. Queries are scoped per niche
+        # (S2.1): shared area queries made attribution ambiguous.
         for entry in catalog:
             for area in NICHE_AREAS:
                 plan_tasks.append({
                     "area": area,
                     "niche": entry["niche"],
-                    "queries": list(by_area[area]["queries"]),
+                    "queries": _scope_niche_queries(
+                        by_area[area]["queries"], entry, area
+                    ),
                 })
         return {
             "research_plan": plan_tasks,

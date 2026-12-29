@@ -580,9 +580,10 @@ def test_niche_report_covers_catalog_top_n():
 
 
 def test_market_validation_report_has_no_niche_ranking():
-    # S4 additive-only: the default report keeps its exact pre-change keys plus
-    # resource_request (research-human-in-the-loop S1: every report carries the
-    # structured gap ask; empty items keep the normal flow unchanged).
+    # S4 additive-only: the default report keeps its pre-change keys plus the
+    # additive ones (resource_request: research-human-in-the-loop S1 gap ask;
+    # query_plan: research-pipeline-strategies S2.3 shared traceability, empty
+    # when no research_plan is in state).
     result = generate_report({
         "research_id": "r-1", "market": "M", "target_segment": "S",
         "objective": "O", "evidence": [], "scores": [], "findings": [],
@@ -592,7 +593,7 @@ def test_market_validation_report_has_no_niche_ranking():
         "research_id", "market", "target_segment", "objective", "status",
         "executive_summary", "evidence_count", "discarded", "discarded_count",
         "scores", "findings", "candidates", "limitations", "evidence",
-        "executor_brief", "resource_request",
+        "executor_brief", "resource_request", "query_plan",
     }
     assert set(result["report"].keys()) == expected_keys
 

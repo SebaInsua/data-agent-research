@@ -1,4 +1,5 @@
 import inspect
+import logging
 import re
 import unicodedata
 from datetime import datetime, timezone
@@ -31,6 +32,7 @@ from app.services.research.product_facts import enrich_product_facts
 # flags opt-in de Tavily/Exa. _PROVIDER sigue siendo la global que los tests
 # reemplazan; el getter la respeta y solo construye el provider si esta vacia.
 _PROVIDER = None
+_LOGGER = logging.getLogger(__name__)
 
 
 def _resolve_provider():
@@ -157,14 +159,48 @@ def _is_noise_domain(domain: str) -> bool:
     return any(d == bad or d.endswith("." + bad) for bad in SOCIAL_NOISE_DOMAINS)
 
 
+# S2.4-geo (research-pipeline-strategies): regional terms per requested
+# geography (accent-stripped, lowercase). Word-boundary matched like the
+# geography name itself; a regional variant counts as geo-relevant (e.g.
+# "Latinoamérica" evidence that only names Brasil/México is still in-region).
+# Common Spanish/Portuguese country names of the region are accepted as
+# variants of the regional geographies below.
+_LATIN_AMERICA_REGION_TERMS = (
+    # Regional geographies (LATAM and equivalents).
+    "latam", "america latina", "latin america", "hispanoamerica",
+    "iberoamerica",
+    # Common Spanish/Portuguese country names of the region.
+    "argentina", "brasil", "mexico", "colombia", "chile", "peru",
+    "venezuela", "ecuador", "bolivia", "uruguay", "paraguay",
+    "guatemala", "cuba", "panama", "costa rica", "honduras",
+    "nicaragua", "el salvador",
+)
+
+GEOGRAPHY_REGIONAL_VARIANTS = {
+    "latinoamerica": _LATIN_AMERICA_REGION_TERMS,
+    "america latina": _LATIN_AMERICA_REGION_TERMS,
+    "hispanoamerica": _LATIN_AMERICA_REGION_TERMS,
+    "iberoamerica": _LATIN_AMERICA_REGION_TERMS,
+    "latam": _LATIN_AMERICA_REGION_TERMS,
+}
+
+
 def _is_geo_relevant(text: str, geography: str | None) -> bool:
-    """Return True when the target geography is mentioned as a whole word in the
-    evidence text. Word-boundary matching avoids tagging a larger word that
-    merely contains the geography name as a substring (S4)."""
+    """Return True when the target geography — or one of its regional variants
+    (S2.4-geo) — is mentioned as a whole word in the evidence text.
+    Word-boundary matching avoids tagging a larger word that merely contains
+    the term as a substring (S4). Accent-stripping applies to both sides."""
     if not geography:
         return False
-    pattern = r"\b" + re.escape(_strip_accents(geography)) + r"\b"
-    return re.search(pattern, _strip_accents(text)) is not None
+    haystack = _strip_accents(text)
+    terms = [_strip_accents(geography)]
+    terms.extend(GEOGRAPHY_REGIONAL_VARIANTS.get(
+        _strip_accents(geography), ()
+    ))
+    return any(
+        re.search(r"\b" + re.escape(term) + r"\b", haystack)
+        for term in terms
+    )
 
 
 def _market_relevant(text: str, market: str | None, target_segment: str | None) -> bool:
@@ -309,6 +345,12 @@ async def research_worker(state: ResearchState) -> dict:
 
     language = state.get("language") or "es"
 
+    # Observability (research-pipeline-strategies S2): per-path survivor
+    # counts so a silent 0-contribution path (e.g. SearXNG returning nothing
+    # with empty errors[]) is diagnosable from the logs.
+    searxng_received = len(results)
+    searxng_kept = 0
+
     # Procesar resultados del proveedor principal (ya filtrados por except)
     for item in results:
         url = item.get("url") or ""
@@ -375,15 +417,22 @@ async def research_worker(state: ResearchState) -> dict:
             ),
             "evidence_type": "search_result",
             "search_query": str(task["queries"]),
+            # S2.1 (research-pipeline-strategies): evidence is born tagged
+            # with the niche that produced it, so ranking attributes without
+            # guessing from query reprs.
+            "niche_id": task.get("niche"),
             "search_score": item.get("score"),
             "source_metadata": item.get("commercial"),
             "published_date": item.get("published_date"),
         })
+        searxng_kept += 1
 
     # INTEGRACION CONECTORES DE DATOS REALES (T4 / S4): additive evidence
     # collection. Gated behind 'use_data_connectors' so the existing
     # search-only behavior stays intact. Providers never raise; degraded
     # sources arrive as provenance-marked notes.
+    connector_collected = 0
+    connector_kept = 0
     if state.get("use_data_connectors", False):
         market = state.get("market") or task.get("market")
         target_segment = state.get("target_segment")
@@ -404,24 +453,43 @@ async def research_worker(state: ResearchState) -> dict:
                     f"connector '{getattr(provider, 'name', '?')}' failed: "
                     f"{type(exc).__name__}: {str(exc)[:150]}"
                 )
+        connector_collected = len(connector_items)
         existing_keys = {_normalized_url_key(ev.get("url", "")) for ev in evidence}
         for item in connector_items:
             if item.get("evidence_type") == "enriched_page":
+                # Merged into existing evidence; not appended, not tagged.
                 _merge_enrichment(evidence, item)
                 continue
+            # S2.1 (research-pipeline-strategies): connector evidence is born
+            # tagged in the worker loop (make_evidence accepts **extra; no
+            # connector or base.py change needed).
+            item["search_query"] = str(task["queries"])
+            item["niche_id"] = task.get("niche")
             if item.get("data_mode") == "degraded":
                 # degraded notes carry no URL and must stay visible as evidence
                 evidence.append(item)
+                connector_kept += 1
                 continue
             key = _normalized_url_key(item.get("url", ""))
             if key and key not in existing_keys:
                 evidence.append(item)
                 existing_keys.add(key)
+                connector_kept += 1
 
     # Wave 6 T3 (research-wave-6 S1): crawl marketplace product pages already
     # in the evidence and attach LLM-extracted facts (price/rating/sales).
     # Both flags default off, so the no-Strata regression stays untouched.
     enrich_product_facts(evidence, market=state.get("market"))
+
+    # Observability (research-pipeline-strategies S2): one line per task with
+    # survivor counts per path (searxng=kept/received, connector=kept/collected).
+    _LOGGER.info(
+        "research worker per-path survivors: area=%s niche=%s "
+        "searxng=%d/%d connector=%d/%d errors=%d",
+        area, task.get("niche"),
+        searxng_kept, searxng_received,
+        connector_kept, connector_collected, len(errors),
+    )
 
     # Return evidence with consistent filtering (same threshold as above)
     return {"evidence": list(evidence),

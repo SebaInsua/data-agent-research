@@ -357,9 +357,19 @@ def test_valid_niche_llm_response_expands_catalog_tasks(monkeypatch):
         for task in group:
             assert set(task.keys()) == {"area", "niche", "queries"}
             assert task["niche"] == entry["niche"]
-        # LLM area queries come first, verbatim; demand gets
-        # variations (+2) and demand-signal queries (+2) like every plan.
-        assert group[0]["queries"][:3] == _valid_niche_data()["tasks"][0]["queries"]
+        # LLM area queries come first in order, scoped per niche
+        # (research-pipeline-strategies S2.1): each keeps its original text as
+        # a prefix and weaves in the catalog niche; commercial queries also
+        # weave the suggested product. Demand gets variations (+2) and
+        # demand-signal queries (+2) like every plan.
+        original = _valid_niche_data()["tasks"]
+        for offset, area in enumerate(("demand", "competition", "commercial")):
+            for idx, query in enumerate(group[offset]["queries"][:3]):
+                assert query.startswith(original[offset]["queries"][idx])
+                assert entry["niche"] in query
+            if area == "commercial":
+                for idx, query in enumerate(group[2]["queries"][:3]):
+                    assert entry["suggested_product"] in query
         assert len(group[0]["queries"]) == 3 + 2 + 2
         assert len(group[1]["queries"]) == 3
         assert len(group[2]["queries"]) == 3

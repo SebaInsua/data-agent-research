@@ -50,6 +50,10 @@ class ResearchEvidence(BaseModel):
 
     # Metadatos de búsqueda
     search_query: str | None = None
+    # S2.1 (research-pipeline-strategies): el nicho que produjo la evidencia
+    # (born tag del worker). Sin este campo, response_model=ResearchResponse
+    # lo strippeaba en el borde HTTP.
+    niche_id: str | None = None
     search_score: float | None = None
     published_date: str | None = None
     favicon: str | None = None
@@ -154,6 +158,12 @@ class ResearchReport(BaseModel):
     # serialization valid (S4).
     niche_ranking: list[NicheOpportunity] | None = Field(
         default=None, description="Nichos rankeados por sellabilidad/rentabilidad (solo modo niche_discovery)"
+    )
+    # Additive (research-pipeline-strategies S2.3): plan de queries generado
+    # (area/niche/queries) persistido dentro del report blob. Default None
+    # keeps existing serialization valid.
+    query_plan: list[dict[str, Any]] | None = Field(
+        default=None, description="Plan de queries generado por el planner (traceabilidad)"
     )
 
 

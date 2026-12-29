@@ -59,17 +59,26 @@ def _build_resource_request(evidence, missing_areas):
 def _attributed_evidence(evidence, tasks):
     """Evidence items produced by one niche's tasks.
 
-    The worker tags every item with search_query = str(task["queries"]), so
-    exact list-repr equality attributes search evidence to its niche task.
-    Connector items carry no search_query and stay market-level (unattributed).
+    S2.1 (research-pipeline-strategies): primary match is the birth tag —
+    ``item["niche_id"] == task niche`` (the worker stamps both SearXNG and
+    connector evidence with it). An item tagged for a DIFFERENT niche is
+    never attributed here, even if its search_query collides. Legacy fallback:
+    items without a niche tag match ``search_query == str(task["queries"])``
+    (search-path evidence from before tagging existed).
     """
-    query_strings = {str(task["queries"]) for task in tasks}
-    if not query_strings:
+    if not tasks:
         return []
-    return [
-        item for item in evidence
-        if item.get("search_query") in query_strings
-    ]
+    niche_ids = {task.get("niche") for task in tasks if task.get("niche")}
+    query_strings = {str(task["queries"]) for task in tasks}
+    attributed = []
+    for item in evidence:
+        item_niche = item.get("niche_id")
+        if item_niche:
+            if item_niche in niche_ids:
+                attributed.append(item)
+        elif item.get("search_query") in query_strings:
+            attributed.append(item)
+    return attributed
 
 
 def _build_niche_ranking(state):
@@ -270,6 +279,18 @@ def generate_report(state: ResearchState) -> dict:
         "candidates": state.get("candidates", []),
         "limitations": list(dict.fromkeys(limitations)),
         "evidence": evidence,
+        # S2.3 (research-pipeline-strategies, shared): query-plan
+        # traceability — the generated plan (area/niche/queries) travels
+        # inside the report blob (free-form, no backend migration).
+        "query_plan": [
+            {
+                "area": task.get("area"),
+                "niche": task.get("niche"),
+                "queries": task.get("queries"),
+            }
+            for task in (state.get("research_plan") or [])
+            if isinstance(task, dict)
+        ],
         # Additive (research-human-in-the-loop S1): structured gap ask; the
         # backend maps a non-empty items list to job status needs_clarification.
         "resource_request": resource_request,
