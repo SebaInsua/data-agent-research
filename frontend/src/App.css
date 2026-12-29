@@ -1003,6 +1003,27 @@
   resize: vertical;
 }
 
+/* Fixed (non-editable) fields of the niche_discovery research form. */
+.fixed-field {
+  display: grid;
+  gap: 6px;
+}
+
+.fixed-field > span {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.fixed-field > p {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 14px;
+}
+
 .research-form input:focus-visible,
 .research-form textarea:focus-visible,
 .research-form select:focus-visible {

@@ -4,6 +4,17 @@ import { MATERIAL_MAX_LENGTH, extractResourceRequestItems } from '../research-jo
 
 export type ResearchType = 'market_validation' | 'niche_discovery'
 
+/**
+ * Fixed inputs of the niche_discovery flow: the user no longer types a market
+ * (that is what the research returns), the objective is always «selling
+ * digital products» and the geography is always Latin America. Only the target
+ * segment stays user-editable.
+ */
+export const NICHE_DISCOVERY_MARKET = 'productos digitales'
+export const NICHE_DISCOVERY_OBJECTIVE =
+  'Descubrir los mercados y nichos con mejores posibilidades de venta de productos digitales'
+export const NICHE_DISCOVERY_GEOGRAPHY = 'Latinoamérica'
+
 export interface ResearchDrawerProps {
   open: boolean
   loading: boolean
@@ -116,16 +127,18 @@ export function ResearchDrawer(props: ResearchDrawerProps) {
               <option value="niche_discovery">Descubrimiento de nichos</option>
             </select>
           </label>
-          <label>
-            {props.researchType === 'niche_discovery' ? 'Categoría base' : 'Mercado'}
-            <input
-              type="text"
-              value={props.researchMarket}
-              onChange={event => props.onChangeMarket(event.target.value)}
-              placeholder={props.researchType === 'niche_discovery' ? 'p. ej., productos digitales, plantillas, educación' : 'p. ej., fintech en Argentina'}
-              disabled={props.loading}
-            />
-          </label>
+          {props.researchType === 'market_validation' && (
+            <label>
+              Mercado
+              <input
+                type="text"
+                value={props.researchMarket}
+                onChange={event => props.onChangeMarket(event.target.value)}
+                placeholder="p. ej., fintech en Argentina"
+                disabled={props.loading}
+              />
+            </label>
+          )}
           <label>
             Segmento objetivo
             <input
@@ -136,33 +149,48 @@ export function ResearchDrawer(props: ResearchDrawerProps) {
               disabled={props.loading}
             />
           </label>
-          <label>
-            Objetivo
-            <textarea
-              value={props.researchObjective}
-              onChange={event => props.onChangeObjective(event.target.value)}
-              placeholder={props.researchType === 'niche_discovery' ? '¿Qué nichos rentables buscás y para qué tipo de producto digital?' : '¿Qué querés averiguar?'}
-              rows={2}
-              disabled={props.loading}
-            />
-          </label>
-          <label>
-            Geografía (opcional)
-            <input
-              type="text"
-              value={props.researchGeography}
-              onChange={event => props.onChangeGeography(event.target.value)}
-              placeholder="p. ej., Argentina"
-              disabled={props.loading}
-            />
-          </label>
+          {props.researchType === 'niche_discovery' ? (
+            <>
+              <div className="fixed-field">
+                <span>Objetivo</span>
+                <p>{NICHE_DISCOVERY_OBJECTIVE}</p>
+              </div>
+              <div className="fixed-field">
+                <span>Geografía</span>
+                <p>{NICHE_DISCOVERY_GEOGRAPHY}</p>
+              </div>
+            </>
+          ) : (
+            <>
+              <label>
+                Objetivo
+                <textarea
+                  value={props.researchObjective}
+                  onChange={event => props.onChangeObjective(event.target.value)}
+                  placeholder="¿Qué querés averiguar?"
+                  rows={2}
+                  disabled={props.loading}
+                />
+              </label>
+              <label>
+                Geografía (opcional)
+                <input
+                  type="text"
+                  value={props.researchGeography}
+                  onChange={event => props.onChangeGeography(event.target.value)}
+                  placeholder="p. ej., Argentina"
+                  disabled={props.loading}
+                />
+              </label>
+            </>
+          )}
           <button type="submit" disabled={props.loading}>
             {props.loading ? 'Registrando...' : props.previousResearchJobId ? 'Profundizar investigación' : 'Registrar investigación'}
           </button>
         </form>
 
         {props.researchType === 'niche_discovery' && (
-          <p className="deepen-hint">El agente genera los nichos candidatos por vos, investiga cada uno y devuelve un ranking de los más rentables con un producto digital sugerido.</p>
+          <p className="deepen-hint">Los mercados a descubrir son los con mejores posibilidades de venta de productos digitales en {NICHE_DISCOVERY_GEOGRAPHY}: el agente genera los nichos candidatos por vos, investiga cada uno y devuelve un ranking de los más rentables con un producto digital sugerido.</p>
         )}
         {props.previousResearchJobId && (
           <p className="deepen-hint">Profundizando la investigación anterior: se conservan los hallazgos previos y se diferencian los nuevos.</p>

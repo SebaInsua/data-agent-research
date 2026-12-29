@@ -25,7 +25,7 @@ import { buildBriefFromNiche, buildBriefFromReport } from './executor-brief-from
 import { exportConversationAsMarkdown } from './export'
 import { Sidebar } from './components/Sidebar'
 import type { ResearchType } from './components/ResearchDrawer'
-import { ResearchDrawer } from './components/ResearchDrawer'
+import { ResearchDrawer, NICHE_DISCOVERY_MARKET, NICHE_DISCOVERY_OBJECTIVE, NICHE_DISCOVERY_GEOGRAPHY } from './components/ResearchDrawer'
 import { ExecutorDrawer } from './components/ExecutorDrawer'
 import { ChatView } from './components/ChatView'
 import { ProductsTab } from './components/ProductsTab'
@@ -499,10 +499,15 @@ function App() {
 
   async function submitResearch(event?: FormEvent) {
     event?.preventDefault()
-    const market = researchMarket.trim()
+    // Niche discovery has fixed inputs: the market/objective/geography are
+    // constants (the market is what the research returns); only the target
+    // segment stays user-editable.
+    const isNicheDiscovery = researchType === 'niche_discovery'
+    const market = isNicheDiscovery ? NICHE_DISCOVERY_MARKET : researchMarket.trim()
     const targetSegment = researchTargetSegment.trim()
-    const objective = researchObjective.trim()
-    if (!market || !targetSegment || !objective) { setError('Por favor completá los campos obligatorios.'); return }
+    const objective = isNicheDiscovery ? NICHE_DISCOVERY_OBJECTIVE : researchObjective.trim()
+    const geography = isNicheDiscovery ? NICHE_DISCOVERY_GEOGRAPHY : (researchGeography.trim() || null)
+    if (!targetSegment || (!isNicheDiscovery && (!market || !objective))) { setError('Por favor completá los campos obligatorios.'); return }
     setLoading(true); setError('')
     try {
       let targetConversationId = conversationId
@@ -512,7 +517,7 @@ function App() {
       }
       const response = await api('/research-jobs', { method: 'POST', body: JSON.stringify({
         conversation_id: targetConversationId, market, target_segment: targetSegment, objective,
-        geography: researchGeography.trim() || null, language: 'es', max_results_per_query: 5,
+        geography, language: 'es', max_results_per_query: 5,
         research_type: researchType,
         ...(previousResearchJobId ? { previous_job_id: previousResearchJobId } : {}),
       }) })
