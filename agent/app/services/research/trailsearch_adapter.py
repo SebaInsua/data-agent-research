@@ -151,7 +151,11 @@ class TrailSearchAdapter:
 
         An empty result set on a 200 response is usually a rate-limited engine
         rather than a genuine "no results", so it is retried with backoff
-        before being accepted.
+        before being accepted. When the options queries stay empty, one final
+        retry without any options fires before accepting "no results": an
+        option filter can legitimately empty a productive query (e.g.
+        time_range against an engine whose results carry no publishedDate),
+        and the unoptioned retry degrades it gracefully.
         """
         for attempt in range(1, _EMPTY_MAX_ATTEMPTS + 1):
             response = await self._fetch_with_retry(query, search_options)
@@ -162,6 +166,11 @@ class TrailSearchAdapter:
                 await asyncio.sleep(
                     _SEARCH_BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
                 )
+        if search_options:
+            response = await self._fetch_with_retry(query, None)
+            results = self._parse_search_response(response, query)
+            if results:
+                return results[:max_results]
         return []
 
     def _parse_search_response(self, response, query: str):

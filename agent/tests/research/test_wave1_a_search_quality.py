@@ -28,6 +28,15 @@ def _response(payload=None):
     return _Resp
 
 
+def _results_payload():
+    """A payload with one result so the options query succeeds and the
+    F2b options-fallback never fires in these param-capture tests."""
+    return json.dumps({"results": [
+        {"url": "https://fb.test/page", "title": "Resultado de prueba",
+         "content": "Contenido de prueba."},
+    ]})
+
+
 class _CapturingClient:
     def __init__(self, payload=None):
         self.payload = payload
@@ -47,7 +56,7 @@ def _adapter(payload=None):
 # --- 1. adapter params ------------------------------------------------------
 
 def test_search_sends_language_time_range_categories_params():
-    adapter = _adapter()
+    adapter = _adapter(_results_payload())
     asyncio.run(adapter.search(
         "q", language="es", time_range="year", categories="general",
     ))
@@ -68,7 +77,7 @@ def test_search_omits_absent_options_backward_compatible():
 
 
 def test_search_passes_engines_only_when_given():
-    adapter = _adapter()
+    adapter = _adapter(_results_payload())
     asyncio.run(adapter.search("q", engines=["google", "duckduckgo"]))
     assert adapter.client.params.get("engines") == ["google", "duckduckgo"]
 
