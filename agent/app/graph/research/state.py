@@ -6,7 +6,28 @@ import operator
 from app.services.research.url_dedup import normalized_url_key
 
 
+class ReplacedEvidence(list):
+    """Replace marker for the ``evidence`` state key (S1, research-followups F1).
+
+    ``aggregate_evidence`` wraps its deduped + area-capped + domain-capped list
+    in this marker so ``merge_evidence`` REPLACES the worker's accumulated
+    evidence instead of merging the capped subset back into the full uncapped
+    list. The worker's incremental per-task appends return plain lists and
+    keep the merge/dedupe semantics untouched. The marker never persists in
+    state: ``merge_evidence`` normalizes it to a plain ``list`` when the
+    reducer runs. Because it subclasses ``list``, direct callers of
+    ``aggregate_evidence`` (e.g. the differential harness) keep seeing an
+    ordinary evidence list.
+    """
+
+
 def merge_evidence(existing, incoming):
+    if isinstance(incoming, ReplacedEvidence):
+        # S1 (research-followups F1): the aggregate node replaces the
+        # accumulated worker evidence with the capped list; never merge it
+        # back into the uncapped items already in state.
+        return list(incoming)
+
     unique = {}
 
     for item in (existing or []) + (incoming or []):

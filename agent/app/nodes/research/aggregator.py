@@ -1,7 +1,7 @@
 
 from urllib.parse import urlparse
 
-from app.graph.research.state import ResearchState
+from app.graph.research.state import ReplacedEvidence, ResearchState
 from app.schemas.research import RESEARCH_AREAS
 from app.services.research.url_dedup import normalized_url_key
 
@@ -161,7 +161,12 @@ def aggregate_evidence(state: ResearchState) -> dict:
             f"{discarded}."
         )
 
+    # S1 (research-followups F1): wrap the capped list in the replace marker
+    # so the merge_evidence reducer REPLACES the worker's accumulated
+    # evidence instead of merging the capped subset back into the full
+    # uncapped list (which made the caps invisible, job 4d6bb2de). Plain-list
+    # direct callers still see an ordinary evidence list.
     return {
-        "evidence": evidence,
+        "evidence": ReplacedEvidence(evidence),
         "limitations": limitations,
     }
